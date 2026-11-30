@@ -13,7 +13,7 @@ const normalized = (overrides: Partial<HistoricalNormalizedData> = {}): Historic
   ...overrides,
 });
 
-function fixture(inputs: HistoricalNormalizedData[]) {
+function fixture(inputs: HistoricalNormalizedData[], kind = "purchase") {
   let sequence = 0;
   let state = {
     rows: inputs.map((row, index) => ({ id: `row${index}`, batchId: "batch", sourceRow: index + 5,
@@ -21,11 +21,34 @@ function fixture(inputs: HistoricalNormalizedData[]) {
     docs: [] as any[], entities: [] as any[], lines: [] as any[], audits: [] as any[],
   };
   let failLines = false;
-  const matches = (row: any, where: any) => Object.entries(where).every(([key, value]: [string, any]) =>
-    key === "id" && value?.in ? value.in.includes(row.id) : row[key] === value);
+  const matches = (row: any, where: any): boolean => Object.entries(where).every(([key, value]: [string, any]) => {
+    if (key === "OR") return value.some((condition: any) => matches(row, condition));
+    return value?.in ? value.in.includes(row[key]) : row[key] === value;
+  });
   const tx = {
-    $queryRaw: vi.fn(async () => [{ id: "batch" }]),
-    historicalImportBatch: { findUniqueOrThrow: vi.fn(async () => ({ id: "batch", kind: "purchase" })) },
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => strings.join("").includes("GROUP BY")
+      ? [...new Set(state.rows.filter(row => row.status === "pending").map(row => row.sourceDocumentNumber))].slice(0, 20).map(number => ({ number }))
+      : [{ id: "batch" }]),
+    $executeRaw: vi.fn(async (_strings: TemplateStringsArray, changes: Prisma.Sql, batchId: string) => {
+      const changesByNumber = new Map<string | null, { status: string; documentId: string | null; reason: string | null }>();
+      for (let index = 0; index < changes.values.length; index += 4) {
+        changesByNumber.set(changes.values[index] as string | null, {
+          status: changes.values[index + 1] as string,
+          documentId: changes.values[index + 2] as string | null,
+          reason: changes.values[index + 3] as string | null,
+        });
+      }
+      let count = 0;
+      for (const row of state.rows) {
+        const change = changesByNumber.get(row.sourceDocumentNumber);
+        if (row.batchId !== batchId || row.status !== "pending" || !change) continue;
+        Object.assign(row, { status: change.status, documentId: change.documentId });
+        if (change.reason) (row.issues as string[]).push(change.reason);
+        count++;
+      }
+      return count;
+    }),
+    historicalImportBatch: { findUnique: vi.fn(async () => ({ id: "batch", kind })) },
     historicalImportRow: {
       findMany: vi.fn(async ({ where }: any) => state.rows.filter(row => matches(row, where))),
       updateMany: vi.fn(async ({ where, data }: any) => {
@@ -38,8 +61,8 @@ function fixture(inputs: HistoricalNormalizedData[]) {
       }, {})).map(([status, count]) => ({ status, _count: count }))),
     },
     historicalDocument: {
-      findUnique: vi.fn(async ({ where }: any) => state.docs.find(doc => matches(doc, where.kind_sourceSystem_number)) ?? null),
-      create: vi.fn(async ({ data }: any) => { const doc = { id: `doc${++sequence}`, ...data }; state.docs.push(doc); return doc; }),
+      findMany: vi.fn(async ({ where }: any) => state.docs.filter(doc => matches(doc, where))),
+      createMany: vi.fn(async ({ data }: any) => { state.docs.push(...data); return { count: data.length }; }),
     },
     historicalEntity: {
       createMany: vi.fn(async ({ data }: any) => {
@@ -56,7 +79,7 @@ function fixture(inputs: HistoricalNormalizedData[]) {
         state.lines.push(...data); return { count: data.length };
       }),
     },
-    auditLog: { create: vi.fn(async ({ data }: any) => { state.audits.push(data); return data; }) },
+    auditLog: { createMany: vi.fn(async ({ data }: any) => { state.audits.push(...data); return { count: data.length }; }) },
   };
   const prisma = {
     ...tx,
@@ -109,6 +132,47 @@ describe("historical import document integrity", () => {
     expect(f.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
       isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
     }));
+  });
+
+  test("twenty documents share bulk entity, header, status and audit writes and resume the next group", async () => {
+    const f = fixture(Array.from({ length: 24 }, (_, index) => normalized({
+      number: `P${index}`, itemCode: `item${index}`, partyName: `supplier${index}`,
+    })));
+    const first = await f.service.commit("user", "batch");
+    expect(first.processedDocuments).toBe(20); expect(first.remaining).toBe(4); expect(first.done).toBe(false);
+    expect(f.prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(f.tx.historicalDocument.createMany).toHaveBeenCalledTimes(1);
+    expect(f.tx.historicalEntity.createMany).toHaveBeenCalledTimes(1);
+    expect(f.tx.historicalEntity.findMany).toHaveBeenCalledTimes(1);
+    expect(f.tx.historicalDocumentLine.createMany).toHaveBeenCalledTimes(1);
+    expect(f.tx.auditLog.createMany).toHaveBeenCalledTimes(1);
+    expect(f.tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(f.state().entities.filter(entity => entity.kind === "supplier")).toHaveLength(20);
+    const second = await f.service.commit("user", "batch");
+    expect(second.processedDocuments).toBe(4); expect(second.done).toBe(true);
+    expect(f.state().docs).toHaveLength(24); expect(f.state().lines).toHaveLength(24); expect(f.state().audits).toHaveLength(24);
+    expect(f.state().rows.every(row => row.status === "imported" && row.documentId)).toBe(true);
+  });
+
+  test("a bulk storage failure rolls back every document in the selected group", async () => {
+    const f = fixture([normalized(), normalized({ number: "P99999", partyName: "مورد آخر" })]);
+    f.failLines();
+    await expect(f.service.commit("user", "batch")).rejects.toThrow("storage failure");
+    expect(f.state().docs).toHaveLength(0); expect(f.state().entities).toHaveLength(0);
+    expect(f.state().rows.every(row => row.status === "pending" && row.documentId === null)).toBe(true);
+  });
+
+  test("bulk transfer import resolves every branch and warehouse and keeps source decimals", async () => {
+    const f = fixture([
+      normalized({ number: "INT1", partyName: "فرع أ", warehouseName: "المستودع أ", quantity: "12.123456", unitCost: "0.123456789012", totalCost: "1.496722924583" }),
+      normalized({ number: "INT2", partyName: "فرع ب", warehouseName: "المستودع ب" }),
+    ], "transfer");
+    await f.service.commit("user", "batch");
+    const branches = new Map(f.state().entities.filter(entity => entity.kind === "branch").map(entity => [entity.name, entity.id]));
+    const warehouses = new Map(f.state().entities.filter(entity => entity.kind === "warehouse").map(entity => [entity.name, entity.id]));
+    expect(f.state().docs[0]).toMatchObject({ branchId: branches.get("فرع أ"), warehouseId: warehouses.get("المستودع أ"), supplierId: null });
+    expect(f.state().docs[1]).toMatchObject({ branchId: branches.get("فرع ب"), warehouseId: warehouses.get("المستودع ب"), supplierId: null });
+    expect(f.state().lines[0]).toMatchObject({ quantity: "12.123456", unitCost: "0.123456789012", totalCost: "1.496722924583" });
   });
 
   test("unresolved identities roll back the document and leave its source rows resumable", async () => {

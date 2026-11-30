@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { PrismaService } from "./prisma.service.js";
 import { parseHistoricalWorkbook } from "./historical-import-parser.js";
 
@@ -111,9 +111,9 @@ export class HistoricalService {
       const sourceKey = entityKey(entityKind, name, code);
       if (sourceKey && !entries.has(sourceKey)) entries.set(sourceKey, { sourceKey, kind: entityKind, sourceCode: code, name: name || code! });
     };
-    add(kind === "purchase" ? "supplier" : "branch", rows[0].partyName);
-    if (kind === "transfer") add("warehouse", rows[0].warehouseName);
     for (const row of rows) {
+      add(kind === "purchase" ? "supplier" : "branch", row.partyName);
+      if (kind === "transfer") add("warehouse", row.warehouseName);
       add("item", row.itemName, row.itemCode);
       add("unit", row.unit);
     }
@@ -132,99 +132,118 @@ export class HistoricalService {
     };
   }
 
-  private async commitDocument(userId: string, batchId: string, number: string | null): Promise<boolean> {
-    // A batch lock serializes resumptions. The document's unique source reference also protects concurrent files.
+  private async commitGroup(userId: string, batchId: string): Promise<number> {
+    // Lock and select together so concurrent resumptions cannot split a document or skip source rows.
     return this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM historical_import_batches WHERE id = ${batchId} FOR UPDATE`;
-      const batch = await tx.historicalImportBatch.findUniqueOrThrow({ where: { id: batchId } });
+      const batch = await tx.historicalImportBatch.findUnique({ where: { id: batchId } });
+      if (!batch) throw new NotFoundException("Import batch was not found.");
+      const selected = await tx.$queryRaw<Array<{ number: string | null }>>`
+        SELECT source_document_number AS number FROM historical_import_rows
+        WHERE batch_id = ${batchId} AND status = 'pending'
+        GROUP BY source_document_number ORDER BY MIN(source_row) LIMIT 20`;
+      if (!selected.length) return 0;
+      const numbers = selected.flatMap(group => group.number === null ? [] : [group.number]);
       const sourceRows = await tx.historicalImportRow.findMany({
-        where: { batchId, sourceDocumentNumber: number, status: "pending" }, orderBy: { sourceRow: "asc" },
+        where: { batchId, status: "pending", OR: [
+          { sourceDocumentNumber: { in: numbers } },
+          ...(selected.some(group => group.number === null) ? [{ sourceDocumentNumber: null }] : []),
+        ] }, orderBy: { sourceRow: "asc" },
       });
-      if (!sourceRows.length) return false;
-      const rowIds = sourceRows.map(row => row.id);
-      const rows = sourceRows.map(row => row.normalizedData as unknown as NormalizedRow);
-      const first = rows[0];
-      if (!number) {
-        await tx.historicalImportRow.updateMany({ where: { id: { in: rowIds } }, data: { status: "invalid" } });
-        return true;
+      const byNumber = new Map<string | null, typeof sourceRows>();
+      for (const source of sourceRows) {
+        const group = byNumber.get(source.sourceDocumentNumber) ?? [];
+        group.push(source);
+        byNumber.set(source.sourceDocumentNumber, group);
       }
-      const headers = new Set(rows.map(row => JSON.stringify([row.date, row.partyName, row.warehouseName, row.sourceStatus])));
-      const contentHash = historicalDocumentHash(batch.kind, rows);
-      const existing = await tx.historicalDocument.findUnique({
-        where: { kind_sourceSystem_number: { kind: batch.kind, sourceSystem: "digetra", number } },
+      const existing = await tx.historicalDocument.findMany({
+        where: { kind: batch.kind, sourceSystem: "digetra", number: { in: numbers } },
       });
-      if (existing || headers.size > 1) {
-        const status = existing?.contentHash === contentHash && headers.size === 1 ? "duplicate" : "conflict";
-        if (status === "conflict") {
+      const existingByNumber = new Map(existing.map(document => [document.number, document]));
+      const updates: Array<{ number: string | null; status: RowStatus; documentId: string | null; reason: string | null }> = [];
+      const pending: Array<{ number: string; id: string; contentHash: string; sources: typeof sourceRows }> = [];
+      for (const [number, sources] of byNumber) {
+        if (!number) {
+          updates.push({ number, status: "invalid", documentId: null, reason: null });
+          continue;
+        }
+        const rows = sources.map(source => source.normalizedData as unknown as NormalizedRow);
+        const headers = new Set(rows.map(row => JSON.stringify([row.date, row.partyName, row.warehouseName, row.sourceStatus])));
+        const contentHash = historicalDocumentHash(batch.kind, rows);
+        const previous = existingByNumber.get(number);
+        if (previous || headers.size > 1) {
+          const duplicate = previous?.contentHash === contentHash && headers.size === 1;
           const reason = headers.size > 1
             ? "بيانات التاريخ أو الطرف أو الحالة مختلفة بين بنود المستند نفسه."
             : "رقم المستند محفوظ سابقًا بمحتوى مختلف. يلزم مراجعة المصدر.";
-          for (const source of sourceRows) {
-            const issues = Array.isArray(source.issues) ? source.issues : [];
-            await tx.historicalImportRow.update({ where: { id: source.id }, data: {
-              status, documentId: existing?.id ?? null, issues: json([...issues, reason]),
-            } });
+          updates.push({ number, status: duplicate ? "duplicate" : "conflict", documentId: previous?.id ?? null, reason: duplicate ? null : reason });
+          continue;
+        }
+        pending.push({ number, id: randomUUID(), contentHash, sources });
+      }
+      if (pending.length) {
+        const rows = pending.flatMap(group => group.sources.map(source => source.normalizedData as unknown as NormalizedRow));
+        const entity = await this.documentEntities(tx, batch.kind, rows);
+        const documents: Prisma.HistoricalDocumentCreateManyInput[] = [];
+        const lines: Prisma.HistoricalDocumentLineCreateManyInput[] = [];
+        const audits: Prisma.AuditLogCreateManyInput[] = [];
+        for (const group of pending) {
+          const first = group.sources[0].normalizedData as unknown as NormalizedRow;
+          const party = entity(batch.kind === "purchase" ? "supplier" : "branch", first.partyName);
+          const warehouse = batch.kind === "transfer" ? entity("warehouse", first.warehouseName) : null;
+          documents.push({
+            id: group.id, kind: batch.kind, sourceSystem: "digetra", number: group.number, sourceUrl: first.sourceUrl,
+            documentDate: first.date ? new Date(first.date + "T00:00:00.000Z") : null,
+            sourceStatus: first.sourceStatus, contentHash: group.contentHash,
+            supplierId: batch.kind === "purchase" ? party?.id : null,
+            branchId: batch.kind === "transfer" ? party?.id : null, warehouseId: warehouse?.id,
+          });
+          for (const [index, source] of group.sources.entries()) {
+            const row = source.normalizedData as unknown as NormalizedRow;
+            const item = entity("item", row.itemName, row.itemCode);
+            const unit = entity("unit", row.unit);
+            const issues = Array.isArray(source.issues) ? [...source.issues] : [];
+            if (item && normalizedName(item.name) !== normalizedName(row.itemName)) {
+              issues.push("كود الصنف مرتبط باسم آخر في السجل التاريخي. حُفظ اسم البند الأصلي للمراجعة.");
+            }
+            lines.push({
+              documentId: group.id, position: index + 1, sourceRow: source.sourceRow,
+              itemId: item?.id, unitId: unit?.id, sourceCode: row.itemCode, sourceName: row.itemName, sourceUnit: row.unit,
+              quantity: row.quantity, unitCost: row.unitCost, totalCost: row.totalCost, taxLabel: row.taxLabel, reference: row.reference,
+              issues: json(issues), sourceData: source.rawData as Prisma.InputJsonValue,
+            });
           }
-        } else {
-          await tx.historicalImportRow.updateMany({ where: { id: { in: rowIds } }, data: {
-            status, documentId: existing?.id ?? null,
-          } });
+          updates.push({ number: group.number, status: "imported", documentId: group.id, reason: null });
+          audits.push({ id: randomUUID(), actorType: "user", actorUserId: userId, entityType: "historical_document", entityId: group.id,
+            action: "history.document_imported", afterData: { batchId, kind: batch.kind, number: group.number, count: group.sources.length } });
         }
-        return true;
-      }
-      const entity = await this.documentEntities(tx, batch.kind, rows);
-      const party = entity(batch.kind === "purchase" ? "supplier" : "branch", first.partyName);
-      const warehouse = batch.kind === "transfer" ? entity("warehouse", first.warehouseName) : null;
-      const document = await tx.historicalDocument.create({ data: {
-        kind: batch.kind, sourceSystem: "digetra", number, sourceUrl: first.sourceUrl,
-        documentDate: first.date ? new Date(first.date + "T00:00:00.000Z") : null,
-        sourceStatus: first.sourceStatus, contentHash,
-        supplierId: batch.kind === "purchase" ? party?.id : null,
-        branchId: batch.kind === "transfer" ? party?.id : null, warehouseId: warehouse?.id,
-      } });
-      const lines: Prisma.HistoricalDocumentLineCreateManyInput[] = [];
-      for (const [index, row] of rows.entries()) {
-        const item = entity("item", row.itemName, row.itemCode);
-        const unit = entity("unit", row.unit);
-        const issues = Array.isArray(sourceRows[index].issues) ? [...sourceRows[index].issues] : [];
-        if (item && normalizedName(item.name) !== normalizedName(row.itemName)) {
-          issues.push("كود الصنف مرتبط باسم آخر في السجل التاريخي. حُفظ اسم البند الأصلي للمراجعة.");
+        await tx.historicalDocument.createMany({ data: documents });
+        for (let offset = 0; offset < lines.length; offset += 250) {
+          await tx.historicalDocumentLine.createMany({ data: lines.slice(offset, offset + 250) });
         }
-        lines.push({
-          documentId: document.id, position: index + 1, sourceRow: sourceRows[index].sourceRow,
-          itemId: item?.id, unitId: unit?.id, sourceCode: row.itemCode, sourceName: row.itemName, sourceUnit: row.unit,
-          quantity: row.quantity, unitCost: row.unitCost, totalCost: row.totalCost, taxLabel: row.taxLabel, reference: row.reference,
-          issues: json(issues), sourceData: sourceRows[index].rawData as Prisma.InputJsonValue,
-        });
+        await tx.auditLog.createMany({ data: audits });
       }
-      for (let offset = 0; offset < lines.length; offset += 250) {
-        await tx.historicalDocumentLine.createMany({ data: lines.slice(offset, offset + 250) });
-      }
-      await tx.historicalImportRow.updateMany({ where: { id: { in: rowIds } }, data: { status: "imported", documentId: document.id } });
-      await tx.auditLog.create({ data: {
-        actorType: "user", actorUserId: userId, entityType: "historical_document", entityId: document.id,
-        action: "history.document_imported", afterData: { batchId, kind: batch.kind, number, count: lines.length },
-      } });
-      return true;
+      // One parameterized update links the whole selected group and appends conflict reasons to each row's own issues.
+      const changes = Prisma.join(updates.map(update => Prisma.sql`
+        SELECT ${update.number} AS document_number, ${update.status} AS row_status,
+          ${update.documentId} AS document_id, ${update.reason} AS reason`), " UNION ALL ");
+      await tx.$executeRaw`
+        UPDATE historical_import_rows AS source_row
+        JOIN (${changes}) AS changes ON source_row.source_document_number <=> changes.document_number
+        SET source_row.status = changes.row_status, source_row.document_id = changes.document_id,
+          source_row.issues = IF(changes.reason IS NULL, source_row.issues, JSON_ARRAY_APPEND(source_row.issues, '$', changes.reason))
+        WHERE source_row.batch_id = ${batchId} AND source_row.status = 'pending'`;
+      return byNumber.size;
     }, { maxWait: 10_000, timeout: 60_000, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async commit(userId: string, batchId: string) {
-    if (!await this.prisma.historicalImportBatch.findUnique({ where: { id: batchId }, select: { id: true } })) {
-      throw new NotFoundException("Import batch was not found.");
-    }
-    const groups = await this.prisma.$queryRaw<Array<{ number: string | null }>>`
-      SELECT source_document_number AS number FROM historical_import_rows
-      WHERE batch_id = ${batchId} AND status = 'pending'
-      GROUP BY source_document_number ORDER BY MIN(source_row) LIMIT 20`;
     let processedDocuments = 0;
-    for (const group of groups) {
-      try {
-        if (await this.commitDocument(userId, batchId, group.number)) processedDocuments++;
-      } catch (error) {
-        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || !["P2002", "P2034"].includes(error.code)) throw error;
-        if (await this.commitDocument(userId, batchId, group.number)) processedDocuments++;
-      }
+    try {
+      processedDocuments = await this.commitGroup(userId, batchId);
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || !["P2002", "P2034"].includes(error.code)) throw error;
+      processedDocuments = await this.commitGroup(userId, batchId);
     }
     const counts = await this.counts(batchId);
     return { processedDocuments, remaining: counts.pending, counts, done: counts.pending === 0 };
