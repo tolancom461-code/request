@@ -19,3 +19,9 @@ TiDB CHECK enforcement is disabled in the managed cluster; **CHECK not database-
 ## C. Intentional compatibility difference
 
 Disabled TiDB CHECK enforcement is the sole accepted compatibility limitation. It is documented as application-enforced and does not mask a table, column, type, nullability, default, mapping, foreign-key, or index difference. Canonical migration-derived parity and direct Prisma schema-to-TiDB parity both pass.
+
+## D. Historical records migration prepared on November 30, 2026
+
+Migration `20261130160000_historical_records` adds the historical entity register, import batches, original source rows, document headers, and document lines. Its five tables carry nine restrictive foreign keys, batch/file uniqueness, source-row uniqueness, original document reference uniqueness, and document/line-position uniqueness. The service enforces document transactions, replay recognition by content hash, conflict preservation, source URL validation, and resumable batch processing. Source records retain their units and costs for the subsequent matching stage.
+
+This additive migration is prepared for manual application. The earlier parity statements cover their recorded verification checkpoints. Runtime database parity and live import verification for the new tables are pending manual migration and deployment. See [historical records runbook](HISTORICAL_RECORDS_MIGRATION_AR.md) and [phase one report](HISTORICAL_RECORDS_PHASE1_REPORT_AR.md).

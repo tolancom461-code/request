@@ -6,4 +6,5 @@ export const adminNavigation = [
   { path: "#/admin/users", key: "users" },
   { path: "#/admin/roles", key: "rolesPermissions" },
   { path: "#/admin/document-numbering", key: "numberingCenter" },
+  { path: "#/admin/history", key: "historicalRecords" },
 ] as const;

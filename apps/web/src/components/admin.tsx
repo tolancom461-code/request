@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 import { useTranslation } from "react-i18next";
 import { notifyApiAccess } from "../session-events";
 import { DocumentNumberingPage } from "./document-numbering";
+import { HistoricalRecordsPage } from "./historical";
 import {
   Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControl, FormControlLabel, FormGroup, InputLabel, MenuItem, Pagination, Paper,
@@ -173,6 +174,7 @@ function RoleDialog({ role, permissions, online, onClose, onSaved }: { role: Rol
 export function AdministrationWorkspace({ path, online }: { path: string; online: boolean }) {
   const spec = useMemo(() => moduleSpecs.find((candidate) => path.endsWith(candidate.key)), [path]);
   if (path === "#/admin/document-numbering") return <DocumentNumberingPage online={online} />;
+  if (path === "#/admin/history") return <HistoricalRecordsPage online={online} />;
   if (spec) return <MasterDataPage online={online} spec={spec} />;
   if (path.endsWith("users")) return <UsersPage online={online} />;
   return <RolesPage online={online} />;

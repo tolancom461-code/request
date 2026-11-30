@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { brand, brandTitle } from "./brand";
 import { purchasingTranslations } from "./purchasing-translations";
+import { historicalTranslations } from "./historical-translations";
 
 const phase6Translations = {
   ar: {
@@ -356,6 +357,7 @@ const numberingTranslations = {
   ur: { numberingCenter: "نمبرنگ مرکز", numberingDescription: "ہر دستاویز کی الگ سالانہ ترتیب ریاض کے وقت کے مطابق 0001 سے شروع ہوتی ہے اور 9999 کے بعد جاری رہتی ہے۔ محفوظ نمبر تبدیل نہیں ہوتے۔", numberingYear: "موجودہ سال: {{year}}", numberingType: "دستاویز کی قسم", numberingPrefix: "سابقہ", numberingLast: "اس سال کا آخری نمبر", numberingNotStarted: "ابھی شروع نہیں ہوا", numberingLoadFailed: "نمبرنگ کی معلومات لوڈ نہیں ہو سکیں۔", numberingTypes: { requisition: "ریکوزیشن", purchase: "خریداری کی فہرست" } },
 };
 for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, numberingTranslations[locale]);
+for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, historicalTranslations[locale]);
 
 void i18n.use(initReactI18next).init({
   resources,

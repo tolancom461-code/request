@@ -64,6 +64,7 @@ model User {
   issuedPurchasePlans  PurchasePlan[] @relation("PurchasePlanIssuer")
   purchaseReceipts     PurchaseReceipt[]
   openingPurchases     OpeningPurchase[]
+  historicalImports    HistoricalImportBatch[]
 
   @@map("users")
 }
@@ -521,4 +522,112 @@ model OpeningPurchase {
   @@index([itemUnitId])
   @@index([recordedByUserId])
   @@map("opening_purchases")
+}
+
+model HistoricalEntity {
+  id                String   @id @default(uuid()) @db.Char(36)
+  kind              String   @db.VarChar(20)
+  sourceKey         String   @unique @map("source_key") @db.VarChar(80)
+  sourceCode        String?  @map("source_code") @db.VarChar(250)
+  name              String   @db.VarChar(500)
+  createdAt         DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  suppliedDocuments HistoricalDocument[] @relation("HistoricalSupplier")
+  branchDocuments   HistoricalDocument[] @relation("HistoricalBranch")
+  warehouseDocuments HistoricalDocument[] @relation("HistoricalWarehouse")
+  itemLines         HistoricalDocumentLine[] @relation("HistoricalItem")
+  unitLines         HistoricalDocumentLine[] @relation("HistoricalUnit")
+
+  @@index([kind, name(length: 100)])
+  @@map("historical_entities")
+}
+
+model HistoricalImportBatch {
+  id              String   @id @default(uuid()) @db.Char(36)
+  kind            String   @db.VarChar(20)
+  fileName        String   @map("file_name") @db.VarChar(255)
+  fileHash        String   @map("file_hash") @db.VarChar(64)
+  rowCount        Int      @map("row_count")
+  createdByUserId String   @map("created_by_user_id") @db.Char(36)
+  createdAt       DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  createdBy       User     @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  rows            HistoricalImportRow[]
+
+  @@unique([kind, fileHash])
+  @@index([createdByUserId])
+  @@map("historical_import_batches")
+}
+
+model HistoricalImportRow {
+  id             String   @id @default(uuid()) @db.Char(36)
+  batchId        String   @map("batch_id") @db.Char(36)
+  sourceRow      Int      @map("source_row")
+  sourceDocumentNumber String? @map("source_document_number") @db.VarChar(200)
+  sheetName      String   @map("sheet_name") @db.VarChar(100)
+  rawData        Json     @map("raw_data")
+  normalizedData Json     @map("normalized_data")
+  issues         Json
+  status         String   @default("pending") @db.VarChar(20)
+  documentId     String?  @map("document_id") @db.Char(36)
+  batch          HistoricalImportBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  document       HistoricalDocument? @relation(fields: [documentId], references: [id], onDelete: Restrict)
+
+  @@unique([batchId, sourceRow])
+  @@index([batchId, status])
+  @@index([batchId, status, sourceDocumentNumber], map: "hist_rows_batch_status_number_idx")
+  @@index([documentId])
+  @@map("historical_import_rows")
+}
+
+model HistoricalDocument {
+  id           String   @id @default(uuid()) @db.Char(36)
+  kind         String   @db.VarChar(20)
+  sourceSystem String   @default("digetra") @map("source_system") @db.VarChar(40)
+  number       String   @db.VarChar(200)
+  sourceUrl    String?  @map("source_url") @db.VarChar(1000)
+  documentDate DateTime? @map("document_date") @db.Date
+  sourceStatus String?  @map("source_status") @db.VarChar(100)
+  supplierId   String?  @map("supplier_id") @db.Char(36)
+  branchId     String?  @map("branch_id") @db.Char(36)
+  warehouseId  String?  @map("warehouse_id") @db.Char(36)
+  contentHash  String   @map("content_hash") @db.VarChar(64)
+  createdAt    DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  supplier     HistoricalEntity? @relation("HistoricalSupplier", fields: [supplierId], references: [id], onDelete: Restrict)
+  branch       HistoricalEntity? @relation("HistoricalBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  warehouse    HistoricalEntity? @relation("HistoricalWarehouse", fields: [warehouseId], references: [id], onDelete: Restrict)
+  lines        HistoricalDocumentLine[]
+  importRows   HistoricalImportRow[]
+
+  @@unique([kind, sourceSystem, number])
+  @@index([supplierId, documentDate])
+  @@index([branchId, documentDate])
+  @@index([warehouseId, documentDate])
+  @@index([kind, documentDate])
+  @@map("historical_documents")
+}
+
+model HistoricalDocumentLine {
+  id          String   @id @default(uuid()) @db.Char(36)
+  documentId  String   @map("document_id") @db.Char(36)
+  position    Int
+  sourceRow   Int      @map("source_row")
+  itemId      String?  @map("item_id") @db.Char(36)
+  unitId      String?  @map("unit_id") @db.Char(36)
+  sourceCode  String?  @map("source_code") @db.VarChar(250)
+  sourceName  String   @map("source_name") @db.VarChar(500)
+  sourceUnit  String   @map("source_unit") @db.VarChar(250)
+  quantity    Decimal? @db.Decimal(24, 6)
+  unitCost    Decimal? @map("unit_cost") @db.Decimal(24, 12)
+  totalCost   Decimal? @map("total_cost") @db.Decimal(36, 12)
+  taxLabel    String?  @map("tax_label") @db.VarChar(250)
+  reference   String?  @db.VarChar(1000)
+  issues      Json
+  sourceData  Json     @map("source_data")
+  document    HistoricalDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  item        HistoricalEntity? @relation("HistoricalItem", fields: [itemId], references: [id], onDelete: Restrict)
+  unit        HistoricalEntity? @relation("HistoricalUnit", fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@unique([documentId, position])
+  @@index([itemId, documentId])
+  @@index([unitId])
+  @@map("historical_document_lines")
 }

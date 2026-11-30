@@ -33,6 +33,8 @@ import { AuditActivityController } from "./audit-activity.controller.js";
 import { AuditActivityService } from "./audit-activity.service.js";
 import { ReportsController } from "./reports.controller.js";
 import { ReportsService } from "./reports.service.js";
+import { HistoricalController } from "./historical.controller.js";
+import { HistoricalService } from "./historical.service.js";
 
 @Injectable()
 class HttpErrorFilter {
@@ -158,7 +160,7 @@ class FoundationController {
 }
 
 @Module({
-  controllers: [AuthController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, ItemSetupController, ItemsController, RequisitionController, ManagerApprovalController, WarehouseOperationsController, PurchaseController, PurchaseHistoryController, NotificationController],
+  controllers: [AuthController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemsController, RequisitionController, ManagerApprovalController, WarehouseOperationsController, PurchaseController, PurchaseHistoryController, NotificationController],
   providers: [
     PrismaService,
     SessionService,
@@ -180,6 +182,7 @@ class FoundationController {
     NotificationService,
     AuditActivityService,
     ReportsService,
+    HistoricalService,
     { provide: APP_GUARD, useClass: AccessGuard },
     { provide: APP_FILTER, useClass: HttpErrorFilter },
   ],
