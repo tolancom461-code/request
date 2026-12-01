@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { I18nextProvider } from "react-i18next";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -123,6 +123,134 @@ describe("historical import workspace", () => {
     await act(async () => resolveOld?.(await json({ data: [{ id: "old-id", kind: "item", name: "Older result", sourceCode: "A" }], total: 1 })));
     expect(screen.queryByText("Older result")).toBeNull();
     expect(screen.getByText("Latest result")).toBeTruthy();
+  });
+});
+
+function mockRelationships() {
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const path = String(input);
+    const url = new URL(path, "https://rom.example");
+    if (url.pathname === "/api/v1/admin/history/relationships") {
+      calls.push({ path, init });
+      const kind = url.searchParams.get("kind") ?? "supplier";
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return json({
+        data: [{ id: (kind === "supplier" ? "a" : "b").repeat(64), kind, itemCode: page === 1 ? "001" : "002", itemName: page === 1 ? "Milk" : "Rice", partyName: kind === "supplier" ? "Supplier" : "Main restaurant", partyNames: ["Supplier"], lineCount: 2, documentCount: 2, firstDate: "2026-01-01", lastDate: "2026-11-30", units: [{ name: "PC", quantity: "2", lineCount: 1 }, { name: "KG", quantity: "1.5", lineCount: 1 }] }],
+        total: 21, page, pageSize: 20, summary: { links: 21, items: 2, parties: 1, lines: 2, documents: 2 },
+      });
+    }
+    if (url.pathname === "/api/v1/admin/history/relationships/lines") {
+      calls.push({ path, init });
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return json({ data: [{ id: `line-${page}`, sourceRow: page === 1 ? 12 : 13, sourceCode: "001", sourceName: "Milk", sourceUnit: page === 1 ? "PC" : "KG", quantity: page === 1 ? "2" : "1.25", unitCost: page === 1 ? "0" : "11", totalCost: page === 1 ? "0" : "13.75", document: { id: `doc-${page}`, kind: "purchase", number: page === 1 ? "P0042" : "P0043", documentDate: "2026-11-01", sourceUrl: "https://tolan.dgtera.com/web#id=42", sourceStatus: "أمر شراء" } }], total: 21, page, pageSize: 20 });
+    }
+    if (url.pathname === "/api/v1/admin/history/documents/doc-2") {
+      calls.push({ path, init });
+      return json({ id: "doc-2", kind: "purchase", number: "P0043", sourceUrl: "https://tolan.dgtera.com/web#id=43", documentDate: "2026-11-01", supplier: { name: "Supplier" }, branch: null, warehouse: null, lines: [] });
+    }
+    return originalFetch(input, init);
+  });
+}
+
+describe("historical item relationships", () => {
+  test("filters supplier and branch links, debounces search, and preserves quantities by unit", async () => {
+    mockRelationships();
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><HistoricalRecordsPage online /></I18nextProvider>);
+    await user.click(screen.getByRole("tab", { name: "Item relationships" }));
+    const table = await screen.findByRole("table", { name: "Item relationships" });
+    await within(table).findByText("001");
+    expect(within(table).getByText("2 PC")).toBeTruthy();
+    expect(within(table).getByText("1.5 KG")).toBeTruthy();
+    expect(calls.some(call => call.path.includes("/relationships/lines"))).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Go to page 2" }));
+    await within(table).findByText("Rice");
+    await user.type(screen.getByRole("textbox", { name: "Search party, item name or code" }), "Milk");
+    expect(calls.some(call => call.path.includes("search=Milk"))).toBe(false);
+    await waitFor(() => expect(calls.some(call => call.path.includes("page=1") && call.path.includes("search=Milk"))).toBe(true));
+    await within(table).findByText("Milk");
+    await user.click(screen.getByRole("combobox", { name: "Relationship type" }));
+    await user.click(screen.getByRole("option", { name: "Branches" }));
+    await within(table).findByText("Main restaurant");
+    expect(calls.some(call => call.path.includes("kind=branch") && call.path.includes("search=Milk"))).toBe(true);
+    expect(calls.some(call => call.init?.method === "POST")).toBe(false);
+  });
+
+  test("pages through relationship evidence and opens its original document detail", async () => {
+    mockRelationships();
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><HistoricalRecordsPage online /></I18nextProvider>);
+    await user.click(screen.getByRole("tab", { name: "Item relationships" }));
+    fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-01-01" } });
+    fireEvent.change(screen.getByLabelText("To date"), { target: { value: "2026-11-30" } });
+    await user.click(await screen.findByRole("button", { name: "View relationship documents" }));
+    const dialog = screen.getByRole("dialog");
+    await within(dialog).findByRole("button", { name: "P0042" });
+    expect(within(dialog).getAllByText("0")).toHaveLength(2);
+    expect(calls.find(call => call.path.includes("/relationships/lines?"))?.path).toContain(`relationshipId=${"a".repeat(64)}`);
+    expect(calls.find(call => call.path.includes("/relationships/lines?"))?.path).toContain("from=2026-01-01&to=2026-11-30");
+    await user.click(within(dialog).getByRole("button", { name: "Go to page 2" }));
+    await user.click(await within(dialog).findByRole("button", { name: "P0043" }));
+    await screen.findByRole("heading", { name: "Document details P0043" });
+    expect(screen.getByRole("link", { name: "Open document in Digetra" }).getAttribute("href")).toBe("https://tolan.dgtera.com/web#id=43");
+    expect(calls.some(call => call.path.includes("/relationships/lines?") && call.path.includes("page=2"))).toBe(true);
+    expect(calls.some(call => call.init?.method === "POST")).toBe(false);
+  });
+
+  test("keeps a long barcode with leading zeros and ignores an older cancelled search", async () => {
+    mockRelationships();
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const barcode = "0001234567890123";
+    let resolveOld: ((response: Response) => void) | undefined;
+    const result = (code: string, name: string) => ({ data: [{ id: "c".repeat(64), kind: "supplier", itemCode: code, itemName: name, partyName: "Supplier", partyNames: ["Supplier"], lineCount: 1, documentCount: 1, firstDate: "2026-11-01", lastDate: "2026-11-01", units: [] }], total: 1, page: 1, pageSize: 20, summary: { links: 1, items: 1, parties: 1, lines: 1, documents: 1 } });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const path = String(input);
+      const url = new URL(path, "https://rom.example");
+      if (url.pathname === "/api/v1/admin/history/relationships" && url.searchParams.get("search") === "00") {
+        calls.push({ path, init });
+        return new Promise(resolve => { resolveOld = resolve; });
+      }
+      if (url.pathname === "/api/v1/admin/history/relationships" && url.searchParams.get("search") === barcode) {
+        calls.push({ path, init });
+        return json(result(barcode, "Latest match"));
+      }
+      return originalFetch(input, init);
+    });
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><HistoricalRecordsPage online /></I18nextProvider>);
+    await user.click(screen.getByRole("tab", { name: "Item relationships" }));
+    const search = screen.getByRole("textbox", { name: "Search party, item name or code" });
+    await user.type(search, "00");
+    await waitFor(() => expect(resolveOld).toBeDefined());
+    await user.type(search, barcode.slice(2));
+    await screen.findByText("Latest match");
+    expect(screen.getByText(barcode)).toBeTruthy();
+    await act(async () => resolveOld?.(await json(result("00", "Older match"))));
+    expect(screen.queryByText("Older match")).toBeNull();
+    expect(screen.getByText("Latest match")).toBeTruthy();
+  });
+
+  test("stops relationship requests for an invalid date range", async () => {
+    mockRelationships();
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><HistoricalRecordsPage online /></I18nextProvider>);
+    await user.click(screen.getByRole("tab", { name: "Item relationships" }));
+    await screen.findByText("2 PC");
+    fireEvent.change(screen.getByLabelText("To date"), { target: { value: "2026-01-01" } });
+    fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-02-01" } });
+    await screen.findByText("Check the dates. The start date must be on or before the end date.");
+    expect(calls.some(call => call.path.includes("from=2026-02-01") && call.path.includes("to=2026-01-01"))).toBe(false);
+    fireEvent.change(screen.getByLabelText("To date"), { target: { value: "2026-11-30" } });
+    await waitFor(() => expect(calls.some(call => call.path.includes("from=2026-02-01") && call.path.includes("to=2026-11-30"))).toBe(true));
+  });
+
+  test("makes no history requests while offline", async () => {
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><HistoricalRecordsPage online={false} /></I18nextProvider>);
+    await user.click(screen.getByRole("tab", { name: "Item relationships" }));
+    expect(screen.getByRole("combobox", { name: "Relationship type" }).hasAttribute("aria-disabled")).toBe(true);
+    expect(calls).toHaveLength(0);
   });
 });
 

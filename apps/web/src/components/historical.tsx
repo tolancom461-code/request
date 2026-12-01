@@ -37,6 +37,19 @@ type DocumentDetail = HistoricalDocument & {
 };
 type EntityLine = DocumentLine & { document: HistoricalDocument };
 type Summary = { documents: number; lines: number; batches: number; entities: Record<EntityKind, number> };
+type RelationshipKind = "supplier" | "branch";
+type HistoricalRelationship = {
+  id: string; kind: RelationshipKind; itemCode: string | null; itemName: string;
+  partyName: string; partyNames: string[]; lineCount: number; documentCount: number;
+  firstDate: string | null; lastDate: string | null;
+  units: Array<{ name: string; quantity: string; lineCount: number }>;
+};
+type RelationshipsResult = Page<HistoricalRelationship> & {
+  summary: { links: number; items: number; parties: number; lines: number; documents: number };
+};
+type RelationshipLine = Pick<DocumentLine, "id" | "sourceRow" | "sourceCode" | "sourceName" | "sourceUnit" | "quantity" | "unitCost" | "totalCost"> & {
+  document: Pick<HistoricalDocument, "id" | "kind" | "number" | "documentDate" | "sourceUrl" | "sourceStatus">;
+};
 const apiRoot = "/api/v1/admin/history";
 const statuses: RowStatus[] = ["pending", "imported", "duplicate", "conflict", "invalid"];
 const entityKinds: EntityKind[] = ["item", "supplier", "branch", "warehouse", "unit"];
@@ -89,8 +102,8 @@ export function historicalSourceLink(input: string | null) {
   } catch { return null; }
 }
 
-function HistoryTable({ headers, children }: { headers: string[]; children: ReactNode }) {
-  return <TableContainer><Table size="small"><TableHead><TableRow>{headers.map(header => <TableCell key={header} sx={{ whiteSpace: "nowrap" }}>{header}</TableCell>)}</TableRow></TableHead><TableBody>{children}</TableBody></Table></TableContainer>;
+function HistoryTable({ headers, children, label }: { headers: string[]; children: ReactNode; label?: string }) {
+  return <TableContainer><Table size="small" aria-label={label}><TableHead><TableRow>{headers.map(header => <TableCell key={header} sx={{ whiteSpace: "nowrap" }}>{header}</TableCell>)}</TableRow></TableHead><TableBody>{children}</TableBody></Table></TableContainer>;
 }
 
 function HistoryPagination({ total, page, size = 20, onChange }: { total: number; page: number; size?: number; onChange: (page: number) => void }) {
@@ -131,6 +144,94 @@ function DocumentDialog({ id, onClose, online }: { id: string; onClose: () => vo
     </DialogContent>
     <DialogActions><Button onClick={onClose}>{t("h.close")}</Button></DialogActions>
   </Dialog>;
+}
+
+function validHistoryRange(from: string, to: string) {
+  const validDate = (input: string) => {
+    if (!input) return true;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input)) return false;
+    const date = new Date(`${input}T00:00:00.000Z`);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === input;
+  };
+  return validDate(from) && validDate(to) && (!from || !to || from <= to);
+}
+
+function HistoricalRelationships({ online, revision, onDocument }: { online: boolean; revision: number; onDocument: (id: string) => void }) {
+  const { t } = useTranslation();
+  const [kind, setKind] = useState<RelationshipKind>("supplier");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [selected, setSelected] = useState<HistoricalRelationship | null>(null);
+  const [evidencePage, setEvidencePage] = useState(1);
+  useEffect(() => {
+    const next = searchInput.trim();
+    if (next === search) return;
+    const timer = window.setTimeout(() => { setSearch(next); setPage(1); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, search]);
+  const validRange = validHistoryRange(from, to);
+  const params = new URLSearchParams({ kind, page: String(page), pageSize: "20" });
+  if (search) params.set("search", search);
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  const relationships = useHistoryQuery<RelationshipsResult>(online && validRange ? `${apiRoot}/relationships?${params}` : null, revision + retry);
+  const evidenceParams = new URLSearchParams({ kind, relationshipId: selected?.id ?? "", page: String(evidencePage), pageSize: "20" });
+  if (from) evidenceParams.set("from", from);
+  if (to) evidenceParams.set("to", to);
+  const evidence = useHistoryQuery<Page<RelationshipLine>>(online && validRange && selected ? `${apiRoot}/relationships/lines?${evidenceParams}` : null, revision + retry);
+  const date = (input: string | null) => value(input?.slice(0, 10));
+  return <>
+    <SectionCard>
+      <Typography color="text.secondary" sx={{ mb: 2 }}>{t("h.relationshipHelp")}</Typography>
+      <Stack direction="row" sx={{ gap: 2, flexWrap: "wrap", mb: 2 }}>
+        <TextField select label={t("h.relationshipKind")} value={kind} disabled={!online} onChange={event => { setKind(event.target.value as RelationshipKind); setPage(1); setSelected(null); }} sx={{ minWidth: 180 }}>
+          <MenuItem value="supplier">{t("h.supplier")}</MenuItem><MenuItem value="branch">{t("h.branch")}</MenuItem>
+        </TextField>
+        <TextField label={t("h.relationshipSearch")} value={searchInput} disabled={!online} onChange={event => setSearchInput(event.target.value)} sx={{ flexGrow: 1, minWidth: 220 }} />
+        <TextField type="date" label={t("h.from")} value={from} disabled={!online} onChange={event => { setFrom(event.target.value); setPage(1); setSelected(null); }} slotProps={{ inputLabel: { shrink: true } }} />
+        <TextField type="date" label={t("h.to")} value={to} disabled={!online} onChange={event => { setTo(event.target.value); setPage(1); setSelected(null); }} slotProps={{ inputLabel: { shrink: true } }} />
+      </Stack>
+      {!validRange && <Alert severity="warning" sx={{ mb: 2 }}>{t("h.relationshipInvalidRange")}</Alert>}
+      {relationships.error && <Alert severity="error" sx={{ mb: 2 }} action={<Button onClick={() => setRetry(n => n + 1)}>{t("h.retry")}</Button>}>{relationships.error}</Alert>}
+      {relationships.loading && <LinearProgress />}
+      {relationships.data && <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", my: 2 }}>
+        <Chip label={t("h.relationshipLinkCount", { count: relationships.data.summary.links })} />
+        <Chip label={t("h.relationshipItemCount", { count: relationships.data.summary.items })} />
+        <Chip label={t(kind === "supplier" ? "h.relationshipSupplierCount" : "h.relationshipBranchCount", { count: relationships.data.summary.parties })} />
+      </Stack>}
+      <HistoryTable label={t("h.relationships")} headers={[t(`h.${kind}`), t("h.code"), t("h.name"), t("h.relationshipActivity"), t("h.relationshipUnits"), t("h.documents")]}>
+        {relationships.data?.data.map(row => <TableRow key={row.id}>
+          <TableCell>{row.partyName}</TableCell><TableCell><Box component="span" dir="ltr">{value(row.itemCode)}</Box></TableCell><TableCell>{row.itemName}</TableCell>
+          <TableCell><Typography variant="body2">{t("h.relationshipCounts", { lines: row.lineCount, documents: row.documentCount })}</Typography><Typography variant="caption" color="text.secondary">{date(row.firstDate)} — {date(row.lastDate)}</Typography></TableCell>
+          <TableCell>{row.units.map(unit => <Typography variant="body2" key={unit.name}>{unit.quantity} {unit.name}</Typography>)}</TableCell>
+          <TableCell><Button onClick={() => { setSelected(row); setEvidencePage(1); }}>{t("h.relationshipEvidence")}</Button></TableCell>
+        </TableRow>)}
+      </HistoryTable>
+      {relationships.data?.total === 0 && <Typography>{t("h.noData")}</Typography>}
+      <HistoryPagination total={relationships.data?.total ?? 0} page={page} onChange={setPage} />
+    </SectionCard>
+    {selected && <Dialog open fullWidth maxWidth="xl" onClose={() => setSelected(null)}>
+      <DialogTitle>{selected.itemName} · {selected.partyName}</DialogTitle>
+      <DialogContent>
+        {!online && <Alert severity="warning">{t("h.offline")}</Alert>}
+        {evidence.loading && <LinearProgress />}
+        {evidence.error && <Alert severity="error" action={<Button onClick={() => setRetry(n => n + 1)}>{t("h.retry")}</Button>}>{evidence.error}</Alert>}
+        <HistoryTable label={t("h.relationshipEvidence")} headers={[t("h.number"), t("h.date"), t("h.sourceRow"), t("h.code"), t("h.name"), t("h.quantity"), t("h.sourceUnit"), t("h.unitCost"), t("h.totalCost")]}>
+          {evidence.data?.data.map(line => <TableRow key={line.id}>
+            <TableCell><Button onClick={() => onDocument(line.document.id)}>{line.document.number}</Button></TableCell><TableCell>{date(line.document.documentDate)}</TableCell><TableCell>{line.sourceRow}</TableCell>
+            <TableCell><Box component="span" dir="ltr">{value(line.sourceCode)}</Box></TableCell><TableCell>{line.sourceName}</TableCell><TableCell>{value(line.quantity)}</TableCell><TableCell>{line.sourceUnit}</TableCell><TableCell>{value(line.unitCost)}</TableCell><TableCell>{value(line.totalCost)}</TableCell>
+          </TableRow>)}
+        </HistoryTable>
+        {evidence.data?.total === 0 && <Typography>{t("h.noData")}</Typography>}
+        <HistoryPagination total={evidence.data?.total ?? 0} page={evidencePage} onChange={setEvidencePage} />
+      </DialogContent>
+      <DialogActions><Button onClick={() => setSelected(null)}>{t("h.close")}</Button></DialogActions>
+    </Dialog>}
+  </>;
 }
 
 export function HistoricalRecordsPage({ online }: { online: boolean }) {
@@ -233,8 +334,9 @@ export function HistoricalRecordsPage({ online }: { online: boolean }) {
       <Chip label={t("h.documentCount", { count: summary.data.documents })} /><Chip label={t("h.lineCount", { count: summary.data.lines })} /><Chip label={t("h.batchCount", { count: summary.data.batches })} />
     </Stack>}
     <Tabs value={tab} onChange={(_, next: string) => setTab(next)} variant="scrollable" aria-label={t("historicalRecords")}>
-      {["documents", "records", "imports"].map(key => <Tab disabled={busy} key={key} value={key} label={t(`h.${key}`)} />)}
+      {["documents", "records", "relationships", "imports"].map(key => <Tab disabled={busy} key={key} value={key} label={t(`h.${key}`)} />)}
     </Tabs>
+    {tab === "relationships" && <HistoricalRelationships online={online} revision={revision} onDocument={setDocumentId} />}
     {tab === "imports" && <>
       <SectionCard>
         <Box component="form" onSubmit={event => void upload(event)} sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>

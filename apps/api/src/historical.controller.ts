@@ -21,6 +21,15 @@ const entityQuery = paging.extend({
   search: z.string().trim().max(200).optional(),
 });
 const batchQuery = paging.extend({ status: z.enum(["pending", "imported", "duplicate", "conflict", "invalid"]).optional() });
+const relationshipFilters = {
+  kind: z.enum(["supplier", "branch"]).default("supplier"),
+  from: z.string().date().optional(),
+  to: z.string().date().optional(),
+};
+const relationshipQuery = paging.extend({ ...relationshipFilters, search: z.string().trim().max(200).optional() })
+  .refine(value => !value.from || !value.to || value.from <= value.to, "Invalid date range.");
+const relationshipLinesQuery = paging.extend({ ...relationshipFilters, relationshipId: z.string().regex(/^[a-f0-9]{64}$/) })
+  .refine(value => !value.from || !value.to || value.from <= value.to, "Invalid date range.");
 
 @Controller("admin/history")
 @Permissions("admin.manage")
@@ -63,6 +72,10 @@ export class HistoricalController {
   }
 
   @Get("entities") entities(@Query() query: unknown) { return this.history.entities(entityQuery.parse(query)); }
+
+  @Get("relationships") relationships(@Query() query: unknown) { return this.history.relationships(relationshipQuery.parse(query)); }
+
+  @Get("relationships/lines") relationshipLines(@Query() query: unknown) { return this.history.relationshipLines(relationshipLinesQuery.parse(query)); }
 
   @Get("documents") documents(@Query() query: unknown) { return this.history.documents(documentQuery.parse(query)); }
 

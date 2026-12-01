@@ -1,5 +1,10 @@
 export const historicalTranslations = {
   ar: { historicalRecords: "السجلات التاريخية", h: {
+    relationships: "روابط الأصناف", relationshipKind: "نوع الربط", relationshipSearch: "بحث باسم الطرف أو الصنف أو كوده",
+    relationshipHelp: "تستند هذه الروابط إلى المشتريات والتحويلات السابقة. المورد الافتراضي واحتياج POS يحددان لاحقًا.",
+    relationshipInvalidRange: "تحقق من التاريخين؛ يجب أن يكون تاريخ البداية قبل تاريخ النهاية أو مساويًا له.",
+    relationshipActivity: "الحركات والفترة", relationshipUnits: "الكميات حسب الوحدة", relationshipEvidence: "عرض مستندات الربط",
+    relationshipCounts: "{{lines}} حركة · {{documents}} مستند", relationshipLinkCount: "الروابط {{count}}", relationshipItemCount: "الأصناف {{count}}", relationshipSupplierCount: "الموردون {{count}}", relationshipBranchCount: "الفروع {{count}}",
     imports: "استيراد الملفات", records: "سجلات الأطراف", documents: "المستندات", purchase: "فواتير المشتريات", transfer: "أذونات التحويل",
     item: "الأصناف", supplier: "الموردون", branch: "الفروع", warehouse: "المستودعات", unit: "الوحدات", kind: "نوع الملف", entityKind: "نوع السجل",
     file: "ملف Excel", preview: "رفع ومعاينة", uploadHelp: "اختر ملف المشتريات أو التحويلات. راجع الدفعة قبل بدء إدخال مستنداتها.",
@@ -9,6 +14,11 @@ export const historicalTranslations = {
     search: "بحث بالاسم أو الكود", searchDocuments: "بحث برقم المستند أو الطرف", from: "من تاريخ", to: "إلى تاريخ", open: "عرض المستندات", clearEntity: "عرض جميع الأطراف", selectBatch: "عرض الدفعة", source: "المصدر", sourceLink: "فتح المستند في ديجيترا", close: "إغلاق", tax: "ضريبة البند", reference: "المرجع", sourceFile: "الملف والورقة", created: "تاريخ الرفع", noData: "لا توجد بيانات مطابقة", retry: "إعادة المحاولة", refresh: "تحديث", failed: "تعذر تحميل البيانات أو إتمام العملية.", offline: "تتطلب السجلات التاريخية اتصالًا بالخادم.", documentCount: "المستندات {{count}}", lineCount: "البنود {{count}}", batchCount: "الدفعات {{count}}", warning: "تُعرض القيم والوحدات كما وردت في المصدر. تظهر ملاحظات المطابقة بجانب البنود.", detail: "تفاصيل المستند", raw: "بيانات صف المصدر", noNumber: "رقم المستند مفقود", original: "القيمة المصدرية", sourceRows: "صفوف المصدر", noProgress: "توقف الإدخال دون تقدم. حدّث الدفعة ثم أعد المحاولة.",
   } },
   en: { historicalRecords: "Historical records", h: {
+    relationships: "Item relationships", relationshipKind: "Relationship type", relationshipSearch: "Search party, item name or code",
+    relationshipHelp: "These relationships come from past purchases and transfers. Default suppliers and current POS needs will be set later.",
+    relationshipInvalidRange: "Check the dates. The start date must be on or before the end date.",
+    relationshipActivity: "Activity and period", relationshipUnits: "Quantities by unit", relationshipEvidence: "View relationship documents",
+    relationshipCounts: "{{lines}} lines · {{documents}} documents", relationshipLinkCount: "Relationships {{count}}", relationshipItemCount: "Items {{count}}", relationshipSupplierCount: "Suppliers {{count}}", relationshipBranchCount: "Branches {{count}}",
     imports: "Import files", records: "Entity records", documents: "Documents", purchase: "Purchase invoices", transfer: "Transfer documents",
     item: "Items", supplier: "Suppliers", branch: "Branches", warehouse: "Warehouses", unit: "Units", kind: "File type", entityKind: "Record type",
     file: "Excel file", preview: "Upload and preview", uploadHelp: "Choose the purchases or transfers workbook. Review the batch before importing its documents.",
@@ -18,6 +28,11 @@ export const historicalTranslations = {
     search: "Search name or code", searchDocuments: "Search document number or party", from: "From date", to: "To date", open: "View documents", clearEntity: "Show all entities", selectBatch: "View batch", source: "Source", sourceLink: "Open document in Digetra", close: "Close", tax: "Line tax", reference: "Reference", sourceFile: "File and sheet", created: "Uploaded at", noData: "No matching data", retry: "Retry", refresh: "Refresh", failed: "Data could not be loaded or the operation completed.", offline: "Historical records require server connectivity.", documentCount: "Documents {{count}}", lineCount: "Lines {{count}}", batchCount: "Batches {{count}}", warning: "Values and units are displayed as recorded in the source. Matching notes appear beside the lines.", detail: "Document details", raw: "Source row data", noNumber: "Missing document number", original: "Source value", sourceRows: "Source rows", noProgress: "The import stopped without progress. Refresh the batch and retry.",
   } },
   ur: { historicalRecords: "تاریخی ریکارڈ", h: {
+    relationships: "آئٹم کے روابط", relationshipKind: "رابطے کی قسم", relationshipSearch: "فریق، آئٹم کا نام یا کوڈ تلاش کریں",
+    relationshipHelp: "یہ روابط سابقہ خریداریوں اور منتقلیوں پر مبنی ہیں۔ ڈیفالٹ سپلائر اور موجودہ POS ضروریات بعد میں طے ہوں گی۔",
+    relationshipInvalidRange: "تاریخیں چیک کریں۔ آغاز کی تاریخ اختتامی تاریخ سے پہلے یا برابر ہونی چاہیے۔",
+    relationshipActivity: "سرگرمی اور مدت", relationshipUnits: "اکائی کے مطابق مقدار", relationshipEvidence: "رابطے کی دستاویزات دیکھیں",
+    relationshipCounts: "{{lines}} سطریں · {{documents}} دستاویزات", relationshipLinkCount: "روابط {{count}}", relationshipItemCount: "آئٹمز {{count}}", relationshipSupplierCount: "سپلائرز {{count}}", relationshipBranchCount: "شاخیں {{count}}",
     imports: "فائل درآمد", records: "متعلقہ ریکارڈ", documents: "دستاویزات", purchase: "خریداری کی رسیدیں", transfer: "منتقلی کی دستاویزات",
     item: "آئٹمز", supplier: "سپلائرز", branch: "شاخیں", warehouse: "گودام", unit: "اکائیاں", kind: "فائل کی قسم", entityKind: "ریکارڈ کی قسم",
     file: "Excel فائل", preview: "اپ لوڈ اور جائزہ", uploadHelp: "خریداری یا منتقلی کی فائل منتخب کریں۔ دستاویزات داخل کرنے سے پہلے بیچ کا جائزہ لیں۔",
