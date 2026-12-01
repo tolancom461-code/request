@@ -110,7 +110,7 @@ function HistoryPagination({ total, page, size = 20, onChange }: { total: number
   return total > size ? <Pagination count={Math.ceil(total / size)} page={page} onChange={(_, next) => onChange(next)} sx={{ mt: 2 }} /> : null;
 }
 
-function DocumentDialog({ id, onClose, online }: { id: string; onClose: () => void; online: boolean }) {
+export function HistoricalDocumentDialog({ id, onClose, online }: { id: string; onClose: () => void; online: boolean }) {
   const { t } = useTranslation();
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState(1);
@@ -407,7 +407,7 @@ export function HistoricalRecordsPage({ online }: { online: boolean }) {
       <HistoryPagination total={documents.data?.total ?? 0} page={documentPage} onChange={setDocumentPage} />
       </>}
     </SectionCard>}
-    {documentId && <DocumentDialog key={documentId} id={documentId} online={online} onClose={() => setDocumentId(null)} />}
+    {documentId && <HistoricalDocumentDialog key={documentId} id={documentId} online={online} onClose={() => setDocumentId(null)} />}
   </Stack>;
 }
 

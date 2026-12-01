@@ -405,6 +405,39 @@ describe("Restaurant setup interactive workflow", () => {
     expect(mutations[0].init.body).toBe(firstPayload);
   });
 
+  test("opens imported purchase history directly from an inactive item without requiring unit setup", async () => {
+    records[0].status = "inactive";
+    records[0].itemUnits = [];
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/rice/purchase-history?")) return json({
+        unitCode: "", openingSuppliers: [], units: [], historicalPrices: [],
+        suppliers: [{ id: supplier.id, code: supplier.supplierCode, name: supplier.supplierName,
+          lastCost: null, averageCost: null, lastPurchasedAt: null }],
+        purchases: [{ id: "historical-line", source: "historical", supplierId: supplier.id,
+          supplierCode: supplier.supplierCode, supplierName: supplier.supplierName,
+          quantity: "6", unitCode: "LTR", unitCost: "16.5217", purchasedOn: "2026-11-25",
+          invoiceReference: null, documentNumber: "P04290", documentId: "historical-doc",
+          sourceUrl: null, sourceRow: 8344, taxLabel: "ضريبة مشتريات غير شاملة" }],
+        page: 1, pageSize: 20, total: 1,
+      });
+      return originalFetch(input, init);
+    });
+    const user = userEvent.setup();
+    renderSetup();
+    const row = await screen.findByRole("row", { name: /RICE.*Rice/ });
+    await user.click(within(row).getByRole("button", { name: "Item purchase history" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await dialog.findByRole("heading", { name: "Item purchase history · Rice" });
+    await dialog.findByText("16.5217");
+    expect(dialog.getByText("LTR")).toBeTruthy();
+    expect(dialog.getByText("2026-11-25")).toBeTruthy();
+    expect(dialog.queryByRole("button", { name: "Enter opening purchases" })).toBeNull();
+    expect(mutations).toHaveLength(0);
+    await user.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   test("disables mutations when the connection is lost", async () => {
     const user = userEvent.setup();
     const view = renderSetup();

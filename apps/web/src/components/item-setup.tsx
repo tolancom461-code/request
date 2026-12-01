@@ -132,6 +132,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
   const [supplierIds, setSupplierIds] = useState<string[]>([]);
   const [defaultSupplierId, setDefaultSupplierId] = useState("");
   const [supplierHistoryVersion, setSupplierHistoryVersion] = useState(0);
+  const [historyItem, setHistoryItem] = useState<Item | null>(null);
   const [branchId, setBranchId] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [expectedIds, setExpectedIds] = useState<string[]>([]);
@@ -454,6 +455,12 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                             </Button>
                             <Button
                               disabled={!online || busy || loading}
+                              onClick={() => setHistoryItem(item)}
+                            >
+                              {t("setup.purchaseHistory")}
+                            </Button>
+                            <Button
+                              disabled={!online || busy || loading}
                               onClick={() => {
                                 setSupplierItemId(item.id);
                                 changeStep(1);
@@ -724,6 +731,21 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                 )}
               </Box>
             </SectionCard>
+          )}
+          {historyItem && (
+            <Dialog open fullWidth maxWidth="xl" onClose={() => setHistoryItem(null)}>
+              <DialogTitle>{t("setup.purchaseHistory")} · {name(historyItem)}</DialogTitle>
+              <DialogContent>
+                <ItemPurchaseHistory
+                  key={historyItem.id}
+                  itemId={historyItem.id}
+                  itemLabel={name(historyItem)}
+                  online={online}
+                  version={supplierHistoryVersion}
+                />
+              </DialogContent>
+              <DialogActions><Button onClick={() => setHistoryItem(null)}>{t("close")}</Button></DialogActions>
+            </Dialog>
           )}
           {editing !== undefined && (
             <ItemEditor

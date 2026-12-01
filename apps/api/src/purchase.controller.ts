@@ -19,7 +19,9 @@ const receipt = z.object({
   purchasedOn: z.string().date(),
   invoiceReference: z.string().trim().max(160).nullish(),
 });
-const historyQuery = z.object({ page: z.coerce.number().int().positive().max(100_000).default(1), supplierId: id.optional() });
+const historyQuery = z.object({ page: z.coerce.number().int().positive().max(100_000).default(1), supplierId: id.optional(),
+  from: z.string().date().optional(), to: z.string().date().optional(),
+}).refine(value => !value.from || !value.to || value.from <= value.to, "Invalid purchase date range.");
 const openingPurchase = receipt.omit({ allocationId: true }).extend({ supplierId: id, itemUnitId: id });
 const openingBatch = z.object({ purchases: z.array(openingPurchase).min(1).max(200) });
 
@@ -59,8 +61,8 @@ export class PurchaseHistoryController {
 
   @Get(":itemId/purchase-history")
   history(@Param("itemId") itemId: string, @Query() query: unknown) {
-    const { page, supplierId } = historyQuery.parse(query);
-    return this.purchases.history(id.parse(itemId), page, supplierId);
+    const { page, supplierId, from, to } = historyQuery.parse(query);
+    return this.purchases.history(id.parse(itemId), page, supplierId, { from, to });
   }
 
   @Post(":itemId/purchase-history/opening")

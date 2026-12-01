@@ -3,6 +3,8 @@ import { Prisma, RequestStatus, type PurchaseCostBasis } from "@prisma/client";
 import { DocumentNumberingService, NUMBERING_TIME_ZONE } from "./document-numbering.service.js";
 import { PrismaService } from "./prisma.service.js";
 import { BranchScopeService, type BranchScope } from "./security.js";
+import { HistoricalItemPurchaseHistory, matchesCardHistoryFilters, summarizeHistoricalPurchases,
+  type CardHistoryFilters } from "./historical-item-purchases.js";
 
 type Tx = Prisma.TransactionClient;
 type AllocationInput = { requestItemId: string; supplierId: string; quantity: string };
@@ -30,6 +32,7 @@ type PurchaseHistoryRow = {
   unitCost: Prisma.Decimal;
   purchasedOn: Date;
   invoiceReference: string | null;
+  documentNumber: string | null;
 };
 
 const Decimal = Prisma.Decimal.clone({ precision: 80 });
@@ -56,6 +59,8 @@ function prices(row: PurchaseTotals | undefined, factor: Prisma.Decimal | number
 
 @Injectable()
 export class PurchaseService {
+  private readonly historicalHistory = new HistoricalItemPurchaseHistory();
+
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(BranchScopeService) private readonly scopes: BranchScopeService,
@@ -279,10 +284,11 @@ export class PurchaseService {
     return this.detail(userId, requestId);
   }
 
-  async history(itemId: string, page: number, supplierId?: string) {
+  async history(itemId: string, page: number, supplierId?: string, filters: Omit<CardHistoryFilters, "supplierId"> = {}) {
     const pageSize = 20;
     return this.prisma.$transaction(async tx => {
       const item = await tx.item.findUnique({ where: { id: itemId }, select: {
+        id: true, sku: true, barcode: true, nameAr: true,
         itemUnits: { orderBy: [{ isBaseUnit: "desc" }, { unit: { code: "asc" } }], include: { unit: { select: { code: true } } } },
         supplierLinks: { select: { supplierId: true } },
       } });
@@ -291,18 +297,40 @@ export class PurchaseService {
       const historySuppliers = new Set([...item.supplierLinks.map(link => link.supplierId), ...[...totals.values()].map(row => row.supplierId)]);
       const openingSuppliers = (await tx.supplier.findMany({ select: supplierFields, orderBy: { supplierCode: "asc" } }))
         .map(({ id, supplierCode, supplierName }) => ({ id, code: supplierCode, name: supplierName }));
-      const total = [...totals.values()]
+      const importedPurchases = await this.historicalHistory.load(tx, item, openingSuppliers);
+      const historyFilters = { supplierId, ...filters };
+      const historicalPurchases = importedPurchases.filter(purchase => matchesCardHistoryFilters(purchase, historyFilters));
+      const allSuppliers = new Map(openingSuppliers.filter(supplier => historySuppliers.has(supplier.id)).map(supplier => [supplier.id, supplier]));
+      for (const purchase of importedPurchases) if (!allSuppliers.has(purchase.supplierId)) allSuppliers.set(purchase.supplierId, {
+        id: purchase.supplierId, code: purchase.supplierCode, name: purchase.supplierName,
+      });
+      let nativeTotal = [...totals.values()]
         .filter(row => !supplierId || row.supplierId === supplierId)
         .reduce((count, row) => count + Number(row.purchaseCount), 0);
-      const filter = Prisma.sql`receipt.item_id = ${itemId} ${supplierId ? Prisma.sql`AND receipt.supplier_id = ${supplierId}` : Prisma.empty}`;
-      const purchases = total ? await tx.$queryRaw<PurchaseHistoryRow[]>`
-        SELECT id, source, supplierId, supplierCode, supplierName, unitCode, quantity, unitCost, purchasedOn, invoiceReference
+      const filter = Prisma.sql`receipt.item_id = ${itemId}
+        ${supplierId ? Prisma.sql`AND receipt.supplier_id = ${supplierId}` : Prisma.empty}
+        ${filters.from ? Prisma.sql`AND receipt.purchased_on >= ${new Date(filters.from + "T00:00:00.000Z")}` : Prisma.empty}
+        ${filters.to ? Prisma.sql`AND receipt.purchased_on <= ${new Date(filters.to + "T00:00:00.000Z")}` : Prisma.empty}`;
+      if ((filters.from || filters.to) && nativeTotal) {
+        const counts = await tx.$queryRaw<Array<{ purchaseCount: bigint }>>`
+          SELECT COUNT(*) AS purchaseCount FROM (
+            SELECT receipt.id FROM purchase_receipts AS receipt WHERE ${filter}
+            UNION ALL SELECT receipt.id FROM opening_purchases AS receipt WHERE ${filter}
+          ) AS filtered_purchases`;
+        nativeTotal = Number(counts[0]?.purchaseCount ?? 0);
+      }
+      const total = nativeTotal + historicalPurchases.length;
+      const offset = (page - 1) * pageSize;
+      // Only the native prefix can contribute to this page after merging with imported rows.
+      const nativeLimit = Math.min(nativeTotal, page * pageSize);
+      const purchases = nativeTotal && offset < total ? await tx.$queryRaw<PurchaseHistoryRow[]>`
+        SELECT id, source, supplierId, supplierCode, supplierName, unitCode, quantity, unitCost, purchasedOn, invoiceReference, documentNumber
         FROM (
           SELECT receipt.id, 'warehouse' AS source, 1 AS sourceOrder,
                  receipt.supplier_id AS supplierId, COALESCE(sheet.supplier_code, supplier.supplier_code) AS supplierCode,
                  COALESCE(sheet.supplier_name, supplier.supplier_name) AS supplierName, unit.code AS unitCode,
                  receipt.quantity, receipt.unit_cost AS unitCost, receipt.purchased_on AS purchasedOn,
-                 receipt.invoice_reference AS invoiceReference, receipt.created_at AS createdAt
+                 receipt.invoice_reference AS invoiceReference, COALESCE(NULLIF(receipt.invoice_reference, ''), sheet.number) AS documentNumber, receipt.created_at AS createdAt
           FROM purchase_receipts AS receipt
           JOIN purchase_allocations AS allocation ON allocation.id = receipt.allocation_id
           JOIN request_items AS request_item ON request_item.id = allocation.request_item_id
@@ -315,11 +343,23 @@ export class PurchaseService {
           SELECT receipt.id, 'opening' AS source, 0 AS sourceOrder, receipt.supplier_id AS supplierId,
                  receipt.supplier_code AS supplierCode, receipt.supplier_name AS supplierName, receipt.unit_code AS unitCode,
                  receipt.quantity, receipt.unit_cost AS unitCost, receipt.purchased_on AS purchasedOn,
-                 receipt.invoice_reference AS invoiceReference, receipt.created_at AS createdAt
+                 receipt.invoice_reference AS invoiceReference, receipt.invoice_reference AS documentNumber, receipt.created_at AS createdAt
           FROM opening_purchases AS receipt WHERE ${filter}
         ) AS purchases
         ORDER BY purchasedOn DESC, sourceOrder DESC, createdAt DESC, id DESC
-        LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}` : [];
+        LIMIT ${nativeLimit} OFFSET 0` : [];
+      const nativePurchases = purchases.map(({ quantity, unitCost, purchasedOn, ...purchase }) => ({
+        ...purchase, quantity: quantity.toFixed(), unitCost: unitCost.toFixed(), purchasedOn: dateOnly(purchasedOn),
+        documentId: null, documentNumber: purchase.invoiceReference || purchase.documentNumber || null, sourceUrl: null, sourceRow: null, taxLabel: null,
+      }));
+      const nativeRanks = new Map(nativePurchases.map((purchase, index) => [`${purchase.source}:${purchase.id}`, index]));
+      const mergedPurchases = [...nativePurchases, ...historicalPurchases].sort((a, b) =>
+        (b.purchasedOn || "").localeCompare(a.purchasedOn || "")
+        || ({ warehouse: 2, opening: 1, historical: 0 }[b.source] - { warehouse: 2, opening: 1, historical: 0 }[a.source])
+        || (a.source !== "historical" && b.source !== "historical"
+          ? (nativeRanks.get(`${a.source}:${a.id}`)! - nativeRanks.get(`${b.source}:${b.id}`)!)
+          : (b.documentNumber || "").localeCompare(a.documentNumber || "")
+            || (b.sourceRow ?? 0) - (a.sourceRow ?? 0) || b.id.localeCompare(a.id)));
       const base = item.itemUnits.find(unit => unit.isBaseUnit);
       return {
         unitCode: base?.unit.code ?? "", page, pageSize, total, openingSuppliers,
@@ -327,12 +367,12 @@ export class PurchaseService {
           ? item.itemUnits.filter(unit => unit.conversionFactorToBase.gt(0)).map(unit => ({
           id: unit.id, code: unit.unit.code, conversionFactor: unit.conversionFactorToBase.toFixed(),
         })) : [],
-        suppliers: openingSuppliers.filter(supplier => historySuppliers.has(supplier.id)).map(supplier => ({
+        suppliers: [...allSuppliers.values()].map(supplier => ({
           ...supplier, ...prices(totals.get(costKey(itemId, supplier.id)), 1),
         })),
-        purchases: purchases.map(({ quantity, unitCost, purchasedOn, ...purchase }) => ({
-          ...purchase, quantity: quantity.toFixed(), unitCost: unitCost.toFixed(), purchasedOn: dateOnly(purchasedOn),
-        })),
+        comparisonScope: "all-time-operational" as const,
+        historicalPrices: summarizeHistoricalPurchases(importedPurchases, historyFilters),
+        purchases: offset < total ? mergedPurchases.slice(offset, offset + pageSize) : [],
       };
     }, { maxWait: 10_000, timeout: 30_000 });
   }
