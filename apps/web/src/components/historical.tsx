@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { useSearchTerm, PAGE_SIZE, normalizeSearch } from "../data-pages";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -32,7 +34,7 @@ const emptyFilters: Filters = { search: "", from: "", to: "" };
 const date = (input: string | null) => value(input?.slice(0, 10));
 
 function queryParams(filters: Filters, page: number) {
-  const params = new URLSearchParams({ page: String(page), pageSize: "20" });
+  const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
   if (filters.search) params.set("search", filters.search);
   if (filters.from) params.set("from", filters.from);
   if (filters.to) params.set("to", filters.to);
@@ -45,9 +47,17 @@ function HistoryFilters({ searchLabel, online, onApply, initialFilters = emptyFi
   const { t } = useTranslation();
   const [draft, setDraft] = useState<Filters>(initialFilters);
   const valid = validHistoryRange(draft.from, draft.to);
+  const term = useSearchTerm(draft.search);
+  const [lastApplied, setLastApplied] = useState(term);
+  useEffect(() => {
+    if (valid && online && lastApplied !== term && term === normalizeSearch(draft.search)) {
+      setLastApplied(term);
+      onApply({ ...draft, search: term });
+    }
+  }, [term, valid, online, lastApplied, draft, onApply]);
   return <Box component="form" onSubmit={event => {
     event.preventDefault();
-    if (valid && online) onApply({ ...draft, search: draft.search.trim() });
+    if (valid && online) { const search = normalizeSearch(draft.search); setLastApplied(search); onApply({ ...draft, search }); }
   }} sx={{ mb: 2 }}>
     <Stack direction="row" sx={{ gap: 2, flexWrap: "wrap", alignItems: "center" }}>
       <TextField label={searchLabel} value={draft.search} disabled={!online} slotProps={{ htmlInput: { maxLength: 200 } }}
@@ -59,7 +69,7 @@ function HistoryFilters({ searchLabel, online, onApply, initialFilters = emptyFi
         onChange={event => setDraft(current => ({ ...current, to: event.target.value }))}
         slotProps={{ inputLabel: { shrink: true } }} sx={{ flex: "1 1 160px" }} />
       <Button type="submit" variant="contained" disabled={!online || !valid}>{t("h.apply")}</Button>
-      <Button type="button" disabled={!online} onClick={() => { setDraft(emptyFilters); onApply(emptyFilters); }}>{t("h.clearFilters")}</Button>
+      <Button type="button" disabled={!online} onClick={() => { setDraft(emptyFilters); setLastApplied(""); onApply(emptyFilters); }}>{t("h.clearFilters")}</Button>
     </Stack>
     {!valid && <Alert severity="warning" sx={{ mt: 2 }}>{t("h.relationshipInvalidRange")}</Alert>}
   </Box>;

@@ -203,8 +203,20 @@ beforeEach(async () => {
         }
         return json({ success: true });
       }
-      if (path.endsWith("/options")) return json(options);
-      if (path.endsWith("/items")) return json(records);
+      if (path.includes("/admin/suppliers?")) return json({ items: options.suppliers, total: options.suppliers.length });
+      for (const kind of ["branches","categories","units"] as const) {
+        if (path.includes("/admin/"+kind+"?")) return json({ items: options[kind], total: options[kind].length });
+      }
+      if (path.endsWith("/selection")) return json(records.filter(item => item.branchItems.some(row =>
+        row.branchId === path.split("/").at(-2) && row.status === "active")).map(item => item.id));
+      if (path.includes("/items?")) {
+        const query = new URL(path, "https://example.test").searchParams;
+        const filtered = records.filter(item => (!query.get("itemId") || query.get("itemId") === item.id)
+          && (!query.get("categoryId") || query.get("categoryId") === item.categoryId)
+          && (!query.get("search") || JSON.stringify(item).toLowerCase().includes(query.get("search")!.toLowerCase())));
+        const offset = (Number(query.get("page") || 1) - 1) * 15;
+        return json({ data: filtered.slice(offset, offset + 15), total: filtered.length });
+      }
       return json({ url: null });
     })
   );
@@ -291,7 +303,7 @@ describe("Restaurant setup interactive workflow", () => {
       screen.getByRole("button", { name: "Next: restaurant items" })
     );
     await choose("Restaurant", "F1 · Foodzo");
-    await user.click(screen.getByRole("checkbox", { name: "Rice" }));
+    await user.click(await screen.findByRole("checkbox", { name: "Rice" }));
     await user.type(
       screen.getByRole("textbox", { name: "Search SKU, name, or barcode" }),
       "Oil"
@@ -306,7 +318,7 @@ describe("Restaurant setup interactive workflow", () => {
       expectedItemIds: [],
     });
     await choose("Restaurant", "F2 · Other restaurant");
-    await user.click(screen.getByRole("checkbox", { name: "Rice" }));
+    await user.click(await screen.findByRole("checkbox", { name: "Rice" }));
     await user.click(
       screen.getByRole("button", { name: "Save restaurant items" })
     );
@@ -455,8 +467,8 @@ describe("Restaurant setup interactive workflow", () => {
     expect(
       (
         screen.getByRole("combobox", { name: "Restaurant" }) as HTMLElement
-      ).getAttribute("aria-disabled")
-    ).toBe("true");
+      ).hasAttribute("disabled")
+    ).toBe(true);
     expect(mutations).toHaveLength(0);
   });
 
@@ -477,5 +489,42 @@ describe("Restaurant setup interactive workflow", () => {
     await user.click(screen.getByRole("button", { name: "Save item suppliers" }));
     await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: SESSION_EXPIRED_EVENT })));
     expect(mutations).toHaveLength(0);
+  });
+});
+
+test("reuses an earlier item page and searches all pages with Arabic digits", async () => {
+  const user = userEvent.setup();
+  records = Array.from({ length: 31 }, (_, i) => item("code" + i, "Product " + i));
+  renderSetup();
+  await screen.findByText("Product 0");
+  expect(screen.queryByText("Product 15")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Go to page 2" }));
+  await screen.findByText("Product 15");
+  const calls = () => vi.mocked(fetch).mock.calls.map(entry => String(entry[0])).filter(url => url.includes("/items?"));
+  expect(calls()).toHaveLength(2);
+  await user.click(screen.getByRole("button", { name: "Go to page 1" }));
+  await screen.findByText("Product 0");
+  expect(calls()).toHaveLength(2);
+  await user.type(screen.getByRole("textbox", { name: "Search SKU, name, or barcode" }), "٣٠");
+  await screen.findByText("Product 30");
+  expect(calls().at(-1)).toContain("page=1&pageSize=15&search=30");
+  expect(calls()).toHaveLength(3);
+});
+
+test("keeps existing links outside the visible page when saving a restaurant", async () => {
+  const user = userEvent.setup();
+  records = Array.from({ length: 31 }, (_, i) => item("code" + i, "Product " + i));
+  records[30]!.branchItems.push({ branchId: "foodzo", status: "active" });
+  renderSetup();
+  await screen.findByText("Product 0");
+  await user.click(screen.getByRole("tab", { name: "Restaurant items" }));
+  await choose("Restaurant", "F1 · Foodzo");
+  await user.click(await screen.findByRole("checkbox", { name: "Product 0" }));
+  await user.click(screen.getByRole("button", { name: "Go to page 2" }));
+  await user.click(await screen.findByRole("checkbox", { name: "Product 15" }));
+  await user.click(screen.getByRole("button", { name: "Save restaurant items" }));
+  await screen.findByText("Restaurant items saved.");
+  expect(JSON.parse(String(mutations[0]!.init.body))).toEqual({
+    itemIds: ["code30", "code0", "code15"], expectedItemIds: ["code30"],
   });
 });

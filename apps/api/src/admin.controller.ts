@@ -71,6 +71,7 @@ export class AdminController {
   @Post("users/:id/roles") rolesForUser(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.replaceUserRoles(this.id(id), idsSchema.parse(body).ids, this.actor(request)); }
   @Post("users/:id/branch-scopes") scopesForUser(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.replaceUserScopes(this.id(id), idsSchema.parse(body).ids, this.actor(request)); }
 
+  @Get("roles/page") rolesPage(@Query() query: unknown) { return this.admin.rolePage(collectionQuery.parse(query)); }
   @Get("roles") roles() { return this.admin.listRoles(); }
   @Post("roles") createRole(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createRole(roleSchema.parse(body), this.actor(request)); }
   @Get("roles/:id") role(@Param("id") id: string) { return this.admin.getRole(this.id(id)); }

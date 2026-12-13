@@ -46,14 +46,10 @@ export class ItemSetupService {
   ) {}
 
   async options() {
-    const [branches, suppliers, categories, units] = await Promise.all([
+    const [branches, categories, units] = await Promise.all([
       this.prisma.branch.findMany({
         where: { status: "active" },
         orderBy: { code: "asc" },
-      }),
-      this.prisma.supplier.findMany({
-        where: { status: "active", deletedAt: null },
-        orderBy: { supplierCode: "asc" },
       }),
       this.prisma.category.findMany({
         where: { status: "active", deletedAt: null },
@@ -64,23 +60,47 @@ export class ItemSetupService {
         orderBy: { code: "asc" },
       }),
     ]);
-    return { branches, suppliers, categories, units };
+    return { branches, categories, units };
   }
 
-  async items() {
-    return this.prisma.item.findMany({
-      orderBy: { sku: "asc" },
-      include: {
-        category: true,
-        defaultSupplier: true,
-        supplierLinks: {
-          include: { supplier: true },
-          orderBy: { supplierId: "asc" },
-        },
-        itemUnits: { include: { unit: true } },
-        branchItems: { select: { branchId: true, status: true } },
-      },
+  async selection(branchId: string) {
+    const rows = await this.prisma.branchItem.findMany({
+      where: { branchId, status: "active" }, select: { itemId: true },
     });
+    return rows.map(row => row.itemId);
+  }
+
+  async items({ page, pageSize, search, categoryId, branchId, itemId }: {
+    page: number; pageSize: number; search?: string; categoryId?: string; branchId?: string; itemId?: string;
+  }) {
+    const where: Prisma.ItemWhereInput = {
+      ...(itemId && { id: itemId }),
+      ...(categoryId && { categoryId }),
+      ...(search && { OR: ["sku","barcode","nameAr","nameEn","nameUr"].map(key => ({ [key]: { contains: search } })) }),
+      ...(branchId && { AND: [{ OR: [
+        { branchItems: { some: { branchId, status: "active" } } },
+        { status: "active", deletedAt: null, category: { status: "active", deletedAt: null },
+          defaultSupplier: { status: "active", deletedAt: null },
+          itemUnits: { some: { isBaseUnit: true, status: "active", unit: { status: "active" } } } },
+      ] }] }),
+    };
+    const [total, data] = await this.prisma.$transaction([
+      this.prisma.item.count({ where }),
+      this.prisma.item.findMany({
+        where, skip: (page - 1) * pageSize, take: pageSize,
+        orderBy: [{ sku: "asc" }, { id: "asc" }],
+        include: {
+          category: true,
+          defaultSupplier: true,
+          supplierLinks: {
+            include: { supplier: true },
+            orderBy: { supplierId: "asc" },
+          },
+          itemUnits: { include: { unit: true } },
+        },
+      }),
+    ]);
+    return { page, pageSize, total, data };
   }
 
   private async audit(

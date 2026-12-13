@@ -62,6 +62,11 @@ export class ReportsService {
           { branch: { code: { contains: input.search } } },
           { branch: { nameAr: { contains: input.search } } },
           { branch: { nameEn: { contains: input.search } } },
+          { items: { some: { lineStatus: "active", OR: [
+            { supplierNameSnapshot: { contains: input.search } },
+            { supplierCodeSnapshot: { contains: input.search } },
+            { itemSnapshot: { OR: ["sku","barcode","nameAr","nameEn","nameUr"].map(key => ({ [key]: { contains: input.search } })) } },
+          ] } } },
           { createdBy: { username: { contains: input.search } } },
         ],
       } : {}),
@@ -171,7 +176,7 @@ export class ReportsService {
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.requestRecord.count({ where }),
       this.prisma.requestRecord.findMany({
-        where, orderBy: sort, skip: (input.page - 1) * input.pageSize, take: input.pageSize,
+        where, orderBy: [sort, { id: "asc" }], skip: (input.page - 1) * input.pageSize, take: input.pageSize,
         include: {
           branch: { select: { id: true, code: true, nameAr: true, nameEn: true } },
           createdBy: { select: { id: true, username: true } },
@@ -325,6 +330,7 @@ export class ReportsService {
     let rows: Array<Record<string, string | number | null>>;
     if (report === "requests") {
       const source = await this.requests(userId, { ...input, page: 1, pageSize: 5_000 });
+      if (source.total > source.data.length) throw new BadRequestException("The export exceeds the 5,000-row operational limit.");
       rows = source.data.map((row) => ({ requestNumber: row.requestNumber, branchCode: row.branch.code, creator: row.creator.username, currentStatus: row.currentStatus, submittedAt: row.submittedAt?.toISOString() ?? "", approvedAt: row.approvedAt?.toISOString() ?? "", warehouseAvailableAt: row.warehouseAvailableAt?.toISOString() ?? "", activeLineCount: row.activeLineCount, excludedLineCount: row.excludedLineCount, activeBaseQuantity: row.activeBaseQuantity }));
     } else if (report === "branches") {
       const source = await this.branches(userId, input);

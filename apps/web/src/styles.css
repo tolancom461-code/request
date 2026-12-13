@@ -34,3 +34,31 @@ body { margin: 0; }
 [data-locale="ur"] .MuiButton-root,
 [data-locale="ur"] .MuiInputBase-root { line-height: 1.9; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
+
+@media screen {
+  .rom-grid { container-type: inline-size; min-width: 0; width: 100%; }
+  .rom-grid .MuiTableContainer-root { max-height: 74vh; }
+  .rom-grid thead th { position: sticky; top: 0; z-index: 1; background: #e5f3ed; color: #104b40; font-weight: 700; white-space: nowrap; }
+  .rom-grid tbody tr:nth-child(even) { background: #f7faf9; }
+  .rom-grid tbody tr:hover { background: #ecf7f3; }
+  .rom-grid td, .rom-grid th { padding: 6px 9px; min-height: 48px; }
+  .rom-grid td[title] { white-space: nowrap; max-width: 235px; text-overflow: ellipsis; overflow: hidden; }
+  .rom-grid td[title]:is(:focus,:hover) { white-space: normal; overflow-wrap: anywhere; }
+  .rom-grid td:last-child:has(button) { white-space: nowrap; }
+  .rom-grid .item-list { table-layout: fixed; }
+  .rom-grid .item-list th:nth-child(2) { width: 24%; }
+  .rom-grid .item-list th:nth-child(5) { width: 19%; }
+  .rom-grid .item-list th:last-child { width: 142px; }
+  @container (max-width: 850px) {
+    .rom-grid .MuiTableContainer-root { max-height: none; }
+    .rom-grid table, .rom-grid tbody { display: block; }
+    .rom-grid thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    .rom-grid thead:has(input[type="checkbox"]) { position: static; clip-path: none; width: auto; height: auto; display: block; }
+    .rom-grid thead:has(input[type="checkbox"]) th:not(:has(input)) { display: none; }
+    .rom-grid tbody tr { display: block; margin-block: 10px; padding: 8px; border: 1px solid #d5e6df; border-radius: 12px; }
+    .rom-grid tbody tr :is(td,th) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: space-between; min-height: 34px; max-width: none; white-space: normal; overflow-wrap: anywhere; border-bottom: 0; }
+    .rom-grid tbody tr td[title] { max-width: none; white-space: normal; }
+    .rom-grid tbody [data-label]:not([data-label=""])::before { content: attr(data-label); font-size: .8rem; color: #286554; font-weight: 600; }
+    .rom-grid tbody td:has(button) { justify-content: flex-start; }
+  }
+}

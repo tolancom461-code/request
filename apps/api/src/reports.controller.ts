@@ -37,12 +37,18 @@ export class ReportsController {
   @Get("filters") filters(@Req() request: RequestWithSession) { return this.reports.filterOptions(this.user(request)); }
   @Get("dashboard") dashboard(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.dashboard(this.user(request), reportInput(query)); }
   @Get("requests") requests(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.requests(this.user(request), reportInput(query)); }
-  @Get("branches") branches(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.branches(this.user(request), reportInput(query)); }
-  @Get("items") items(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.items(this.user(request), reportInput(query)); }
-  @Get("suppliers") suppliers(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.suppliers(this.user(request), reportInput(query)); }
+  @Get("branches") branches(@Req() request: RequestWithSession, @Query() query: unknown) { const input = reportInput(query); return this.page(this.reports.branches(this.user(request), input), input); }
+  @Get("items") items(@Req() request: RequestWithSession, @Query() query: unknown) { const input = reportInput(query); return this.page(this.reports.items(this.user(request), input), input); }
+  @Get("suppliers") suppliers(@Req() request: RequestWithSession, @Query() query: unknown) { const input = reportInput(query); return this.page(this.reports.suppliers(this.user(request), input), input); }
   @Get("status-lifecycle") statusLifecycle(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.statusLifecycle(this.user(request), reportInput(query)); }
   @Get("approvals") approvals(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.approvals(this.user(request), reportInput(query)); }
   @Get("warehouse") warehouse(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.warehouse(this.user(request), reportInput(query)); }
+
+  private async page<T>(result: Promise<{ data: T[] }>, { page, pageSize }: ReportInput) {
+    const { data } = await result;
+    const start = (page - 1) * pageSize;
+    return { page, pageSize, total: data.length, data: data.slice(start, start + pageSize) };
+  }
 
   @Get("export")
   @Permissions("reports.view", "reports.export")

@@ -142,8 +142,11 @@ export class WarehouseOperationsService {
           { branch: { code: { contains: input.search } } },
           { branch: { nameAr: { contains: input.search } } },
           { branch: { nameEn: { contains: input.search } } },
-          { items: { some: { lineStatus: RequestLineStatus.active, itemSnapshot: { sku: { contains: input.search } } } } },
-          { items: { some: { lineStatus: RequestLineStatus.active, supplierCodeSnapshot: { contains: input.search } } } },
+          { items: { some: { lineStatus: "active", OR: [
+            { supplierNameSnapshot: { contains: input.search } },
+            { supplierCodeSnapshot: { contains: input.search } },
+            { itemSnapshot: { OR: ["sku","barcode","nameAr","nameEn","nameUr"].map(key => ({ [key]: { contains: input.search } })) } },
+          ] } } },
         ],
       } : {}),
     };
@@ -156,7 +159,7 @@ export class WarehouseOperationsService {
       this.prisma.requestRecord.findMany({
         where,
         include: { branch: true, createdBy: { select: { id: true, username: true } }, _count: { select: { items: { where: { lineStatus: RequestLineStatus.active } } } } },
-        orderBy: { [input.sort]: input.direction } as Prisma.RequestRecordOrderByWithRelationInput,
+        orderBy: [{ [input.sort]: input.direction }, { id: "asc" }],
         skip: (input.page - 1) * input.pageSize,
         take: input.pageSize,
       }),
@@ -177,7 +180,7 @@ export class WarehouseOperationsService {
         branch: true,
         items: { where: { lineStatus: RequestLineStatus.active }, include: { itemSnapshot: true, itemUnitSnapshot: { include: { unit: true } } }, orderBy: { id: "asc" } },
       },
-      orderBy: { [input.sort]: input.direction } as Prisma.RequestRecordOrderByWithRelationInput,
+      orderBy: [{ [input.sort]: input.direction }, { id: "asc" }],
     });
     const grouped = new Map<string, GroupEntry>();
     for (const request of requests) {
@@ -208,8 +211,8 @@ export class WarehouseOperationsService {
       }
     }
     return {
-      groupBy,
-      data: [...grouped.values()].map((entry) => ({ key: entry.key, label: entry.label, requestCount: entry.requestIds.size, lineCount: entry.lines.length, totalBaseQuantity: entry.totalBase.toString(), lines: entry.lines })).sort((a, b) => String(a.key).localeCompare(String(b.key))),
+      groupBy, total: grouped.size, page: input.page, pageSize: input.pageSize,
+      data: [...grouped.values()].map((entry) => ({ key: entry.key, label: entry.label, requestCount: entry.requestIds.size, lineCount: entry.lines.length, totalBaseQuantity: entry.totalBase.toString(), lines: entry.lines })).sort((a, b) => String(a.key).localeCompare(String(b.key))).slice((input.page - 1) * input.pageSize, input.page * input.pageSize),
     };
   }
 

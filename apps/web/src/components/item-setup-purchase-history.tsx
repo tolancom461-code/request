@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { DataGrid } from "./data-grid";
+import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
@@ -9,14 +10,13 @@ import {
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableRow,
   TextField,
   Typography,
 } from "@mui/material";
 import { SectionCard } from "./foundation";
-import { api } from "./item-setup-api";
+import { usePageData, invalidatePages } from "../data-pages";
 import { OpeningPurchasesDialog, type OpeningPurchaseSupplier, type OpeningPurchaseUnit } from "./item-setup-opening-purchases";
 
 const HistoricalDocumentDialog = lazy(() => import("./historical").then(module => ({ default: module.HistoricalDocumentDialog })));
@@ -107,52 +107,19 @@ export function ItemPurchaseHistory({
   const [to, setTo] = useState("");
   const [period, setPeriod] = useState({ from: "", to: "" });
   const [page, setPage] = useState(1);
-  const [response, setResponse] = useState<{
-    itemId: string;
-    queryKey: string;
-    history: PurchaseHistory;
-  } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [opening, setOpening] = useState(false);
   const [openingSaved, setOpeningSaved] = useState(false);
   const [documentId, setDocumentId] = useState<string | null>(null);
-  const queryKey = JSON.stringify([itemId, supplierId, period.from, period.to, page]);
-
-  useEffect(() => {
-    if (!online) {
-      setLoading(false);
-      return;
-    }
-    const controller = new AbortController();
-    const query = new URLSearchParams({ page: String(page) });
-    if (supplierId) query.set("supplierId", supplierId);
-    if (period.from) query.set("from", period.from);
-    if (period.to) query.set("to", period.to);
-    setLoading(true);
-    setFailed(false);
-    void api<PurchaseHistory>(
-      `/api/v1/admin/item-setup/items/${itemId}/purchase-history?${query}`,
-      { signal: controller.signal }
-    )
-      .then(result => {
-        if (controller.signal.aborted) return;
-        setResponse({ itemId, queryKey, history: result });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [itemId, online, page, retry, supplierId, version, period.from, period.to, queryKey]);
-
-  const history = response?.queryKey === queryKey ? response.history : undefined;
-  const suppliers = response?.itemId === itemId ? response.history.suppliers : [];
+  const query = new URLSearchParams({ page: String(page) });
+  if (supplierId) query.set("supplierId", supplierId);
+  if (period.from) query.set("from", period.from);
+  if (period.to) query.set("to", period.to);
+  const { data: history, loading, error: failed } = usePageData<PurchaseHistory>("purchases",
+    `/api/v1/admin/item-setup/items/${itemId}/purchase-history?${query}`, version + retry, online);
+  const suppliers = history?.suppliers ?? [];
   if (!online && !history) return null;
-  const matchingPage = response?.queryKey === queryKey && history?.page === page;
+  const matchingPage = history?.page === page;
   const totalPages = matchingPage ? Math.ceil(history.total / history.pageSize) : 0;
   const canEnterOpening = Boolean(history?.openingSuppliers?.length && history.units?.length);
   const rangeValid = validRange(from, to);
@@ -210,7 +177,7 @@ export function ItemPurchaseHistory({
           <Box sx={{ display: "grid", minWidth: 0, gap: 2 }}>
             {!loading && !failed && matchingPage && (
               history.purchases.length > 0 ? (
-                <TableContainer>
+                <DataGrid>
                   <Table size="small" aria-label={t("setup.purchaseHistory")}>
                     <TableHead>
                       <TableRow>
@@ -251,7 +218,7 @@ export function ItemPurchaseHistory({
                       ))}
                     </TableBody>
                   </Table>
-                </TableContainer>
+                </DataGrid>
               ) : (
                 <Typography color="text.secondary">{t("setup.noPurchaseHistory")}</Typography>
               )
@@ -275,7 +242,7 @@ export function ItemPurchaseHistory({
                     {t("setup.costPerBaseUnit", { unit: history.unitCode })}
                   </Typography>
                 )}
-                <TableContainer>
+                <DataGrid>
                   <Table size="small" aria-label={t("setup.purchaseCostComparison")}>
                     <TableHead>
                       <TableRow>
@@ -296,7 +263,7 @@ export function ItemPurchaseHistory({
                       ))}
                     </TableBody>
                   </Table>
-                </TableContainer>
+                </DataGrid>
               </>
             )}
             {Boolean(history.historicalPrices?.length) && (
@@ -305,7 +272,7 @@ export function ItemPurchaseHistory({
                   {t("setup.historicalPriceSummary")}
                 </Box>
                 <Typography variant="body2" color="text.secondary" sx={{ my: 1 }}>{t("setup.historicalPriceBasis")}</Typography>
-                <TableContainer>
+                <DataGrid>
                   <Table size="small" aria-label={t("setup.historicalPriceSummary")}>
                     <TableHead><TableRow>
                       <TableCell>{t("supplier")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("setup.historyTax")}</TableCell>
@@ -320,7 +287,7 @@ export function ItemPurchaseHistory({
                       </TableCell>
                     </TableRow>)}</TableBody>
                   </Table>
-                </TableContainer>
+                </DataGrid>
               </Box>
             )}
           </Box>
@@ -335,6 +302,7 @@ export function ItemPurchaseHistory({
           onClose={() => setOpening(false)}
           onSaved={() => {
             setOpening(false);
+            void invalidatePages("purchases");
             setOpeningSaved(true);
             setSupplierId("");
             setPage(1);

@@ -305,3 +305,18 @@ describe("Item-first setup business operations", () => {
     expect(tx.item.update).not.toHaveBeenCalled();
   });
 });
+
+describe("item directory paging", () => {
+  it("counts and pages the same filtered result, including existing links that need setup", async () => {
+    const item = { count: vi.fn().mockResolvedValue(31), findMany: vi.fn().mockResolvedValue([{ id: "last" }]) };
+    const prisma = { item, $transaction: (queries: Promise<unknown>[]) => Promise.all(queries) };
+    const service = new ItemSetupService(prisma as never, {} as never);
+    const result = await service.items({ page: 3, pageSize: 15, search: "300", branchId: "branch" });
+    expect(result).toEqual({ page: 3, pageSize: 15, total: 31, data: [{ id: "last" }] });
+    const args = item.findMany.mock.calls[0][0];
+    expect(args).toMatchObject({ take: 15, skip: 30, orderBy: [{ sku: "asc" }, { id: "asc" }] });
+    expect(item.count).toHaveBeenCalledWith({ where: args.where });
+    expect(args.where.OR).toContainEqual({ barcode: { contains: "300" } });
+    expect(args.where.AND[0].OR).toContainEqual({ branchItems: { some: { branchId: "branch", status: "active" } } });
+  });
+});

@@ -1,3 +1,4 @@
+import { clearPages } from "../apps/web/src/data-pages";
 import { afterEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 
@@ -17,6 +18,7 @@ Object.defineProperty(window, "matchMedia", {
 
 afterEach(() => {
   cleanup();
+  clearPages();
   vi.restoreAllMocks();
   window.location.hash = "";
 });

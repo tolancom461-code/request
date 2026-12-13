@@ -121,6 +121,11 @@ export class ManagerApprovalService {
           { branch: { code: { contains: input.search } } },
           { branch: { nameAr: { contains: input.search } } },
           { branch: { nameEn: { contains: input.search } } },
+          { items: { some: { lineStatus: "active", OR: [
+            { supplierNameSnapshot: { contains: input.search } },
+            { supplierCodeSnapshot: { contains: input.search } },
+            { itemSnapshot: { OR: ["sku","barcode","nameAr","nameEn","nameUr"].map(key => ({ [key]: { contains: input.search } })) } },
+          ] } } },
           { createdBy: { username: { contains: input.search } } },
         ],
       } : {}),
@@ -130,7 +135,7 @@ export class ManagerApprovalService {
       this.prisma.requestRecord.findMany({
         where,
         include: { branch: true, createdBy: { select: { id: true, username: true } }, _count: { select: { items: { where: { lineStatus: "active" } } } } },
-        orderBy: { [input.sort]: input.direction },
+        orderBy: [{ [input.sort]: input.direction }, { id: "asc" }],
         skip: (input.page - 1) * input.pageSize,
         take: input.pageSize,
       }),

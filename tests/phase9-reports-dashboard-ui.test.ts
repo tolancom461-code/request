@@ -22,7 +22,8 @@ describe("Phase 9 reports dashboard UI contract", () => {
 
   it("TC-P9-UI-03 exposes online-first loading, empty, error and offline states without local report persistence", async () => {
     const component = await read("apps/web/src/components/reports-dashboard.tsx");
-    for (const marker of ["LoadingState", "EmptyState", "ErrorState", "OfflineNotice", 'cache: "no-store"', "report.offline", "reportLoadFailed"]) expect(component).toContain(marker);
+    for (const marker of ["PageProgress", "EmptyState", "ErrorState", "OfflineNotice", "usePageData", "report.offline", "reportLoadFailed"]) expect(component).toContain(marker);
+    expect(await read("apps/web/src/data-pages.tsx")).toContain('cache: "no-store"');
     expect(component).not.toContain("localStorage");
     expect(component).not.toContain("indexedDB");
   });

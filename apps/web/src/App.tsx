@@ -1,4 +1,5 @@
-import { lazy, Suspense, type FormEvent, useCallback, useEffect, useState } from "react";
+import { clearPages, PageProgress } from "./data-pages";
+import { lazy, Suspense, useLayoutEffect, type FormEvent, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useRegisterSW } from "virtual:pwa-register/react";
 // Phase 10 lazy workspace boundary retains AdministrationWorkspace routing without eager bundle loading.
@@ -68,8 +69,7 @@ const WarehouseOperationsPage = lazy(async () => ({ default: (await import("./co
 const ReportsDashboardPage = lazy(async () => ({ default: (await import("./components/reports-dashboard")).ReportsDashboardPage }));
 
 function RouteLoading() {
-  const { t } = useTranslation();
-  return <SectionCard><LoadingState message={t("loadingDescription")} title={t("loadingTitle")} /></SectionCard>;
+  return <PageProgress />;
 }
 
 type ApiState = "checking" | "ready" | "unavailable";
@@ -328,6 +328,7 @@ export function App() {
   const [submitting, setSubmitting] = useState(false);
 
   const loadSession = useCallback(async () => {
+    clearPages();
     setState("checking");
     setSessionError(null);
     try {
@@ -348,6 +349,7 @@ export function App() {
 
   useEffect(() => {
     const expired = () => {
+      clearPages();
       setUser(null);
       setLoginError("sessionExpired");
       setState("anonymous");
@@ -356,11 +358,12 @@ export function App() {
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (state !== "authenticated") return;
     let pending: AbortController | null = null;
     const refreshAccess = async () => {
       if (pending) return;
+      clearPages();
       const controller = new AbortController();
       pending = controller;
       try {
@@ -395,6 +398,7 @@ export function App() {
       if (Array.isArray(result?.user?.permissions)) {
         setSessionError(null);
         setUser(result.user);
+        clearPages();
         setState("authenticated");
       } else {
         await loadSession();
@@ -410,6 +414,7 @@ export function App() {
     try {
       const csrf = await getJson<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" });
       await getJson<{ success: true }>("/api/v1/auth/logout", { headers: { "x-csrf-token": csrf.csrfToken }, method: "POST" });
+      clearPages();
       setUser(null);
       setState("anonymous");
     } catch {

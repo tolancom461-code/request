@@ -1,11 +1,12 @@
+import { useLookup, PAGE_SIZE, PageNav, PageProgress, invalidatePages, usePage, usePageData, useSearchTerm } from "../data-pages";
+import { IconButton, Tooltip } from "@mui/material";
+import EditIcon from "@mui/icons-material/EditOutlined";
+import HistoryIcon from "@mui/icons-material/History";
+import LinkIcon from "@mui/icons-material/Link";
+import WarningIcon from "@mui/icons-material/WarningAmber";
+import { DataGrid } from "./data-grid";
 import { HelpButton } from "./foundation";
-import {
-  type FormEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
@@ -29,7 +30,6 @@ import {
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableRow,
   TextField,
@@ -37,14 +37,7 @@ import {
 } from "@mui/material";
 import { ItemPurchaseHistory } from "./item-setup-purchase-history";
 import { api, mutate } from "./item-setup-api";
-import {
-  BusyButton,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  PageHeader,
-  SectionCard,
-} from "./foundation";
+import { BusyButton, EmptyState, PageHeader, SectionCard } from "./foundation";
 
 type Status = "active" | "inactive";
 type Named = {
@@ -85,14 +78,28 @@ type Item = {
   supplierLinks: Array<{ supplierId: string; supplier: Supplier }>;
   category: Named;
   itemUnits: ItemUnit[];
-  branchItems: Array<{ branchId: string; status: Status }>;
+
 };
-type Options = {
-  branches: Named[];
-  suppliers: Supplier[];
-  categories: Named[];
-  units: Named[];
-};
+function ReferenceField({ kind, value, onChange, label, disabled, initial, exclude = [], required }: {
+  kind: "categories" | "units" | "branches"; value: string; onChange: (id: string, row?: Named) => void;
+  label: string; disabled: boolean; initial?: Named; exclude?: string[]; required?: boolean;
+}) {
+  const [choice, setChoice] = useState(initial);
+  const [open, setOpen] = useState(false);
+  const { i18n } = useTranslation();
+  const lookup = useLookup<Named>("/api/v1/admin/" + kind, open && !disabled, kind === "branches" ? "master" : "reference");
+  return <Autocomplete {...lookup.props} openOnFocus disabled={disabled} sx={{minWidth: 180}}
+    onOpen={() => setOpen(true)} onClose={() => setOpen(false)}
+    options={lookup.rows} getOptionDisabled={row => exclude.includes(row.id)}
+    loading={lookup.loading} getOptionKey={row => row.id}
+    getOptionLabel={row => kind === "branches" ? row.code + " · " + (i18n.language.startsWith("ar") ? row.nameAr : row.nameEn || row.nameAr) : row.nameAr}
+    isOptionEqualToValue={(a,b) => a.id === b.id}
+    value={value && choice?.id === value ? choice : null}
+    onChange={(_, row) => { setChoice(row ?? undefined); onChange(row?.id ?? "", row ?? undefined); }}
+    renderInput={params => <TextField {...params} required={required} label={label} error={!!lookup.error} helperText={lookup.error?.message} />}
+  />;
+}
+
 type ItemFields = {
   sku: string;
   barcode: string;
@@ -123,18 +130,17 @@ const errorMessage = (error: unknown) =>
 export function ItemSetupWorkspace({ online }: { online: boolean }) {
   const { t, i18n } = useTranslation();
   const [step, setStep] = useState(0);
-  const [items, setItems] = useState<Item[]>([]);
-  const [options, setOptions] = useState<Options | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [editing, setEditing] = useState<Item | null | undefined>();
   const [supplierItemId, setSupplierItemId] = useState("");
-  const [supplierIds, setSupplierIds] = useState<string[]>([]);
+  const [selectedSuppliers, setSelectedSuppliers] = useState<Supplier[]>([]);
+  const supplierIds = selectedSuppliers.map(value => value.id);
   const [defaultSupplierId, setDefaultSupplierId] = useState("");
   const [supplierHistoryVersion, setSupplierHistoryVersion] = useState(0);
   const [historyItem, setHistoryItem] = useState<Item | null>(null);
   const [branchId, setBranchId] = useState("");
+  const [restaurant, setRestaurant] = useState<Named>();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [expectedIds, setExpectedIds] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -150,49 +156,46 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
       : i18n.language.startsWith("en")
         ? value.nameEn || value.nameAr
         : value.nameAr;
-  const load = useCallback(async () => {
-    if (!online) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const [nextOptions, nextItems] = await Promise.all([
-        api<Options>("/api/v1/admin/item-setup/options"),
-        api<Item[]>("/api/v1/admin/item-setup/items"),
-      ]);
-      setOptions(nextOptions);
-      setItems(nextItems);
-      return nextItems;
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setLoading(false);
-    }
-  }, [online]);
+  const term = useSearchTerm(search);
+  const [page, setPage] = usePage(JSON.stringify([step, branchId, categoryId, term]));
+  const root = "/api/v1/admin/item-setup";
+  const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
+  if (term) params.set("search", term);
+  if (step === 2 && categoryId) params.set("categoryId", categoryId);
+  if (step === 2 && branchId) params.set("branchId", branchId);
+  type Result = { data: Item[]; total: number };
+  const list = usePageData<Result>(step === 2 ? "catalog" : "master",
+    online && (step === 0 || (step === 2 && branchId)) ? root + "/items?" + params : null);
+  const selected = usePageData<Result>("master", online && step === 1 && supplierItemId
+    ? root + "/items?itemId=" + encodeURIComponent(supplierItemId) : null);
+  const selection = usePageData<string[]>("catalog", online && branchId && step === 2
+    ? root + "/restaurants/" + branchId + "/selection" : null);
+  const loading = list.loading || selected.loading || selection.loading;
+  const failed = error || list.error || selected.error || selection.error;
+  const filteredItems = list.data?.data ?? [];
+  const itemDirectory = useLookup<Item>(root + "/items", online && step === 1);
+  const [supplierSnapshot, setSupplierSnapshot] = useState<Item>();
+  const supplierItem = supplierSnapshot?.id === supplierItemId ? supplierSnapshot : undefined;
+  const [initializedBranch, setInitializedBranch] = useState("");
   useEffect(() => {
-    void load();
-  }, [load]);
-  const supplierItem = items.find(item => item.id === supplierItemId);
+    if (selection.data && branchId && branchId !== initializedBranch) {
+      setExpectedIds(selection.data);
+      setSelectedIds(selection.data);
+      setInitializedBranch(branchId);
+    }
+  }, [branchId, selection.data, initializedBranch]);
+  const load = async () => {
+    await invalidatePages("master", "catalog");
+    setSupplierSnapshot(undefined);
+  };
+  const supplierDirectory = useLookup<Supplier>("/api/v1/admin/suppliers", online && step === 1 && !!supplierItemId);
   useEffect(() => {
-    setSupplierIds(
-      supplierItem?.supplierLinks.map(link => link.supplierId) ?? []
-    );
-    setDefaultSupplierId(supplierItem?.defaultSupplierId ?? "");
-  }, [supplierItem]);
-  const supplierOptions = useMemo(() => {
-    const byId = new Map(
-      options?.suppliers.map(supplier => [supplier.id, supplier])
-    );
-    for (const link of supplierItem?.supplierLinks ?? [])
-      byId.set(link.supplierId, link.supplier);
-    return [...byId.values()];
-  }, [options, supplierItem]);
-  const selectedSuppliers = useMemo(
-    () => supplierOptions.filter(supplier => supplierIds.includes(supplier.id)),
-    [supplierOptions, supplierIds]
-  );
+    const current = selected.data?.data[0];
+    if (!current || supplierSnapshot?.id === current.id) return;
+    setSupplierSnapshot(current);
+    setSelectedSuppliers(current.supplierLinks.map(link => link.supplier));
+    setDefaultSupplierId(current.defaultSupplierId ?? "");
+  }, [selected.data, supplierSnapshot]);
   const defaultOptions = selectedSuppliers.filter(activeSupplier);
   const validDefault = defaultOptions.some(
     supplier => supplier.id === defaultSupplierId
@@ -208,15 +211,9 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
     !online || busy || loading || !supplierItem || Boolean(supplierItem.deletedAt);
   const chooseRestaurant = (id: string) => {
     setBranchId(id);
-    const ids = items
-      .filter(item =>
-        item.branchItems.some(
-          entry => entry.branchId === id && entry.status === "active"
-        )
-      )
-      .map(item => item.id);
-    setSelectedIds(ids);
-    setExpectedIds(ids);
+    setSelectedIds([]);
+    setExpectedIds([]);
+    setInitializedBranch("");
     setSuccess(null);
     setSearch("");
     setCategoryId("");
@@ -228,34 +225,11 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
     setSuccess(null);
   };
   const reload = async () => {
-    const next = await load();
-    if (next && branchId) {
-      const ids = next
-        .filter(item =>
-          item.branchItems.some(
-            entry => entry.branchId === branchId && entry.status === "active"
-          )
-        )
-        .map(item => item.id);
-      setSelectedIds(ids);
-      setExpectedIds(ids);
-    }
+    setError(null);
+    await load();
+    setInitializedBranch("");
   };
-  const filteredItems = useMemo(
-    () =>
-      items.filter(
-        item =>
-          (!categoryId || item.categoryId === categoryId) &&
-          [item.sku, item.nameAr, item.nameEn, item.nameUr]
-            .join(" ")
-            .toLocaleLowerCase()
-            .includes(search.trim().toLocaleLowerCase())
-      ),
-    [items, categoryId, search]
-  );
-  const restaurantItems = filteredItems.filter(
-    item => ready(item) || expectedIds.includes(item.id)
-  );
+  const restaurantItems = filteredItems;
   const toggle = (id: string) =>
     setSelectedIds(current =>
       current.includes(id)
@@ -296,7 +270,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
     }
   };
   const saveRestaurant = async () => {
-    if (!online || !branchId) return;
+    if (!online || !branchId || initializedBranch !== branchId || !selection.data) return;
     setBusy(true);
     setError(null);
     setSuccess(null);
@@ -306,7 +280,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
         expectedItemIds: expectedIds,
       });
       setExpectedIds([...selectedIds]);
-      await load();
+      await invalidatePages("catalog");
       setSuccess(t("setup.restaurantSaved"));
     } catch (caught) {
       setError(errorMessage(caught));
@@ -359,7 +333,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
           {t("itemsOffline")}
         </Alert>
       )}
-      {error && (
+      {failed && (
         <Alert
           severity="error"
           sx={{ mb: 2 }}
@@ -369,7 +343,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
             </Button>
           }
         >
-          {error}
+          {failed}
         </Alert>
       )}
       {success && (
@@ -377,15 +351,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
           {success}
         </Alert>
       )}
-      {loading && !options ? (
-        <LoadingState
-          title={t("loadingTitle")}
-          message={t("loadingDescription")}
-        />
-      ) : !options ? (
-        <ErrorState title={t("loadFailed")} message={t("itemsLoadFailed")} />
-      ) : (
-        <>
+      {(list.fetching || selection.fetching || selected.fetching) && <PageProgress />}
           {step === 0 && (
             <SectionCard
               title={t("setup.itemDetails")}
@@ -406,11 +372,11 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                 onChange={event => setSearch(event.target.value)}
                 sx={{ mb: 2 }}
               />
-              {!filteredItems.length ? (
+              {list.loading ? null : !filteredItems.length ? (
                 <EmptyState title={t("emptyTitle")} message={t("itemsEmpty")} />
               ) : (
-                <TableContainer>
-                  <Table size="small">
+                <DataGrid>
+                  <Table className="item-list" size="small">
                     <TableHead>
                       <TableRow>
                         <TableCell>{t("sku")}</TableCell>
@@ -431,7 +397,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                           <TableCell>
                             {baseUnit(item)
                               ? name(baseUnit(item)!.unit)
-                              : t("baseUnitMissing")}
+                              : <Tooltip title={t("baseUnitMissing")}><WarningIcon color="warning" tabIndex={0} aria-label={t("baseUnitMissing")} /></Tooltip>}
                           </TableCell>
                           <TableCell>
                             {item.defaultSupplier?.supplierName ??
@@ -447,34 +413,20 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                             />
                           </TableCell>
                           <TableCell>
-                            <Button
-                              disabled={!online || busy || loading}
-                              onClick={() => setEditing(item)}
-                            >
-                              {t("manage")}
-                            </Button>
-                            <Button
-                              disabled={!online || busy || loading}
-                              onClick={() => setHistoryItem(item)}
-                            >
-                              {t("setup.purchaseHistory")}
-                            </Button>
-                            <Button
-                              disabled={!online || busy || loading}
-                              onClick={() => {
-                                setSupplierItemId(item.id);
-                                changeStep(1);
-                              }}
-                            >
-                              {t("setup.linkSupplier")}
-                            </Button>
+                            <Tooltip title={t("manage")}><span><IconButton color="primary" aria-label={t("manage")} disabled={!online || busy || loading} onClick={() => setEditing(item)}><EditIcon /></IconButton></span></Tooltip>
+                            <Tooltip title={t("setup.purchaseHistory")}><span><IconButton color="primary" aria-label={t("setup.purchaseHistory")} disabled={!online || busy || loading} onClick={() => setHistoryItem(item)}><HistoryIcon /></IconButton></span></Tooltip>
+                            <Tooltip title={t("setup.linkSupplier")}><span><IconButton color="primary" aria-label={t("setup.linkSupplier")} disabled={!online || busy || loading} onClick={() => {
+                              setSupplierItemId(item.id);
+                              changeStep(1);
+                            }}><LinkIcon /></IconButton></span></Tooltip>
                           </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
                   </Table>
-                </TableContainer>
+                </DataGrid>
               )}
+              <PageNav total={list.data?.total ?? 0} page={page} onChange={setPage} />
               <Box sx={{ mt: 2 }}>
                 <Button onClick={() => changeStep(1)}>
                   {t("setup.nextSupplier")}
@@ -485,32 +437,26 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
           {step === 1 && (
             <SectionCard title={t("setup.itemSupplier")} action={<HelpButton title={t("setup.itemSupplier")} text={t("setup.supplierNotice")} />}>
               <Box sx={{ display: "grid", gap: 2, maxWidth: 650 }}>
-                <FormControl fullWidth>
-                  <InputLabel id="setup-supplier-item">{t("item")}</InputLabel>
-                  <Select
-                    labelId="setup-supplier-item"
-                    label={t("item")}
-                    value={supplierItemId}
-                    disabled={!online || busy || loading}
-                    onChange={event => {
-                      setSupplierItemId(event.target.value);
-                      setSuccess(null);
-                    }}
-                  >
-                    <MenuItem value="">{t("setup.chooseItem")}</MenuItem>
-                    {items.map(item => (
-                      <MenuItem key={item.id} value={item.id}>
-                        {item.sku} · {name(item)}
-                        {item.status === "inactive" ? ` · ${t("inactive")}` : ""}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
+                <Autocomplete
+                  openOnFocus
+                  {...itemDirectory.props}
+                  options={itemDirectory.rows}
+                  value={supplierItem ?? null}
+                  disabled={!online || busy}
+                  loading={itemDirectory.loading}
+                  isOptionEqualToValue={(a,b) => a.id === b.id}
+                  getOptionLabel={item => item.sku + " · " + name(item) + (item.status === "inactive" ? " · " + t("inactive") : "")}
+                  onChange={(_, item) => { setSupplierItemId(item?.id ?? ""); setSuccess(null); setSearch(""); }}
+                  renderInput={params => <TextField {...params} label={t("item")} />}
+                />
+                {itemDirectory.error && <Alert severity="error">{itemDirectory.error.message}</Alert>}
                 <Autocomplete
                   multiple
                   disableCloseOnSelect
                   openOnFocus
-                  options={supplierOptions}
+                  {...supplierDirectory.props}
+                  options={supplierDirectory.rows}
+                  loading={supplierDirectory.loading}
                   value={selectedSuppliers}
                   disabled={supplierEditDisabled}
                   getOptionKey={supplier => supplier.id}
@@ -521,7 +467,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                   }
                   isOptionEqualToValue={(option, value) => option.id === value.id}
                   onChange={(_event, suppliers) => {
-                    setSupplierIds(suppliers.map(supplier => supplier.id));
+                    setSelectedSuppliers(suppliers);
                     const activeIds = suppliers
                       .filter(activeSupplier)
                       .map(supplier => supplier.id);
@@ -534,6 +480,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                     <TextField {...params} label={t("setup.linkedSuppliers")} />
                   )}
                 />
+                {supplierDirectory.error && <Alert severity="error">{supplierDirectory.error.message}</Alert>}
                 <FormControl fullWidth>
                   <InputLabel id="setup-supplier">
                     {t("setup.defaultSupplier")}
@@ -579,25 +526,8 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
           {step === 2 && (
             <SectionCard title={t("setup.restaurantItems")}>
               <Box sx={{ display: "grid", gap: 2 }}>
-                <FormControl fullWidth>
-                  <InputLabel id="setup-restaurant">
-                    {t("setup.restaurant")}
-                  </InputLabel>
-                  <Select
-                    labelId="setup-restaurant"
-                    label={t("setup.restaurant")}
-                    value={branchId}
-                    disabled={!online || busy || loading}
-                    onChange={event => chooseRestaurant(event.target.value)}
-                  >
-                    <MenuItem value="">{t("setup.chooseRestaurant")}</MenuItem>
-                    {options.branches.map(branch => (
-                      <MenuItem key={branch.id} value={branch.id}>
-                        {branch.code} · {name(branch)}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
+                <ReferenceField kind="branches" label={t("setup.restaurant")} disabled={!online || busy}
+                  value={branchId} initial={restaurant} onChange={(id,row) => { setRestaurant(row); chooseRestaurant(id); }} />
                 {branchId && (
                   <>
                     <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
@@ -606,36 +536,20 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                         value={search}
                         onChange={event => setSearch(event.target.value)}
                       />
-                      <FormControl sx={{ minWidth: 200 }}>
-                        <InputLabel id="setup-category">
-                          {t("category")}
-                        </InputLabel>
-                        <Select
-                          labelId="setup-category"
-                          label={t("category")}
-                          value={categoryId}
-                          onChange={event => setCategoryId(event.target.value)}
-                        >
-                          <MenuItem value="">{t("allCategories")}</MenuItem>
-                          {options.categories.map(category => (
-                            <MenuItem key={category.id} value={category.id}>
-                              {name(category)}
-                            </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
+                      <ReferenceField kind="categories" label={t("category")} disabled={!online || busy}
+                        value={categoryId} onChange={setCategoryId} />
                     </Box>
                     <Typography>
                       {t("setup.selectedCount", { count: selectedIds.length })}
                       {dirty ? ` · ${t("setup.unsaved")}` : ""}
                     </Typography>
-                    {!restaurantItems.length ? (
+                    {loading || initializedBranch !== branchId ? null : !restaurantItems.length ? (
                       <EmptyState
                         title={t("emptyTitle")}
                         message={t("setup.noReadyItems")}
                       />
                     ) : (
-                      <TableContainer component={Paper} variant="outlined">
+                      <DataGrid component={Paper} variant="outlined">
                         <Table size="small">
                           <TableHead>
                             <TableRow>
@@ -711,11 +625,12 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                             ))}
                           </TableBody>
                         </Table>
-                      </TableContainer>
+                      </DataGrid>
                     )}
+                    <PageNav total={list.data?.total ?? 0} page={page} onChange={setPage} />
                     <BusyButton
                       busy={busy}
-                      disabled={!online || loading || !dirty}
+                      disabled={!online || loading || !dirty || initializedBranch !== branchId || !selection.data}
                       onClick={() => void saveRestaurant()}
                       variant="contained"
                     >
@@ -744,7 +659,6 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
           {editing !== undefined && (
             <ItemEditor
               item={editing}
-              options={options}
               online={online}
               onClose={() => setEditing(undefined)}
               onSaved={async id => {
@@ -755,21 +669,17 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
               }}
             />
           )}
-        </>
-      )}
     </Box>
   );
 }
 
 function ItemEditor({
   item,
-  options,
   online,
   onClose,
   onSaved,
 }: {
   item: Item | null;
-  options: Options;
   online: boolean;
   onClose: () => void;
   onSaved: (id: string) => Promise<void>;
@@ -875,38 +785,10 @@ function ItemEditor({
                 onChange={event => field(key, event.target.value)}
               />
             ))}
-            <FormControl required disabled={!online || busy}>
-              <InputLabel id="setup-editor-category">
-                {t("category")}
-              </InputLabel>
-              <Select
-                labelId="setup-editor-category"
-                label={t("category")}
-                value={fields.categoryId}
-                onChange={event => field("categoryId", event.target.value)}
-              >
-                {options.categories.map(category => (
-                  <MenuItem key={category.id} value={category.id}>
-                    {category.nameAr}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-            <FormControl required disabled={!online || busy}>
-              <InputLabel id="setup-editor-unit">{t("unit")}</InputLabel>
-              <Select
-                labelId="setup-editor-unit"
-                label={t("unit")}
-                value={fields.baseUnitId}
-                onChange={event => field("baseUnitId", event.target.value)}
-              >
-                {options.units.map(unit => (
-                  <MenuItem key={unit.id} value={unit.id}>
-                    {unit.nameAr}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+            <ReferenceField kind="categories" required label={t("category")} disabled={!online || busy}
+              value={fields.categoryId} initial={item?.category} onChange={value => field("categoryId", value)} />
+            <ReferenceField kind="units" required label={t("unit")} disabled={!online || busy}
+              value={fields.baseUnitId} initial={item ? baseUnit(item)?.unit : undefined} onChange={value => field("baseUnitId", value)} />
             <FormControl disabled={!online || busy}>
               <InputLabel id="setup-editor-status">{t("status")}</InputLabel>
               <Select
@@ -985,7 +867,6 @@ function ItemEditor({
           {item && (
             <ExtraUnits
               item={item}
-              options={options}
               online={online && !busy}
             />
           )}
@@ -1010,11 +891,9 @@ function ItemEditor({
 
 function ExtraUnits({
   item,
-  options,
   online,
 }: {
   item: Item;
-  options: Options;
   online: boolean;
 }) {
   const { t } = useTranslation();
@@ -1033,6 +912,7 @@ function ExtraUnits({
         isBaseUnit: false,
         status: "active",
       });
+      await invalidatePages("master","catalog");
       setUnits(await api<ItemUnit[]>(`/api/v1/admin/items/${item.id}/units`));
       setUnitId("");
     } catch (caught) {
@@ -1049,23 +929,8 @@ function ExtraUnits({
       <HelpButton title={t("setup.extraUnits")} text={t("conversionHelp")} />
       {error && <Alert severity="error">{error}</Alert>}
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
-        <FormControl sx={{ minWidth: 180 }}>
-          <InputLabel id="setup-extra-unit">{t("unit")}</InputLabel>
-          <Select
-            labelId="setup-extra-unit"
-            label={t("unit")}
-            value={unitId}
-            onChange={event => setUnitId(event.target.value)}
-          >
-            {options.units
-              .filter(unit => !units.some(entry => entry.unitId === unit.id))
-              .map(unit => (
-                <MenuItem key={unit.id} value={unit.id}>
-                  {unit.nameAr}
-                </MenuItem>
-              ))}
-          </Select>
-        </FormControl>
+        <ReferenceField kind="units" label={t("unit")} disabled={!online || busy}
+          value={unitId} onChange={setUnitId} exclude={units.map(entry => entry.unitId)} />
         <TextField
           label={t("conversionFactor")}
           value={factor}

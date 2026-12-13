@@ -8,6 +8,7 @@ import {
   Patch,
   Post,
   Req,
+  Query,
 } from "@nestjs/common";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -51,8 +52,18 @@ export class ItemSetupController {
   @Get("options") options() {
     return this.setup.options();
   }
-  @Get("items") items() {
-    return this.setup.items();
+  @Get("items") items(@Query() input: unknown) {
+    return this.setup.items(z.object({
+      page: z.coerce.number().int().min(1).max(1000000).default(1),
+      pageSize: z.coerce.number().int().min(1).max(15).default(15),
+      search: z.string().trim().max(250).optional(),
+      branchId: id.optional(), categoryId: id.optional(), itemId: id.optional(),
+    }).parse(input));
+  }
+
+  @Get("restaurants/:id/selection")
+  selection(@Param("id") branch: string) {
+    return this.setup.selection(id.parse(branch));
   }
 
   private async save(request: RequestWithSession, itemId?: string) {

@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "../data-pages";
 import { HelpButton } from "./foundation";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -48,9 +49,9 @@ export function HistoricalImportPanel({ online, onChanged, onBusyChange }: {
   const refresh = useCallback(() => setRevision(n => n + 1), []);
   const busy = uploading || running;
   useEffect(() => { busyCallback.current?.(busy); }, [busy]);
-  const batches = useHistoryQuery<Page<Batch>>(online ? `${apiRoot}/imports?page=${batchListPage}&pageSize=10` : null, revision);
+  const batches = useHistoryQuery<Page<Batch>>(online ? `${apiRoot}/imports?page=${batchListPage}&pageSize=${PAGE_SIZE}` : null, revision);
   const previewStatus = status ? `&status=${status}` : "";
-  const preview = useHistoryQuery<BatchPreview>(online && batchId ? `${apiRoot}/imports/${batchId}?page=${batchPage}&pageSize=20${previewStatus}` : null, revision);
+  const preview = useHistoryQuery<BatchPreview>(online && batchId ? `${apiRoot}/imports/${batchId}?page=${batchPage}&pageSize=${PAGE_SIZE}${previewStatus}` : null, revision);
   const counts = liveCounts ?? preview.data?.counts;
   const queryError = batches.error || preview.error;
 
@@ -131,7 +132,7 @@ export function HistoricalImportPanel({ online, onChanged, onBusyChange }: {
         <TableCell>{batch.fileName}</TableCell><TableCell>{t(`h.${batch.kind}`)}</TableCell><TableCell>{batch.rowCount}</TableCell><TableCell>{batch.createdAt.slice(0, 10)}</TableCell><TableCell><Button disabled={busy || !online} onClick={() => selectBatch(batch.id)}>{t("h.selectBatch")}</Button></TableCell>
       </TableRow>)}</HistoryTable>
       {batches.data?.total === 0 && <Typography>{t("h.noData")}</Typography>}
-      <HistoryPagination total={batches.data?.total ?? 0} size={10} page={batchListPage} onChange={setBatchListPage} />
+      <HistoryPagination total={batches.data?.total ?? 0} page={batchListPage} onChange={setBatchListPage} />
     </SectionCard>
   </Stack>;
 }

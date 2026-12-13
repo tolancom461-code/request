@@ -147,7 +147,7 @@ describe("merged item card purchase history", () => {
     const imported = Array.from({ length: 25 }, (_, index) => original({ id: `h${index}` }, { id: `doc${index}`, number: `P${String(index).padStart(4, "0")}`, documentDate: new Date("2026-02-01T00:00:00Z") }));
     const f = historyFixture(imported);
     const first = await f.service.history(itemId, 1); const second = await f.service.history(itemId, 2);
-    expect(first.total).toBe(25); expect(first.purchases).toHaveLength(20); expect(second.purchases).toHaveLength(5);
+    expect(first.total).toBe(25); expect(first.purchases).toHaveLength(15); expect(second.purchases).toHaveLength(10);
     expect(new Set([...first.purchases, ...second.purchases].map(row => row.id)).size).toBe(25);
     const empty = await f.service.history(itemId, 1, supplierId, { from: "2027-01-01" });
     expect(empty.total).toBe(0); expect(empty.purchases).toEqual([]); expect(empty.suppliers.map(supplier => supplier.id)).toContain(supplierId);
@@ -160,8 +160,8 @@ describe("merged item card purchase history", () => {
     const f = historyFixture(imported, native);
     const first = await f.service.history(itemId, 1); const second = await f.service.history(itemId, 2);
     expect(first.total).toBe(25); expect(first.purchases[0].id).toBe("new");
-    expect(first.purchases.slice(1).map(row => row.id)).toEqual(native.slice(0, 19).map(row => row.id));
-    expect(second.purchases.map(row => row.id)).toEqual([...native.slice(19).map(row => row.id), "old"]);
+    expect(first.purchases.slice(1).map(row => row.id)).toEqual(native.slice(0, 14).map(row => row.id));
+    expect(second.purchases.map(row => row.id)).toEqual([...native.slice(14).map(row => row.id), "old"]);
     expect(first.suppliers.find(supplier => supplier.id === supplierId)?.lastCost).toBe("7");
     expect(first.historicalPrices[0].lastCost).toBe("11"); expect(first.comparisonScope).toBe("all-time-operational");
     const outside = await f.service.history(itemId, 100_000); expect(outside.purchases).toEqual([]);

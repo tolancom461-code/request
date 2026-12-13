@@ -43,27 +43,17 @@ export class RequisitionService {
     return { nameAr: item.nameAr, nameEn: item.nameEn ?? item.nameAr, nameUr: item.nameUr ?? item.nameAr };
   }
 
-  private async requestableBranchItems(branchId: string, categoryId?: string, search?: string) {
-    const rows = await this.prisma.branchItem.findMany({
-      where: {
-        branchId,
-        status: RecordStatus.active,
-        item: { status: RecordStatus.active, deletedAt: null, category: { status: RecordStatus.active, deletedAt: null, ...(categoryId ? { id: categoryId } : {}) } },
+  private catalogWhere(branchId: string, categoryId?: string, search?: string): Prisma.BranchItemWhereInput {
+    return {
+      branchId, status: "active", deletedAt: null, branch: { status: "active" },
+      item: {
+        status: "active", deletedAt: null,
+        category: { status: "active", deletedAt: null, ...(categoryId && { id: categoryId }) },
+        defaultSupplier: { status: "active", deletedAt: null },
+        itemUnits: { some: { status: "active" } },
+        ...(search && { OR: ["sku","barcode","nameAr","nameEn","nameUr"].map(key => ({ [key]: { contains: search } })) }),
       },
-      include: { item: { include: { category: true, itemUnits: { where: { status: RecordStatus.active }, include: { unit: true } } } } },
-    });
-    const result: Array<(typeof rows)[number]> = [];
-    for (const row of rows) {
-      if (search) {
-        const needle = search.toLocaleLowerCase();
-        const haystack = [row.item.sku, row.item.barcode ?? "", row.item.nameAr, row.item.nameEn ?? "", row.item.nameUr ?? ""].join(" ").toLocaleLowerCase();
-        if (!haystack.includes(needle)) continue;
-      }
-      if (!row.item.itemUnits.length) continue;
-      if (!await this.suppliers.resolveForBranchItem(this.prisma as unknown as Tx, row.id)) continue;
-      result.push(row);
-    }
-    return result;
+    };
   }
 
   async branches(userId: string) {
@@ -74,16 +64,24 @@ export class RequisitionService {
 
   async categories(userId: string, branchId: string) {
     await this.assertBranch(userId, branchId);
-    const items = await this.requestableBranchItems(branchId);
-    const categories = new Map(items.map((row) => [row.item.categoryId, row.item.category]));
-    return [...categories.values()].sort((a, b) => a.nameAr.localeCompare(b.nameAr)).map((category) => ({ id: category.id, code: category.code, nameAr: category.nameAr, nameEn: category.nameEn ?? category.nameAr }));
+    const categories = await this.prisma.category.findMany({
+      where: { items: { some: { branchItems: { some: this.catalogWhere(branchId) } } } },
+      select: { id: true, code: true, nameAr: true, nameEn: true }, orderBy: [{ nameAr: "asc" }, { id: "asc" }],
+    });
+    return categories.map(category => ({ ...category, nameEn: category.nameEn ?? category.nameAr }));
   }
 
   async catalogItems(userId: string, branchId: string, categoryId: string | undefined, input: ListInput) {
     await this.assertBranch(userId, branchId);
-    const all = await this.requestableBranchItems(branchId, categoryId, input.search);
-    const start = (input.page - 1) * input.pageSize;
-    const pageRows = all.slice(start, start + input.pageSize);
+    const where = this.catalogWhere(branchId, categoryId, input.search);
+    const [total, pageRows] = await this.prisma.$transaction([
+      this.prisma.branchItem.count({ where }),
+      this.prisma.branchItem.findMany({
+        where, orderBy: [{ item: { sku: "asc" } }, { id: "asc" }],
+        skip: (input.page - 1) * input.pageSize, take: input.pageSize,
+        include: { item: { include: { itemUnits: { where: { status: "active" }, include: { unit: true } } } } },
+      }),
+    ]);
     const data = await Promise.all(pageRows.map(async (row) => {
       const baseUnit = row.item.itemUnits.find((entry) => entry.isBaseUnit) ?? row.item.itemUnits[0];
       return {
@@ -101,7 +99,7 @@ export class RequisitionService {
         ...this.localized(row.item),
       };
     }));
-    return { page: input.page, pageSize: input.pageSize, total: all.length, data };
+    return { page: input.page, pageSize: input.pageSize, total, data };
   }
 
   async units(userId: string, branchItemId: string) {
@@ -232,10 +230,10 @@ export class RequisitionService {
 
   async myRequests(userId: string, input: ListInput) {
     const scope = await this.branchScopes.scopeFor(userId);
-    const where = { createdByUserId: userId, ...(scope.isSystemAdmin ? {} : { branchId: { in: scope.branchIds } }) };
+    const where = { createdByUserId: userId, ...(input.search && { OR: [{ requestNumber: { contains: input.search } }, { branch: { nameAr: { contains: input.search } } }, { branch: { nameEn: { contains: input.search } } }, { branch: { code: { contains: input.search } } }] }), ...(scope.isSystemAdmin ? {} : { branchId: { in: scope.branchIds } }) };
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.requestRecord.count({ where }),
-      this.prisma.requestRecord.findMany({ where, include: { branch: true, _count: { select: { items: { where: { lineStatus: "active" } } } } }, orderBy: { updatedAt: "desc" }, skip: (input.page - 1) * input.pageSize, take: input.pageSize }),
+      this.prisma.requestRecord.findMany({ where, include: { branch: true, _count: { select: { items: { where: { lineStatus: "active" } } } } }, orderBy: [{ updatedAt: "desc" }, { id: "asc" }], skip: (input.page - 1) * input.pageSize, take: input.pageSize }),
     ]);
     return { page: input.page, pageSize: input.pageSize, total, data: rows.map((row) => ({ id: row.id, requestNumber: row.requestNumber, branch: { id: row.branch.id, code: row.branch.code, nameAr: row.branch.nameAr, nameEn: row.branch.nameEn }, status: row.status, submittedAt: row.submittedAt, activeLineCount: row._count.items, rowVersion: row.rowVersion })) };
   }

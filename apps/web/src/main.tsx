@@ -1,3 +1,5 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { pageClient } from "./data-pages";
 import { StrictMode, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CacheProvider } from "@emotion/react";
@@ -45,7 +47,7 @@ function ProductionRoot() {
       <ThemeProvider theme={theme}>
         <CssBaseline />
         <InstallBanner />
-        <App />
+        <QueryClientProvider client={pageClient}><App /></QueryClientProvider>
       </ThemeProvider>
     </CacheProvider>
   );

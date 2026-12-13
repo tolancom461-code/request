@@ -285,7 +285,7 @@ export class PurchaseService {
   }
 
   async history(itemId: string, page: number, supplierId?: string, filters: Omit<CardHistoryFilters, "supplierId"> = {}) {
-    const pageSize = 20;
+    const pageSize = 15;
     return this.prisma.$transaction(async tx => {
       const item = await tx.item.findUnique({ where: { id: itemId }, select: {
         id: true, sku: true, barcode: true, nameAr: true,

@@ -84,7 +84,7 @@ export class AdminService {
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "code";
     const [total, items] = await this.prisma.$transaction([
       this.prisma.branch.count({ where }),
-      this.prisma.branch.findMany({ where, orderBy: { [sortBy]: query.sortDir }, skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+      this.prisma.branch.findMany({ where, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
     ]);
     return this.pagination(query, total, items);
   }
@@ -129,6 +129,7 @@ export class AdminService {
 
   async listSuppliers(query: ListQuery) {
     const where: Prisma.SupplierWhereInput = {
+      ...(query.status === "active" && { deletedAt: null }),
       ...(query.status ? { status: query.status } : {}),
       ...(query.search ? { OR: [{ supplierCode: { contains: query.search } }, { supplierName: { contains: query.search } }, { taxNumber: { contains: query.search } }] } : {}),
     };
@@ -136,7 +137,7 @@ export class AdminService {
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "supplierCode";
     const [total, items] = await this.prisma.$transaction([
       this.prisma.supplier.count({ where }),
-      this.prisma.supplier.findMany({ where, orderBy: { [sortBy]: query.sortDir }, skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+      this.prisma.supplier.findMany({ where, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
     ]);
     return this.pagination(query, total, items);
   }
@@ -183,7 +184,7 @@ export class AdminService {
     const where: Prisma.UnitWhereInput = { ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ code: { contains: query.search } }, { nameAr: { contains: query.search } }, { nameEn: { contains: query.search } }] } : {}) };
     const sortable = new Set(["code", "nameAr", "nameEn", "status"]);
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "code";
-    const [total, items] = await this.prisma.$transaction([this.prisma.unit.count({ where }), this.prisma.unit.findMany({ where, orderBy: { [sortBy]: query.sortDir }, skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
+    const [total, items] = await this.prisma.$transaction([this.prisma.unit.count({ where }), this.prisma.unit.findMany({ where, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
     return this.pagination(query, total, items);
   }
 
@@ -202,10 +203,10 @@ export class AdminService {
   }
 
   async listCategories(query: ListQuery) {
-    const where: Prisma.CategoryWhereInput = { ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ code: { contains: query.search } }, { nameAr: { contains: query.search } }, { nameEn: { contains: query.search } }] } : {}) };
+    const where: Prisma.CategoryWhereInput = { ...(query.status === "active" && { deletedAt: null }), ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ code: { contains: query.search } }, { nameAr: { contains: query.search } }, { nameEn: { contains: query.search } }] } : {}) };
     const sortable = new Set(["code", "nameAr", "nameEn", "status"]);
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "code";
-    const [total, items] = await this.prisma.$transaction([this.prisma.category.count({ where }), this.prisma.category.findMany({ where, orderBy: { [sortBy]: query.sortDir }, skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
+    const [total, items] = await this.prisma.$transaction([this.prisma.category.count({ where }), this.prisma.category.findMany({ where, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
     return this.pagination(query, total, items);
   }
 
@@ -229,7 +230,7 @@ export class AdminService {
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "username";
     const [total, users] = await this.prisma.$transaction([
       this.prisma.user.count({ where }),
-      this.prisma.user.findMany({ where, orderBy: { [sortBy]: query.sortDir }, skip: (query.page - 1) * query.pageSize, take: query.pageSize, select: { id: true, username: true, email: true, status: true, deletedAt: true, createdAt: true, updatedAt: true, roles: { select: { role: { select: { code: true, name: true } } } } } }),
+      this.prisma.user.findMany({ where, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize, select: { id: true, username: true, email: true, status: true, deletedAt: true, createdAt: true, updatedAt: true, roles: { select: { role: { select: { code: true, name: true } } } } } }),
     ]);
     return this.pagination(query, total, users.map((user) => ({ ...toUser(user), roles: user.roles.map((entry) => entry.role) })));
   }
@@ -310,6 +311,16 @@ export class AdminService {
       await this.audit(tx, actorUserId, "user", id, "branch_scopes_replaced", { branchIds: before.branchScopes.map((entry) => entry.branch.id) }, { branchIds });
       return this.getUserForAdmin(tx, id);
     }, txOptions);
+  }
+
+  async rolePage({ page, pageSize, search }: ListQuery) {
+    const where = search ? { OR: [{ code: { contains: search } }, { name: { contains: search } }] } : {};
+    const [total, items] = await this.prisma.$transaction([
+      this.prisma.role.count({ where }),
+      this.prisma.role.findMany({ where, skip: (page - 1) * pageSize, take: pageSize, orderBy: { code: "asc" },
+        select: { id: true, code: true, name: true, description: true, _count: { select: { userRoles: true, permissions: true } } } }),
+    ]);
+    return { items, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
 
   async listRoles() {

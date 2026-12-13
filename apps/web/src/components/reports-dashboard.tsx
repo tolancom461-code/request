@@ -1,14 +1,15 @@
+import { usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, normalizeSearch } from "../data-pages";
+import { DataGrid } from "./data-grid";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { notifyApiAccess } from "../session-events";
 import { reportTabs, reportTabPath, type ReportTab } from "../workspace-access";
 import {
   Alert, Box, Button, Card, CardContent, Chip, Divider, FormControl, InputLabel, MenuItem,
-  Select, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tab, Tabs, TextField, Typography,
+  Select, Table, TableBody, TableCell, TableHead, TableRow, Tab, Tabs, TextField, Typography,
 } from "@mui/material";
 import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
-import { EmptyState, ErrorState, LoadingState, OfflineNotice, PageHeader, SectionCard } from "./foundation";
+import { EmptyState, ErrorState, OfflineNotice, PageHeader, SectionCard } from "./foundation";
 
 type Branch = { id: string; code: string; nameAr: string; nameEn: string };
 type FilterOptions = { branches: Branch[]; statuses: string[] };
@@ -20,14 +21,6 @@ const asString = (value: unknown) => value === null || value === undefined ? "â€
 const isoDay = (value: string, end = false) => new Date(`${value}T${end ? "23:59:59.999" : "00:00:00.000"}`).toISOString();
 const daysAgo = (days: number) => { const date = new Date(); date.setDate(date.getDate() - days); return date.toISOString().slice(0, 10); };
 
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { cache: "no-store", credentials: "same-origin", signal });
-  const body = await response.json().catch(() => null) as T | null;
-  notifyApiAccess(response.status, body);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return body as T;
-}
-
 function labelFor(t: (key: string, options?: Record<string, unknown>) => string, key: string) { return t(`report.${key}`); }
 function number(locale: string, value: unknown) { return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(Number(value ?? 0)); }
 function dateTime(locale: string, value: unknown) { return value ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(String(value))) : "â€”"; }
@@ -37,10 +30,10 @@ function MetricCard({ label, value, note }: { label: string; value: string | num
 }
 
 function reportQuery(from: string, to: string, branchId = "", statuses: string[] = [], search = "") {
-  const params = new URLSearchParams({ from: isoDay(from), to: isoDay(to, true), page: "1", pageSize: "48", sort: "submittedAt", direction: "desc" });
+  const params = new URLSearchParams({ from: isoDay(from), to: isoDay(to, true), page: "1", pageSize: String(PAGE_SIZE), sort: "submittedAt", direction: "desc" });
   if (branchId) params.set("branchId", branchId);
   if (statuses.length) params.set("status", statuses.join(","));
-  if (search.trim()) params.set("search", search.trim());
+  if (search.trim()) params.set("search", normalizeSearch(search));
   return params;
 }
 
@@ -53,38 +46,26 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
   const [branchId, setBranchId] = useState("");
   const [statuses, setStatuses] = useState<string[]>([]);
   const [search, setSearch] = useState("");
-  const [options, setOptions] = useState<FilterOptions | null>(null);
-  const [result, setResult] = useState<{ path: string; data: ReportResponse } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [optionsVersion, setOptionsVersion] = useState(0);
-  const [optionsError, setOptionsError] = useState(false);
   const [query, setQuery] = useState(() => reportQuery(from, to));
-  const reportPath = `/api/v1/reports/${tab}?${query.toString()}`;
-  const data = result?.path === reportPath ? result.data : null;
-  const refresh = () => { setRefreshKey(value => value + 1); setOptionsVersion(value => value + 1); };
-
+  const term = useSearchTerm(search);
   useEffect(() => {
-    if (!online) return;
-    const controller = new AbortController();
-    setOptionsError(false);
-    void getJson<FilterOptions>("/api/v1/reports/filters", controller.signal)
-      .then(value => { if (!controller.signal.aborted) setOptions(value); })
-      .catch(() => { if (!controller.signal.aborted) setOptionsError(true); });
-    return () => controller.abort();
-  }, [online, optionsVersion]);
-
-  useEffect(() => {
-    if (!online) { setLoading(false); return; }
-    const controller = new AbortController();
-    setLoading(true); setError(null);
-    void getJson<ReportResponse>(reportPath, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setResult({ path: reportPath, data: value }); })
-      .catch(() => { if (!controller.signal.aborted) setError("reportLoadFailed"); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [online, reportPath, query, refreshKey]);
+    if (term !== normalizeSearch(search) || term === (query.get("search") ?? "")) return;
+    const next = new URLSearchParams(query);
+    if (term) next.set("search", term);
+    else next.delete("search");
+    setQuery(next);
+  }, [term, search, query]);
+  const [page, setPage] = usePage(tab + "?" + query);
+  const params = new URLSearchParams(query);
+  params.set("page", String(page));
+  const reportPath = `/api/v1/reports/${tab}?${params}`;
+  const filters = usePageData<FilterOptions>("reports", online ? "/api/v1/reports/filters" : null);
+  const options = filters.data;
+  const optionsError = filters.error;
+  const report = usePageData<ReportResponse>("reports", online ? reportPath : null);
+  const { data, loading } = report;
+  const error = report.error ? "reportLoadFailed" : null;
+  const refresh = () => { void report.refresh(); void filters.refresh(); };
   const updateTab = (_: unknown, next: TabKey) => { window.location.hash = reportTabPath(next); };
   const exportCurrent = () => {
     if (!canExport || !online || tab === "dashboard") return;
@@ -118,7 +99,8 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
     <Box sx={{ mt: 2 }}><SectionCard>
       <Tabs aria-label={t("report.tabs")} onChange={updateTab} scrollButtons="auto" value={tab} variant="scrollable">{reportTabs.map((entry) => <Tab key={entry} label={labelFor(t, entry)} value={entry} />)}</Tabs>
       <Divider sx={{ mt: 1 }} />
-      {loading ? <Box sx={{ p: 3 }}><LoadingState message={t("report.loading")} title={labelFor(t, tab)} /></Box> : error || optionsError ? <Box sx={{ p: 3 }}><ErrorState action={<Button onClick={refresh} variant="outlined">{t("retry")}</Button>} message={t(error ?? "reportLoadFailed")} title={labelFor(t, tab)} /></Box> : !online ? <Box sx={{ p: 3 }}><Alert severity="warning">{t("report.offline")}</Alert></Box> : dashboard ? <DashboardView dashboard={dashboard} locale={locale} t={t} statusRows={statusRows} /> : <ReportTable tab={tab} data={reportRows} locale={locale} t={t} />}
+      {loading ? <Box sx={{ p: 3 }}><PageProgress /></Box> : error || optionsError ? <Box sx={{ p: 3 }}><ErrorState action={<Button onClick={refresh} variant="outlined">{t("retry")}</Button>} message={t(error ?? "reportLoadFailed")} title={labelFor(t, tab)} /></Box> : !online ? <Box sx={{ p: 3 }}><Alert severity="warning">{t("report.offline")}</Alert></Box> : dashboard ? <DashboardView dashboard={dashboard} locale={locale} t={t} statusRows={statusRows} /> : <ReportTable tab={tab} data={reportRows} locale={locale} t={t} />}
+      {list && "data" in list && <PageNav page={page} onChange={setPage} total={(list as List).total ?? reportRows.length} />}
     </SectionCard></Box>
   </Box>;
 }
@@ -136,7 +118,7 @@ function DashboardView({ dashboard, locale, t, statusRows }: { dashboard: Dashbo
       <MetricCard label={t("report.avgWarehouse")} value={kpis.averageWarehouseProcessingMinutes === null ? "N/A" : number(locale, kpis.averageWarehouseProcessingMinutes)} note={t("report.minutes")} />
       <MetricCard label={t("report.avgEndToEnd")} value={kpis.averageEndToEndCompletionMinutes === null ? "N/A" : number(locale, kpis.averageEndToEndCompletionMinutes)} note={t("report.minutes")} />
     </Box>
-    <Box sx={{ mt: 2 }}><Typography component="h2" variant="h6">{t("report.currentStatus")}</Typography><TableContainer sx={{ mt: 1 }}><Table size="small"><TableHead><TableRow><TableCell>{t("status")}</TableCell><TableCell align="right">{t("report.count")}</TableCell></TableRow></TableHead><TableBody>{statusRows.map(([status, count]) => <TableRow key={status}><TableCell><Chip label={t(status)} size="small" /></TableCell><TableCell align="right">{number(locale, count)}</TableCell></TableRow>)}</TableBody></Table></TableContainer></Box>
+    <Box sx={{ mt: 2 }}><Typography component="h2" variant="h6">{t("report.currentStatus")}</Typography><DataGrid sx={{ mt: 1 }}><Table size="small"><TableHead><TableRow><TableCell>{t("status")}</TableCell><TableCell align="right">{t("report.count")}</TableCell></TableRow></TableHead><TableBody>{statusRows.map(([status, count]) => <TableRow key={status}><TableCell><Chip label={t(status)} size="small" /></TableCell><TableCell align="right">{number(locale, count)}</TableCell></TableRow>)}</TableBody></Table></DataGrid></Box>
   </Box>;
 }
 
@@ -183,5 +165,5 @@ function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record
     if (key === "currentStatus") return <Chip label={t(asString(value))} size="small" />;
     return asString(value);
   };
-  return <TableContainer sx={{ maxHeight: 620, pt: 2 }}><Table aria-label={t(`report.${tab}`)} size="small" stickyHeader><TableHead><TableRow>{headings.map((heading) => <TableCell key={heading}>{t(`report.column.${heading}`, { defaultValue: heading })}</TableCell>)}</TableRow></TableHead><TableBody>{rows.map((row, index) => <TableRow hover key={String(row.id ?? row.requestNumber ?? index)}>{headings.map((heading) => <TableCell key={heading} sx={{ maxWidth: 280, verticalAlign: "top" }}>{render(heading, row[heading])}</TableCell>)}</TableRow>)}</TableBody></Table></TableContainer>;
+  return <DataGrid sx={{ maxHeight: 620, pt: 2 }}><Table aria-label={t(`report.${tab}`)} size="small" stickyHeader><TableHead><TableRow>{headings.map((heading) => <TableCell key={heading}>{t(`report.column.${heading}`, { defaultValue: heading })}</TableCell>)}</TableRow></TableHead><TableBody>{rows.map((row, index) => <TableRow hover key={String(row.id ?? row.requestNumber ?? index)}>{headings.map((heading) => <TableCell key={heading} sx={{ maxWidth: 280, verticalAlign: "top" }}>{render(heading, row[heading])}</TableCell>)}</TableRow>)}</TableBody></Table></DataGrid>;
 }

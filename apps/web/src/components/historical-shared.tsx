@@ -1,5 +1,7 @@
-import { type ReactNode, useEffect, useState } from "react";
-import { Pagination, Table, TableBody, TableCell, TableContainer, TableHead, TableRow } from "@mui/material";
+import { usePageData, PAGE_SIZE, PageNav, invalidatePages } from "../data-pages";
+import { DataGrid } from "./data-grid";
+import { type ReactNode } from "react";
+import { Table, TableBody, TableCell, TableHead, TableRow } from "@mui/material";
 import { notifyApiAccess } from "../session-events";
 
 export type DocumentKind = "purchase" | "transfer";
@@ -51,25 +53,14 @@ export async function historyApi<T>(path: string, init?: RequestInit): Promise<T
 
 export async function postHistory<T>(path: string, form?: FormData): Promise<T> {
   const csrf = await historyApi<{ csrfToken: string }>("/api/v1/auth/csrf");
-  return historyApi<T>(path, { method: "POST", headers: { "X-CSRF-Token": csrf.csrfToken }, body: form });
+  const response = await historyApi<T>(path, { method: "POST", headers: { "X-CSRF-Token": csrf.csrfToken }, body: form });
+  void invalidatePages("history", "purchases");
+  return response;
 }
 
 export function useHistoryQuery<T>(path: string | null, revision: number) {
-  const key = `${revision}:${path ?? ""}`;
-  const [response, setResponse] = useState<{ key: string; data: T | null; error: string | null; loading: boolean } | null>(null);
-  useEffect(() => {
-    if (!path) return;
-    const controller = new AbortController();
-    setResponse({ key, data: null, error: null, loading: true });
-    void historyApi<T>(path, { signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setResponse({ key, data, error: null, loading: false });
-    }).catch((caught: unknown) => {
-      if (!controller.signal.aborted) setResponse({ key, data: null, error: caught instanceof Error ? caught.message : "HTTP error", loading: false });
-    });
-    return () => controller.abort();
-  }, [path, key]);
-  const current = path && response?.key === key ? response : null;
-  return { data: current?.data ?? null, error: current?.error ?? null, loading: Boolean(path && (!current || current.loading)) };
+  const result = usePageData<T>("history", path, revision);
+  return { data: result.data ?? null, error: result.error ?? null, loading: result.fetching };
 }
 
 export function value(input: unknown) {
@@ -95,9 +86,9 @@ export function validHistoryRange(from: string, to: string) {
 }
 
 export function HistoryTable({ headers, children, label }: { headers: string[]; children: ReactNode; label?: string }) {
-  return <TableContainer><Table size="small" aria-label={label}><TableHead><TableRow>{headers.map((header, index) => <TableCell key={`${index}:${header}`} sx={{ whiteSpace: "nowrap" }}>{header}</TableCell>)}</TableRow></TableHead><TableBody>{children}</TableBody></Table></TableContainer>;
+  return <DataGrid><Table size="small" aria-label={label}><TableHead><TableRow>{headers.map((header, index) => <TableCell key={`${index}:${header}`} sx={{ whiteSpace: "nowrap" }}>{header}</TableCell>)}</TableRow></TableHead><TableBody>{children}</TableBody></Table></DataGrid>;
 }
 
-export function HistoryPagination({ total, page, size = 20, onChange }: { total: number; page: number; size?: number; onChange: (page: number) => void }) {
-  return total > size ? <Pagination count={Math.ceil(total / size)} page={page} onChange={(_, next) => onChange(next)} sx={{ mt: 2 }} /> : null;
+export function HistoryPagination({ total, page, size = PAGE_SIZE, onChange }: { total: number; page: number; size?: number; onChange: (page: number) => void }) {
+  return <PageNav total={total} page={page} onChange={onChange} size={size} />;
 }

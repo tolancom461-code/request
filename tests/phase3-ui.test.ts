@@ -20,7 +20,7 @@ describe("Phase 3 administration UI contracts", () => {
     for (const endpoint of ["/api/v1/admin/${spec.key}", "/api/v1/admin/users", "/api/v1/admin/roles", "/api/v1/admin/permissions"]) {
       expect(admin).toContain(endpoint);
     }
-    for (const state of ["LoadingState", "ErrorState", "EmptyState", "adminOffline", "confirmDeactivate", "BusyButton"]) {
+    for (const state of ["PageProgress", "ErrorState", "EmptyState", "adminOffline", "confirmDeactivate", "BusyButton"]) {
       expect(admin).toContain(state);
     }
   });
