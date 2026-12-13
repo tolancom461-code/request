@@ -1,3 +1,4 @@
+import { HelpButton } from "./foundation";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -266,6 +267,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
             <MenuItem value="last">{t("purchasing.last")}</MenuItem>
             <MenuItem value="average">{t("purchasing.average")}</MenuItem>
           </TextField>
+          <HelpButton title={t("purchasing.basis")} text={t("costBasisHelp")} />
           <Typography color="text.secondary" variant="body2">{t("purchasing.costsNote")}</Typography>
         </Stack>
         {lines.map((line) => {

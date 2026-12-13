@@ -119,7 +119,7 @@ export function RequisitionPage({ online }: { online: boolean }) {
 
   return (
     <Box>
-      <PageHeader eyebrow="PHASE 5 · BRANCH REQUISITION" title={t("requisitions")} description={t("requisitionDescription")} actions={<Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}><Badge badgeContent={activeLines.length} color="secondary"><Button disabled={!request} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="outlined">{t("cart")}</Button></Badge><Button onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />} variant="text">{activeTab === "catalog" ? t("myRequests") : t("catalog")}</Button></Box>} />
+      <PageHeader title={t("requisitions")} actions={<Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}><Badge badgeContent={activeLines.length} color="secondary"><Button disabled={!request} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="outlined">{t("cart")}</Button></Badge><Button onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />} variant="text">{activeTab === "catalog" ? t("myRequests") : t("catalog")}</Button></Box>} />
       {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}
       {error && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {activeTab === "history" ? <RequestHistory history={history} language={i18n.language} loading={loading} onOpen={async (id) => { try { setRequest(await api<RequestDetail>(`/api/v1/requisitions/${id}`)); setCartOpen(true); } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); } }} t={t} /> : <>

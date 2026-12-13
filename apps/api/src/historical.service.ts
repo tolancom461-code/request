@@ -3,8 +3,9 @@ import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 import { PrismaService } from "./prisma.service.js";
 import { parseHistoricalWorkbook } from "./historical-import-parser.js";
-import { buildHistoricalRelationships, type HistoricalRelationshipFilters, type HistoricalRelationshipKind,
-  type HistoricalRelationshipSourceLine } from "./historical-relationships.js";
+import { buildHistoricalRelationships, type HistoricalRelationshipFilters, type HistoricalRelationshipKind } from "./historical-relationships.js";
+import { buildHistoricalCatalog, historicalCatalogLineMatches, type HistoricalCatalogFilters,
+  type HistoricalCatalogKind, type HistoricalCatalogSourceLine } from "./historical-catalog.js";
 
 type Page = { page: number; pageSize: number };
 type RowStatus = "pending" | "imported" | "duplicate" | "conflict" | "invalid";
@@ -33,8 +34,8 @@ export function historicalDocumentHash(kind: string, rows: NormalizedRow[]) {
 
 @Injectable()
 export class HistoricalService {
-  private relationshipSourceCache?: { expiresAt: number; lines: HistoricalRelationshipSourceLine[] };
-  private relationshipSourceInFlight?: Promise<HistoricalRelationshipSourceLine[]>;
+  private relationshipSourceCache?: { expiresAt: number; lines: HistoricalCatalogSourceLine[] };
+  private relationshipSourceInFlight?: Promise<HistoricalCatalogSourceLine[]>;
   private relationshipCacheVersion = 0;
 
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
@@ -45,18 +46,18 @@ export class HistoricalService {
     this.relationshipSourceInFlight = undefined;
   }
 
-  private relationshipSource(): Promise<HistoricalRelationshipSourceLine[]> {
+  private relationshipSource(): Promise<HistoricalCatalogSourceLine[]> {
     if (this.relationshipSourceCache && this.relationshipSourceCache.expiresAt > Date.now()) {
       return Promise.resolve(this.relationshipSourceCache.lines);
     }
     if (this.relationshipSourceInFlight) return this.relationshipSourceInFlight;
     const version = this.relationshipCacheVersion;
-    const load: Promise<HistoricalRelationshipSourceLine[]> = this.prisma.historicalDocumentLine.findMany({
+    const load: Promise<HistoricalCatalogSourceLine[]> = this.prisma.historicalDocumentLine.findMany({
       where: { document: { kind: { in: ["purchase", "transfer"] } } },
       select: {
         id: true, sourceCode: true, sourceName: true, sourceUnit: true, quantity: true,
         document: { select: { id: true, kind: true, number: true, documentDate: true, sourceStatus: true,
-          supplier: { select: { name: true } }, branch: { select: { name: true } }, warehouse: { select: { name: true } } } },
+          supplier: { select: { name: true, sourceCode: true } }, branch: { select: { name: true, sourceCode: true } }, warehouse: { select: { name: true } } } },
       },
     }).then(lines => {
       // A commit may finish while this read is in flight. Such a read must not repopulate the new cache.
@@ -72,6 +73,43 @@ export class HistoricalService {
   async relationships(query: Page & HistoricalRelationshipFilters & { kind: HistoricalRelationshipKind }) {
     const result = buildHistoricalRelationships(await this.relationshipSource(), query.kind, query);
     return { data: result.data.slice(skip(query), skip(query) + query.pageSize), total: result.data.length,
+      page: query.page, pageSize: query.pageSize, summary: result.summary };
+  }
+
+  async catalog(query: Page & Omit<HistoricalCatalogFilters, "kind"> & { kind: HistoricalCatalogKind }) {
+    const result = buildHistoricalCatalog(await this.relationshipSource(), query.kind, query);
+    return { data: result.data.slice(skip(query), skip(query) + query.pageSize), total: result.data.length,
+      page: query.page, pageSize: query.pageSize };
+  }
+
+  private async catalogRecord(recordKind: HistoricalCatalogKind, recordId: string) {
+    const result = buildHistoricalCatalog(await this.relationshipSource(), recordKind);
+    const record = result.data.find(entry => entry.id === recordId);
+    if (!record) throw new NotFoundException("Historical record was not found.");
+    return { record, lines: result.linesByRecord.get(recordId)! };
+  }
+
+  async catalogLines(query: Page & HistoricalCatalogFilters & { recordKind: HistoricalCatalogKind; recordId: string }) {
+    const { record, lines: source } = await this.catalogRecord(query.recordKind, query.recordId);
+    const lineIds = source.filter(line => historicalCatalogLineMatches(line, query)).map(line => line.id);
+    if (!lineIds.length) return { record, data: [], total: 0, page: query.page, pageSize: query.pageSize };
+    const data = await this.prisma.historicalDocumentLine.findMany({
+      where: { id: { in: lineIds } }, include: { item: true, unit: true, document: { include: relations } },
+      orderBy: [{ document: { documentDate: "desc" } }, { document: { number: "desc" } },
+        { documentId: "asc" }, { position: "asc" }, { id: "asc" }], skip: skip(query), take: query.pageSize,
+    });
+    return { record, data: data.map(line => ({ ...line, quantity: line.quantity?.toString() ?? null,
+      unitCost: line.unitCost?.toString() ?? null, totalCost: line.totalCost?.toString() ?? null,
+      document: { ...line.document, documentDate: day(line.document.documentDate) } })),
+      total: lineIds.length, page: query.page, pageSize: query.pageSize };
+  }
+
+  async catalogRelationships(query: Page & HistoricalRelationshipFilters & {
+    recordKind: HistoricalCatalogKind; recordId: string; kind: HistoricalRelationshipKind;
+  }) {
+    const { record, lines } = await this.catalogRecord(query.recordKind, query.recordId);
+    const result = buildHistoricalRelationships(lines, query.kind, query);
+    return { record, data: result.data.slice(skip(query), skip(query) + query.pageSize), total: result.data.length,
       page: query.page, pageSize: query.pageSize, summary: result.summary };
   }
 

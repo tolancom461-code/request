@@ -25,7 +25,7 @@ export function DocumentNumberingPage({ online }: { online: boolean }) {
   }, [online]);
   useEffect(() => { void load(); }, [load]);
   return <>
-    <PageHeader title={t("numberingCenter")} description={t("numberingDescription")} actions={<Button disabled={!online || loading} onClick={() => void load()}>{t("refresh")}</Button>} />
+    <PageHeader title={t("numberingCenter")} help={t("numberingDescription")} actions={<Button disabled={!online || loading} onClick={() => void load()}>{t("refresh")}</Button>} />
     <SectionCard>
       {!online ? <Typography>{t("adminOffline")}</Typography> : loading ? <LoadingState title={t("loadingTitle")} message={t("loadingDescription")} /> : error ? <ErrorState title={t("loadFailed")} message={t("numberingLoadFailed")} action={<Button onClick={() => void load()}>{t("retry")}</Button>} /> : data && <>
         <Typography sx={{ mb: 2 }}>{t("numberingYear", { year: data.year })}</Typography>

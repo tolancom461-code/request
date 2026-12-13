@@ -22,12 +22,10 @@ import {
   ListItemText,
   Menu,
   MenuItem,
-  Paper,
   Table,
   TableBody,
   TableCell,
   TableContainer,
-  TableHead,
   TableRow,
   TextField,
   Toolbar,
@@ -40,7 +38,6 @@ import LanguageOutlinedIcon from "@mui/icons-material/LanguageOutlined";
 import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
 import MenuIcon from "@mui/icons-material/Menu";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
-import WifiOutlinedIcon from "@mui/icons-material/WifiOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
 import AssignmentTurnedInOutlinedIcon from "@mui/icons-material/AssignmentTurnedInOutlined";
@@ -49,13 +46,11 @@ import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import AssessmentOutlinedIcon from "@mui/icons-material/AssessmentOutlined";
 import {
   BusyButton,
-  EmptyState,
   ErrorState,
   LoadingState,
   OfflineNotice,
   PageContainer,
   PageHeader,
-  ScopeDialog,
   SectionCard,
   StatusChip,
 } from "./components/foundation";
@@ -133,24 +128,18 @@ export function LoginScreen({ error, busy, onSubmit }: { error: string | null; b
   };
 
   return (
-    <Box component="main" sx={{ alignItems: "center", background: "linear-gradient(135deg, #EAF6F0 0%, #F7FAF8 58%, #FFF8E5 100%)", display: "flex", justifyContent: "center", maxWidth: "100%", minHeight: "100vh", overflowX: "hidden", p: { xs: 2, sm: 3 } }}>
+    <Box component="main" sx={{ alignItems: "center", background: "linear-gradient(135deg, #EAF6F0 0%, #F7FAF8 58%, #FFF8E5 100%)", display: "flex", justifyContent: "center", maxWidth: "100%", minHeight: "calc(100vh - var(--install-height, 0px))", overflowX: "hidden", p: { xs: 2, sm: 3 } }}>
       <Container maxWidth="lg" sx={{ p: "0 !important" }}>
       <Box sx={{ display: "grid", gap: 3, gridTemplateColumns: { lg: "minmax(0, 1.1fr) minmax(380px, .9fr)" }, minWidth: 0, width: "100%" }}>
         <Box sx={{ alignSelf: "center", p: { xs: 1, md: 4 } }}>
           <Chip color="secondary" label={t("brandShortName")} sx={{ fontWeight: 800 }} />
           <Typography component="h1" variant="h2" sx={{ color: "primary.dark", maxWidth: "100%", mt: 2, overflowWrap: "anywhere" }}>{t("title")}</Typography>
-          <Typography color="text.secondary" sx={{ fontSize: "1.08rem", maxWidth: 600, mt: 2 }}>{t("description")}</Typography>
-          <Box sx={{ borderInlineStart: "4px solid", borderColor: "secondary.main", mt: 4, ps: 2 }}>
-            <Typography component="p" sx={{ fontWeight: 800 }}>{t("connectivity")}</Typography>
-            <Typography color="text.secondary" variant="body2">{t("networkOnly")}</Typography>
-          </Box>
         </Box>
         <Card component="section" sx={{ alignSelf: "center" }}>
           <CardContent sx={{ p: { xs: 3, sm: 4 } }}>
             <Box sx={{ alignItems: "center", display: "flex", justifyContent: "space-between", mb: 3 }}>
               <Box>
                 <Typography component="h2" variant="h5">{t("loginTitle")}</Typography>
-                <Typography color="text.secondary" variant="body2" sx={{ mt: 0.5 }}>{t("loginDescription")}</Typography>
               </Box>
               <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>
             </Box>
@@ -175,7 +164,6 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
   const compact = useMediaQuery(theme.breakpoints.down("lg"), { noSsr: true });
   const { needRefresh: [needRefresh], updateServiceWorker } = useRegisterSW();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [scopeOpen, setScopeOpen] = useState(false);
   const [languageAnchor, setLanguageAnchor] = useState<HTMLElement | null>(null);
   const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null);
   const [requestedPath, setRequestedPath] = useState(() => window.location.hash);
@@ -258,12 +246,6 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
           {renderNavigation(true)}
         </>}
       </List>
-      <Box sx={{ mt: "auto", p: 2 }}>
-        <Paper variant="outlined" sx={{ bgcolor: "primary.light", p: 1.5 }}>
-          <Typography component="p" sx={{ fontWeight: 800 }} variant="body2">{t("scope")}</Typography>
-          <Typography color="text.secondary" variant="caption">{t("scopeText")}</Typography>
-        </Paper>
-      </Box>
     </Box>
   );
 
@@ -273,8 +255,8 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
   const appBarOffset = { left: { md: 0 } };
 
   return (
-    <Box sx={{ backgroundColor: "background.default", display: "flex", minHeight: "100vh" }}>
-      <AppBar color="inherit" elevation={0} position="fixed" sx={{ ...appBarOffset, borderBottom: 1, borderColor: "divider", width: { md: `calc(100% - ${drawerWidth}px)` } }}>
+    <Box sx={{ backgroundColor: "background.default", display: "flex", minHeight: "calc(100vh - var(--install-height, 0px))" }}>
+      <AppBar color="inherit" elevation={0} position="fixed" sx={{ ...appBarOffset, top: "var(--install-height, 0px)", borderBottom: 1, borderColor: "divider", width: { lg: `calc(100% - ${drawerWidth}px)` } }}>
         <Toolbar sx={{ gap: 1 }}>
           {compact && <IconButton aria-label={t("navigation")} color="primary" onClick={() => setDrawerOpen(true)}><MenuIcon /></IconButton>}
           <Box sx={{ flexGrow: 1, minWidth: 0 }}>
@@ -287,7 +269,7 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
           <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34 }}>{user.username.slice(0, 1).toUpperCase()}</Avatar></IconButton>
         </Toolbar>
       </AppBar>
-      <Drawer anchor="left" ModalProps={{ keepMounted: true }} onClose={() => setDrawerOpen(false)} open={compact ? drawerOpen : true} sx={{ "& .MuiDrawer-paper": { boxSizing: "border-box", width: drawerWidth } }} variant={compact ? "temporary" : "permanent"}>{drawer}</Drawer>
+      <Drawer anchor="left" ModalProps={{ keepMounted: true }} onClose={() => setDrawerOpen(false)} open={compact ? drawerOpen : true} sx={{ "& .MuiDrawer-paper": { boxSizing: "border-box", width: drawerWidth, ...(!compact && { top: "var(--install-height, 0px)", height: "calc(100% - var(--install-height, 0px))" }) } }} variant={compact ? "temporary" : "permanent"}>{drawer}</Drawer>
       <Box sx={{ flexGrow: 1, marginLeft: { lg: `${drawerWidth}px` }, minWidth: 0 }}>
       <PageContainer>
         <Toolbar />
@@ -303,7 +285,6 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
       </Box>
       <LanguageMenu anchor={languageAnchor} onClose={() => setLanguageAnchor(null)} />
       <Menu anchorEl={accountAnchor} open={Boolean(accountAnchor)} onClose={() => setAccountAnchor(null)}><MenuItem disabled>{user.email}</MenuItem><MenuItem onClick={() => { setAccountAnchor(null); void onLogout(); }}><ListItemIcon><LogoutOutlinedIcon fontSize="small" /></ListItemIcon>{t("signOut")}</MenuItem></Menu>
-      <ScopeDialog closeLabel={t("close")} description={t("scopeDialogDescription")} onClose={() => setScopeOpen(false)} open={scopeOpen} title={t("scopeDialogTitle")} />
     </Box>
   );
 
@@ -321,23 +302,17 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
       case "admin": return <AdministrationWorkspace online={serviceOnline} path={path} />;
       case "dashboard": return (
             <>
-              <PageHeader actions={<Button onClick={() => setScopeOpen(true)} variant="outlined">{t("viewScope")}</Button>} description={t("welcomeDescription")} eyebrow="PHASE 2C · T3 + I1" title={t("welcome", { name: user.username })} />
-              <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", lg: "1.4fr 1fr" } }}>
-                <SectionCard title={t("foundation")}>
-                  <Typography color="text.secondary">{t("foundationDescription")}</Typography>
-                  <Box sx={{ display: "grid", gap: 1.25, gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)" }, mt: 2 }}>
-                    <Paper variant="outlined" sx={{ p: 1.5 }}><Typography component="p" sx={{ fontWeight: 800 }} variant="body2">{t("connectivity")}</Typography><Typography color="text.secondary" variant="body2">{serviceMessage}{lastChecked ? ` · ${lastChecked}` : ""}</Typography></Paper>
-                    <Paper variant="outlined" sx={{ p: 1.5 }}><Typography component="p" sx={{ fontWeight: 800 }} variant="body2">{t("pwa")}</Typography><Typography color="text.secondary" variant="body2">Online-First · Network Only</Typography></Paper>
-                  </Box>
-                </SectionCard>
-                <SectionCard title={t("api")}>
-                  <Box aria-live="polite">
-                    {apiState === "checking" ? <LoadingState message={t("apiChecking")} title={t("connectivity")} /> : apiState === "unavailable" ? <ErrorState action={<Button onClick={() => void checkApi()} variant="outlined">{t("retry")}</Button>} message={t("apiUnavailable")} title={t("connectivity")} /> : <Alert icon={<WifiOutlinedIcon />} severity="success">{t("apiReady")}</Alert>}
-                  </Box>
-                </SectionCard>
-              </Box>
-              <Box sx={{ mt: 2 }}><SectionCard><EmptyState message={t("noModulesDescription")} title={t("noModules")} /></SectionCard></Box>
-              <Box sx={{ mt: 2 }}><SectionCard title={t("foundation")}><TableContainer><Table aria-label={t("foundation")} size="small"><TableHead><TableRow><TableCell>{t("scope")}</TableCell><TableCell>{t("connectivity")}</TableCell></TableRow></TableHead><TableBody><TableRow><TableCell>{t("scopeText")}</TableCell><TableCell><Chip color={online ? "success" : "warning"} label={online ? t("onlineStatus") : t("offlineStatus")} size="small" /></TableCell></TableRow></TableBody></Table></TableContainer></SectionCard></Box>
+              <PageHeader title={t("welcome", { name: user.username })} />
+              <SectionCard title={t("connectivity")} action={<Button disabled={apiState === "checking"} onClick={() => void checkApi()} startIcon={<RefreshOutlinedIcon />}>{t("refresh")}</Button>}>
+                <TableContainer>
+                  <Table size="small" aria-label={t("connectivity")}>
+                    <TableBody>
+                      <TableRow><TableCell>{t("connectionLabel")}</TableCell><TableCell><StatusChip online={online} label={t(online ? "onlineStatus" : "offlineStatus")} /></TableCell></TableRow>
+                      <TableRow><TableCell>{t("serviceLabel")}</TableCell><TableCell aria-live="polite">{serviceMessage}{lastChecked ? ` · ${lastChecked}` : ""}</TableCell></TableRow>
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              </SectionCard>
             </>
       );
     }
@@ -442,8 +417,8 @@ export function App() {
     }
   };
 
-  if (state === "checking") return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "100vh", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><LoadingState message={t("loadingDescription")} title={t("loadingTitle")} /></Box></Box>;
+  if (state === "checking") return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><LoadingState message={t("loadingDescription")} title={t("loadingTitle")} /></Box></Box>;
   if (state === "anonymous") return <LoginScreen busy={submitting} error={loginError ? t(loginError) : null} onSubmit={submitLogin} />;
-  if (state === "error" || !user) return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "100vh", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><SectionCard><ErrorState action={<Button onClick={() => void loadSession()} variant="contained">{t("retry")}</Button>} message={t(sessionError ?? "sessionError")} title={t("sessionError")} /></SectionCard></Box></Box>;
+  if (state === "error" || !user) return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><SectionCard><ErrorState action={<Button onClick={() => void loadSession()} variant="contained">{t("retry")}</Button>} message={t(sessionError ?? "sessionError")} title={t("sessionError")} /></SectionCard></Box></Box>;
   return <ApplicationShell onLogout={logout} onRetry={() => void loadSession()} sessionError={sessionError ? t(sessionError) : null} user={user} />;
 }

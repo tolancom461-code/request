@@ -1,3 +1,4 @@
+import { HelpButton } from "./foundation";
 import {
   type FormEvent,
   useCallback,
@@ -318,9 +319,8 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
     <Box>
       <PageHeader
         title={t("setup.title")}
-        description={t("setup.description")}
       />
-      <SectionCard title={t("setup.masterData")}>
+      <SectionCard>
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
           {(
             [
@@ -483,7 +483,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
             </SectionCard>
           )}
           {step === 1 && (
-            <SectionCard title={t("setup.itemSupplier")}>
+            <SectionCard title={t("setup.itemSupplier")} action={<HelpButton title={t("setup.itemSupplier")} text={t("setup.supplierNotice")} />}>
               <Box sx={{ display: "grid", gap: 2, maxWidth: 650 }}>
                 <FormControl fullWidth>
                   <InputLabel id="setup-supplier-item">{t("item")}</InputLabel>
@@ -553,9 +553,6 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                     ))}
                   </Select>
                 </FormControl>
-                <Typography color="text.secondary" variant="body2">
-                  {t("setup.supplierNotice")}
-                </Typography>
                 <BusyButton
                   busy={busy}
                   disabled={supplierEditDisabled || !validDefault || !supplierDirty}
@@ -601,9 +598,6 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                     ))}
                   </Select>
                 </FormControl>
-                <Typography color="text.secondary">
-                  {t("setup.restaurantNotice")}
-                </Typography>
                 {branchId && (
                   <>
                     <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
@@ -988,9 +982,6 @@ function ItemEditor({
               )}
             </Box>
           </Box>
-          <Typography color="text.secondary" variant="body2" sx={{ mt: 2 }}>
-            {t("setup.itemSaveNotice")}
-          </Typography>
           {item && (
             <ExtraUnits
               item={item}
@@ -1055,6 +1046,7 @@ function ExtraUnits({
       <Typography component="summary" sx={{ cursor: "pointer" }}>
         {t("setup.extraUnits")}
       </Typography>
+      <HelpButton title={t("setup.extraUnits")} text={t("conversionHelp")} />
       {error && <Alert severity="error">{error}</Alert>}
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
         <FormControl sx={{ minWidth: 180 }}>

@@ -30,6 +30,16 @@ const relationshipQuery = paging.extend({ ...relationshipFilters, search: z.stri
   .refine(value => !value.from || !value.to || value.from <= value.to, "Invalid date range.");
 const relationshipLinesQuery = paging.extend({ ...relationshipFilters, relationshipId: z.string().regex(/^[a-f0-9]{64}$/) })
   .refine(value => !value.from || !value.to || value.from <= value.to, "Invalid date range.");
+const catalogKind = z.enum(["item", "supplier", "branch"]);
+const catalogRecordFields = { recordKind: catalogKind, recordId: z.string().regex(/^[a-f0-9]{64}$/) };
+const catalogQuery = paging.extend({ kind: catalogKind, search: z.string().trim().max(200).optional(),
+  from: z.string().date().optional(), to: z.string().date().optional() })
+  .refine(value => !value.from || !value.to || value.from <= value.to, "Invalid date range.");
+const catalogLinesQuery = paging.extend({ ...catalogRecordFields, kind: kind.optional(),
+  search: z.string().trim().max(200).optional(), from: z.string().date().optional(), to: z.string().date().optional() })
+  .refine(value => !value.from || !value.to || value.from <= value.to, "Invalid date range.");
+const catalogRelationshipsQuery = paging.extend({ ...catalogRecordFields, ...relationshipFilters, search: z.string().trim().max(200).optional() })
+  .refine(value => !value.from || !value.to || value.from <= value.to, "Invalid date range.");
 
 @Controller("admin/history")
 @Permissions("admin.manage")
@@ -72,6 +82,12 @@ export class HistoricalController {
   }
 
   @Get("entities") entities(@Query() query: unknown) { return this.history.entities(entityQuery.parse(query)); }
+
+  @Get("catalog") catalog(@Query() query: unknown) { return this.history.catalog(catalogQuery.parse(query)); }
+
+  @Get("catalog/lines") catalogLines(@Query() query: unknown) { return this.history.catalogLines(catalogLinesQuery.parse(query)); }
+
+  @Get("catalog/relationships") catalogRelationships(@Query() query: unknown) { return this.history.catalogRelationships(catalogRelationshipsQuery.parse(query)); }
 
   @Get("relationships") relationships(@Query() query: unknown) { return this.history.relationships(relationshipQuery.parse(query)); }
 

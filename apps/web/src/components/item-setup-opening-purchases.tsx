@@ -1,3 +1,4 @@
+import { HelpButton } from "./foundation";
 import { useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -145,17 +146,16 @@ export function OpeningPurchasesDialog({ itemId, itemLabel, online, suppliers, u
   return (
     <Dialog open onClose={() => { if (!saving.current) onClose(); }} maxWidth="md" fullWidth aria-labelledby="opening-purchases-title">
       <Box component="form" onSubmit={save} noValidate>
-        <DialogTitle id="opening-purchases-title">{t("setup.openingPurchases")} · <bdi>{itemLabel}</bdi></DialogTitle>
+        <DialogTitle id="opening-purchases-title">{t("setup.openingPurchases")} · <bdi>{itemLabel}</bdi> <HelpButton title={t("setup.openingPurchases")} text={[t("setup.openingInstructions"), t("setup.openingPasteHelp")].join("\n\n")} /></DialogTitle>
         <DialogContent dividers>
           <Box sx={{ display: "grid", gap: 2 }}>
-            <Typography color="text.secondary" variant="body2">{t("setup.openingInstructions")}</Typography>
             {error && <Alert severity="error">{error}</Alert>}
             {!online && <Alert severity="warning">{t("itemsOffline")}</Alert>}
             <Box component="details" sx={{ "& > summary": { cursor: "pointer", color: "primary.main" } }}>
               <Box component="summary">{t("setup.openingPaste")}</Box>
               <Box sx={{ mt: 1, display: "grid", gap: 1 }}>
                 <TextField
-                  disabled={disabled} label={t("setup.openingPaste")} helperText={t("setup.openingPasteHelp")}
+                  disabled={disabled} label={t("setup.openingPaste")}
                   multiline minRows={3} value={paste} onChange={event => setPaste(event.target.value)}
                 />
                 <Button sx={{ justifySelf: "start" }} disabled={disabled || !paste.trim()} onClick={pasteRows}>
@@ -190,7 +190,7 @@ export function OpeningPurchasesDialog({ itemId, itemLabel, online, suppliers, u
                     value={row.quantity} onChange={event => changeRow(row, "quantity", event.target.value)}
                   />
                   <TextField
-                    disabled={disabled} size="small" required label={t("setup.openingUnitCost")}
+                    disabled={disabled} size="small" required label={t("setup.openingUnitCost")} helperText={t("beforeTax")}
                     slotProps={{ htmlInput: { inputMode: "decimal", dir: "ltr" } }}
                     value={row.unitCost} onChange={event => changeRow(row, "unitCost", event.target.value)}
                   />

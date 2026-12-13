@@ -100,9 +100,8 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
 
   return <Box>
     <PageHeader
-      eyebrow="PHASE 9 · REPORTS"
       title={t("report.title")}
-      description={t("report.description")}
+      help={t("report.metricNote")}
       actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}><Button disabled={loading || !online} onClick={refresh} startIcon={<RefreshOutlinedIcon />} variant="outlined">{t("retry")}</Button>{tab !== "dashboard" && <Button disabled={!canExport || !online} onClick={exportCurrent} startIcon={<DownloadOutlinedIcon />} variant="contained">{t("report.exportCsv")}</Button>}</Box>}
     />
     {!online && <OfflineNotice message={t("report.offline")} />}
@@ -113,7 +112,7 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
         <FormControl><InputLabel id="report-branch-label">{t("branch")}</InputLabel><Select label={t("branch")} labelId="report-branch-label" onChange={(event) => setBranchId(String(event.target.value))} value={branchId}><MenuItem value="">{t("report.allAuthorizedBranches")}</MenuItem>{options?.branches.map((branch) => <MenuItem key={branch.id} value={branch.id}>{branch.code} · {i18n.language.startsWith("en") ? branch.nameEn : branch.nameAr}</MenuItem>)}</Select></FormControl>
         <FormControl><InputLabel id="report-status-label">{t("status")}</InputLabel><Select label={t("status")} labelId="report-status-label" multiple onChange={(event) => setStatuses((event.target.value as string[]))} renderValue={(selected) => (selected as string[]).map((value) => t(value)).join("، ")} value={statuses}>{options?.statuses.map((status) => <MenuItem key={status} value={status}>{t(status)}</MenuItem>)}</Select></FormControl>
         <TextField label={t("report.search")} onChange={(event) => setSearch(event.target.value)} value={search} />
-        <Box sx={{ alignItems: "center", display: "flex", gap: 1, gridColumn: { lg: "span 5" } }}><Button disabled={!online} type="submit" variant="contained">{t("apply")}</Button><Button onClick={() => { const nextFrom = daysAgo(30), nextTo = daysAgo(0); setFrom(nextFrom); setTo(nextTo); setBranchId(""); setStatuses([]); setSearch(""); setQuery(reportQuery(nextFrom, nextTo)); }} variant="text">{t("report.reset")}</Button><Typography color="text.secondary" variant="caption">{t("report.filterScopeNote")}</Typography></Box>
+        <Box sx={{ alignItems: "center", display: "flex", gap: 1, gridColumn: { lg: "span 5" } }}><Button disabled={!online} type="submit" variant="contained">{t("apply")}</Button><Button onClick={() => { const nextFrom = daysAgo(30), nextTo = daysAgo(0); setFrom(nextFrom); setTo(nextTo); setBranchId(""); setStatuses([]); setSearch(""); setQuery(reportQuery(nextFrom, nextTo)); }} variant="text">{t("report.reset")}</Button></Box>
       </Box>
     </SectionCard></Box>
     <Box sx={{ mt: 2 }}><SectionCard>
@@ -138,7 +137,6 @@ function DashboardView({ dashboard, locale, t, statusRows }: { dashboard: Dashbo
       <MetricCard label={t("report.avgEndToEnd")} value={kpis.averageEndToEndCompletionMinutes === null ? "N/A" : number(locale, kpis.averageEndToEndCompletionMinutes)} note={t("report.minutes")} />
     </Box>
     <Box sx={{ mt: 2 }}><Typography component="h2" variant="h6">{t("report.currentStatus")}</Typography><TableContainer sx={{ mt: 1 }}><Table size="small"><TableHead><TableRow><TableCell>{t("status")}</TableCell><TableCell align="right">{t("report.count")}</TableCell></TableRow></TableHead><TableBody>{statusRows.map(([status, count]) => <TableRow key={status}><TableCell><Chip label={t(status)} size="small" /></TableCell><TableCell align="right">{number(locale, count)}</TableCell></TableRow>)}</TableBody></Table></TableContainer></Box>
-    <Alert severity="info" sx={{ mt: 2 }}>{t("report.metricNote")}</Alert>
   </Box>;
 }
 

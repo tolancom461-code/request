@@ -2,6 +2,34 @@
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; }
 body { margin: 0; }
+.rom-install {
+  position: sticky;
+  top: 0;
+  z-index: 1201;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(8px, 2vw, 18px);
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  background: linear-gradient(105deg, #064c40 30%, #08755d 50%, #064c40 70%) 0 0 / 260% 100%;
+  color: white;
+  font: inherit;
+  font-size: clamp(12px, 2vw, 15px);
+  font-weight: 600;
+  line-height: 1.8;
+  cursor: pointer;
+}
+.rom-install img { border-radius: 9px; flex: none; }
+.rom-install strong { background: white; color: #075a49; border-radius: 20px; padding: 3px 13px; white-space: nowrap; }
+.rom-install:focus-visible { outline: 3px solid #ffda78; outline-offset: -3px; }
+.rom-install:hover strong { background: #ddfff4; }
+@keyframes rom-install-sweep { to { background-position: 100% 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .rom-install { animation: rom-install-sweep 4s ease-in-out infinite alternate; }
+}
+@media print { .rom-install { display: none; } }
 [data-locale="ur"] .MuiTypography-root,
 [data-locale="ur"] .MuiButton-root,
 [data-locale="ur"] .MuiInputBase-root { line-height: 1.9; }

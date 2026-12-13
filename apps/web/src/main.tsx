@@ -4,6 +4,7 @@ import { CacheProvider } from "@emotion/react";
 import { CssBaseline, ThemeProvider } from "@mui/material";
 import "./i18n";
 import "./styles.css";
+import { InstallBanner } from "./components/install-banner";
 import { App } from "./App";
 import i18n from "./i18n";
 import { brandTitle } from "./brand";
@@ -43,6 +44,7 @@ function ProductionRoot() {
     <CacheProvider value={getEmotionCache(metadata.direction)}>
       <ThemeProvider theme={theme}>
         <CssBaseline />
+        <InstallBanner />
         <App />
       </ThemeProvider>
     </CacheProvider>

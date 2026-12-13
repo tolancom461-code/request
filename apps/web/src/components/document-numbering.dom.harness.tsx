@@ -14,6 +14,11 @@ describe("Numbering center", () => {
     await screen.findByText("Req-2026-0012");
     expect(screen.getByText("السنة الحالية: 2026")).toBeTruthy();
     expect(screen.getByText("طلب احتياج")).toBeTruthy();
+    expect(screen.queryByText(i18n.t("numberingDescription"))).toBeNull();
+    await user.click(screen.getByRole("button", { name: /مساعدة.*مركز الترقيم/ }));
+    expect(screen.getByText(i18n.t("numberingDescription"))).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: i18n.t("refresh") }));
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     for (const [path, init] of vi.mocked(fetch).mock.calls) {

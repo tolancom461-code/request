@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { brand, brandTitle } from "./src/brand";
+
+const { icons, related_applications } = JSON.parse(readFileSync(new URL("./public/manifest-ar.webmanifest", import.meta.url), "utf8"));
 
 export default defineConfig({
   plugins: [
@@ -10,7 +13,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "prompt",
-      includeAssets: ["icon.svg", "manifest-ar.webmanifest"],
+      includeAssets: ["manifest-ar.webmanifest"],
       manifest: {
         id: "/",
         name: brandTitle("en"),
@@ -23,15 +26,13 @@ export default defineConfig({
         display: "standalone",
         background_color: "#F7FAF8",
         theme_color: "#087E63",
-        icons: [
-          { src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
-          { src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "maskable" },
-        ],
+        icons,
+        related_applications,
       },
       workbox: {
         navigateFallback: "/index.html",
         runtimeCaching: [],
-        globPatterns: ["**/*.{js,css,html,svg,woff2}"],
+        globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
       },
     }),
   ],
