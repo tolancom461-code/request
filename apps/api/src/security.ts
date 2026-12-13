@@ -91,8 +91,16 @@ export class AccessGuard implements CanActivate {
     if (metadata<boolean>(IS_PUBLIC, context)) return true;
     const http = context.switchToHttp();
     const request = http.getRequest<AuthenticatedRequest>();
-    const session = await this.sessions.get(this.sessions.requestSessionId(request));
-    if (!session) throw new UnauthorizedException("Authentication is required.");
+    const id = this.sessions.requestSessionId(request);
+    const session = await this.sessions.get(id);
+    if (!session) {
+      if (id && this.sessions.wasDisabled(id)) {
+        // EventSource cannot read the error body. Preserve the reason for its /me recheck.
+        if (!request.headers.accept?.includes("text/event-stream")) this.sessions.clearCookie(http.getResponse<FastifyReply>());
+        throw new UnauthorizedException({ code: "ACCOUNT_DISABLED", message: "Authentication is required." });
+      }
+      throw new UnauthorizedException("Authentication is required.");
+    }
 
     if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
       this.sessions.assertCsrf(session, request.headers["x-csrf-token"] as string | undefined, request.headers.origin);

@@ -7,15 +7,33 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaService } from "../src/prisma.service.js";
 import { SessionService } from "../src/session.service.js";
+import { SessionEvents, SessionEventsController } from "../src/session-events.service.js";
+import { AdminService } from "../src/admin.service.js";
 import { AccessGuard, AccessService, Permissions } from "../src/security.js";
 
 type Stored = { id: string; userId: string; csrfToken: string; createdAt: Date; lastSeenAt: Date; expiresAt: Date };
 const rows = new Map<string, Stored>();
+let inactive = false;
 const prisma = {
-  $queryRaw: async (_query: TemplateStringsArray, userId: string) => [{
+  $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(prisma),
+  user: {
+    findUnique: async () => ({ id: "employee", status: inactive ? "inactive" : "active", roles: [] }),
+    update: async ({ data }: { data: { status: string } }) => {
+      inactive = data.status === "inactive";
+      return { id: "employee", status: data.status };
+    },
+    findMany: async () => inactive ? [{ id: "employee" }] : [],
+  },
+  auditLog: { create: async () => ({}) },
+  $queryRaw: async (query: TemplateStringsArray, userId: string) => query.join("").includes("FOR UPDATE")
+    ? (inactive ? [] : [{ updatedAt: new Date(start) }]) : [{
     id: userId, username: userId, email: null, roleCode: null, permissionCode: null, branchId: null,
   }],
   serverSession: {
+    findMany: async ({ where }: { where: { userId: string } }) => [...rows.values()].filter(row => row.userId === where.userId),
+    deleteMany: async ({ where }: { where: { userId: string } }) => {
+      for (const row of rows.values()) if (row.userId === where.userId) rows.delete(row.id);
+    },
     create: async ({ data }: { data: Stored }) => { rows.set(data.id, data); return data; },
     findUnique: async ({ where }: { where: { id: string } }) => rows.get(where.id) ?? null,
     updateMany: async ({ where, data }: { where: { id: string }; data: Partial<Stored> }) => {
@@ -38,8 +56,10 @@ class ProbeController {
   }
 }
 @Module({
-  controllers: [ProbeController],
+  controllers: [ProbeController, SessionEventsController],
   providers: [
+    AdminService,
+    SessionEvents,
     SessionService,
     AccessService,
     { provide: PrismaService, useValue: prisma },
@@ -55,6 +75,7 @@ let sessions: SessionService;
 let clock: ReturnType<typeof vi.spyOn>;
 beforeEach(async () => {
   rows.clear();
+  inactive = false;
   vi.stubEnv("NODE_ENV", "test");
   vi.stubEnv("SESSION_SECRET", "session-renewal-isolated-test-secret");
   vi.stubEnv("SESSION_COOKIE_NAME", "__Host-session");
@@ -76,6 +97,78 @@ afterEach(async () => {
 });
 
 describe("Session renewal through protected HTTP requests", () => {
+  it("rechecks the account before issuing a login and drops pre-upgrade sessions on reactivation", async () => {
+    const original = await sessions.createForLogin("employee", new Date(start));
+    inactive = true;
+    await expect(sessions.createForLogin("employee", new Date(start))).rejects.toThrow("Invalid credentials.");
+    await app.get(AdminService).updateUser("employee", { status: "active" }, "admin");
+    expect(await sessions.get(original.id)).toBeNull();
+    await expect(sessions.createForLogin("employee", new Date(start - 1))).rejects.toThrow("Invalid credentials.");
+    expect(rows.size).toBe(0);
+  });
+
+  it("notifies both devices, leaves other accounts alone and rejects old cookies even after reactivation", async () => {
+    const admin = app.get(AdminService);
+    const events = app.get(SessionEvents);
+    const phone = await sessions.create("employee");
+    const desktop = await sessions.create("employee");
+    const other = await sessions.create("admin");
+    const streams = [phone, desktop, other].map(session => events.open(session));
+    const probe = (id: string) => app.inject({ url: "/session-probe", headers: { cookie: "session=" + id } });
+    await expect(admin.updateUser("employee", { status: "inactive" }, "employee")).rejects.toThrow(/own/);
+    expect(rows.size).toBe(3);
+    await admin.updateUser("employee", { status: "inactive" }, "admin");
+    expect([...rows.keys()]).toEqual([other.id]);
+    expect(streams.map(stream => stream.writableEnded)).toEqual([true, true, false]);
+    for (const stream of streams.slice(0, 2)) expect(stream.read().toString()).toContain("event: account-disabled");
+    const denied = await probe(phone.id);
+    expect(denied.statusCode).toBe(401);
+    expect(denied.json().code).toBe("ACCOUNT_DISABLED");
+    expect((await probe(other.id)).statusCode).toBe(200);
+    await admin.updateUser("employee", { status: "active" }, "admin");
+    for (const old of [phone, desktop]) expect((await probe(old.id)).statusCode).toBe(401);
+    expect((await probe((await sessions.create("employee")).id)).statusCode).toBe(200);
+  });
+
+  it("protects the event stream and delivers a targeted event through Fastify", async () => {
+    expect((await app.inject({ url: "/auth/events" })).statusCode).toBe(401);
+    const session = await sessions.create("employee");
+    const events = app.get(SessionEvents);
+    const opened = vi.spyOn(events, "open");
+    const response = app.inject({ url: "/auth/events", headers: { cookie: "session=" + session.id } }).then(result => result);
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    await app.get(AdminService).updateUser("employee", { status: "inactive" }, "admin");
+    const result = await response;
+    expect(result.statusCode).toBe(200);
+    expect(result.headers["content-type"]).toContain("text/event-stream");
+    expect(result.body).toContain("event: account-disabled");
+    expect(result.body).not.toContain(session.id);
+  });
+
+  it("invalidates all Redis sessions including legacy records without affecting a different user", async () => {
+    const values = new Map<string, string>();
+    Object.defineProperty(sessions, "redis", { value: {
+      status: "ready",
+      get: async (key: string) => values.get(key) ?? null,
+      set: async (key: string, value: string) => { values.set(key, value); return "OK"; },
+      del: async (key: string) => values.delete(key),
+      quit: async () => undefined,
+    } });
+    const admin = app.get(AdminService);
+    const first = await sessions.create("employee");
+    const second = await sessions.create("employee");
+    const other = await sessions.create("admin");
+    await admin.updateUser("employee", { status: "inactive" }, "admin");
+    expect(await sessions.get(first.id)).toBeNull();
+    await admin.updateUser("employee", { status: "active" }, "admin");
+    expect(await sessions.get(second.id)).toBeNull();
+    expect((await sessions.get(other.id))?.id).toBe(other.id);
+    const fresh = await sessions.create("employee");
+    expect((await sessions.get(fresh.id))?.id).toBe(fresh.id);
+    await admin.updateUser("employee", { status: "inactive" }, "admin");
+    expect(await sessions.get(fresh.id)).toBeNull();
+  });
+
   it("sets the initial server expiry to the configured idle timeout", async () => {
     const session = await sessions.create("admin");
     expect(rows.get(session.id)?.expiresAt.getTime()).toBe(start + 30 * minute);

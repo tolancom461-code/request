@@ -56,7 +56,7 @@ import {
   StatusChip,
 } from "./components/foundation";
 import { resolveLocale } from "./theme";
-import { notifySessionExpired, PAGE_PERMISSION_DENIED_EVENT, SESSION_EXPIRED_EVENT } from "./session-events";
+import { accountDisabled, endSession, notifySessionExpired, PAGE_PERMISSION_DENIED_EVENT, SESSION_EXPIRED_EVENT, watchSession } from "./session-events";
 import { brand } from "./brand";
 import { resolveWorkspaceAccess } from "./workspace-access";
 import { AuditActivityWorkspace, Phase8NotificationButton } from "./components/notifications-audit";
@@ -323,7 +323,7 @@ export function App() {
   const { t } = useTranslation();
   const [state, setState] = useState<AuthState>("checking");
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [loginError, setLoginError] = useState<"invalidCredentials" | "sessionExpired" | null>(null);
+  const [loginError, setLoginError] = useState<"invalidCredentials" | "sessionExpired" | "accountDisabled" | null>(null);
   const [sessionError, setSessionError] = useState<"sessionError" | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -333,7 +333,12 @@ export function App() {
     setSessionError(null);
     try {
       const response = await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin" });
-      if (response.status === 401 || response.status === 403) { setUser(null); setState("anonymous"); return; }
+      if (response.status === 401 || response.status === 403) {
+        if (accountDisabled(await response.json().catch(() => null))) setLoginError("accountDisabled");
+        setUser(null);
+        setState("anonymous");
+        return;
+      }
       if (!response.ok) throw new Error("session unavailable");
       const result = (await response.json()) as { user: SessionUser | null };
       if (!result.user) { setUser(null); setState("anonymous"); return; }
@@ -347,11 +352,18 @@ export function App() {
 
   useEffect(() => { void loadSession(); }, [loadSession]);
 
+  // Once the shell unmounts, remove any queries recreated by its last render.
   useEffect(() => {
-    const expired = () => {
+    if (state === "anonymous") clearPages();
+  }, [state]);
+
+  useEffect(() => {
+    const expired = (event: Event) => {
       clearPages();
       setUser(null);
-      setLoginError("sessionExpired");
+      setSessionError(null);
+      const disabled = (event as CustomEvent).detail?.disabled;
+      setLoginError(previous => disabled || previous === "accountDisabled" ? "accountDisabled" : "sessionExpired");
       setState("anonymous");
     };
     window.addEventListener(SESSION_EXPIRED_EVENT, expired);
@@ -361,20 +373,22 @@ export function App() {
   useLayoutEffect(() => {
     if (state !== "authenticated") return;
     let pending: AbortController | null = null;
-    const refreshAccess = async () => {
+    const refreshAccess = async (event?: Event) => {
+      if (event?.type === PAGE_PERMISSION_DENIED_EVENT) clearPages();
       if (pending) return;
-      clearPages();
       const controller = new AbortController();
       pending = controller;
       try {
         const response = await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin", signal: controller.signal });
         if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
-          window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+          const error = await response.json().catch(() => null);
+          if (!controller.signal.aborted) endSession(accountDisabled(error));
         } else if (response.ok) {
           const { user: updatedUser } = await response.json() as { user: SessionUser | null };
-          if (!controller.signal.aborted && updatedUser) {
-            setUser(current => current?.id === updatedUser.id ? updatedUser : current);
+          if (!controller.signal.aborted) {
+            if (!updatedUser || updatedUser.id !== user?.id) return endSession();
+            setUser(updatedUser);
           }
         }
       } catch {
@@ -384,11 +398,13 @@ export function App() {
       }
     };
     window.addEventListener(PAGE_PERMISSION_DENIED_EVENT, refreshAccess);
+    const stopWatching = watchSession(refreshAccess);
     return () => {
+      stopWatching();
       window.removeEventListener(PAGE_PERMISSION_DENIED_EVENT, refreshAccess);
       pending?.abort();
     };
-  }, [state]);
+  }, [state, user?.id]);
 
   const submitLogin = async (username: string, password: string) => {
     setSubmitting(true);

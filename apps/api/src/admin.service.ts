@@ -2,6 +2,8 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import { ActorType, Prisma, RecordStatus } from "@prisma/client";
 import argon2 from "argon2";
 import { PrismaService } from "./prisma.service.js";
+import { SessionService } from "./session.service.js";
+import { SessionEvents } from "./session-events.service.js";
 
 export type ListQuery = {
   page: number;
@@ -35,7 +37,11 @@ const toUser = (user: { id: string; username: string; email: string | null; stat
 
 @Injectable()
 export class AdminService {
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(SessionEvents) private readonly events: SessionEvents,
+  ) {}
 
   private pagination<T>(query: ListQuery, total: number, items: T[]) {
     return { items, page: query.page, pageSize: query.pageSize, total, totalPages: Math.max(1, Math.ceil(total / query.pageSize)) };
@@ -259,7 +265,7 @@ export class AdminService {
 
   async updateUser(id: string, input: Partial<UserInput>, actorUserId: string) {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction(async (tx) => {
         const before = await this.getUserForAdmin(tx, id);
         const nextStatus = input.status ?? before.status;
         if (id === actorUserId && nextStatus !== RecordStatus.active) throw new ForbiddenException("You cannot deactivate your own administrative account.");
@@ -267,8 +273,13 @@ export class AdminService {
         await this.assertSystemAdminRemains(tx, isSystemAdmin, isSystemAdmin, nextStatus === RecordStatus.active);
         const user = await tx.user.update({ where: { id }, data: input });
         await this.audit(tx, actorUserId, "user", id, nextStatus === RecordStatus.active ? "updated" : "deactivated", { username: before.username, email: before.email, status: before.status }, { username: user.username, email: user.email, status: user.status });
-        return toUser(user);
+        // Also retire sessions left by accounts disabled before this rule was deployed.
+        const revokedIds = user.status === RecordStatus.inactive || before.status === RecordStatus.inactive
+          ? await this.sessions.destroyUserSessions(id, tx) : null;
+        return { user: toUser(user), revokedIds };
       }, txOptions);
+      if (result.revokedIds && result.user.status === RecordStatus.inactive) this.events.disabled(id, result.revokedIds);
+      return result.user;
     } catch (error) { return this.duplicate(error, "Username or email"); }
   }
 

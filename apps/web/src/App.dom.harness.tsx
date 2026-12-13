@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "./i18n";
 import { notifyApiAccess, notifySessionExpired } from "./session-events";
+import { pageClient } from "./data-pages";
 
 vi.mock("./components/admin", () => ({ AdministrationWorkspace: () => <div data-testid="admin-workspace">Admin workspace</div> }));
 vi.mock("./components/items", () => ({ ItemsPage: () => <div data-testid="items-page">Items</div> }));
@@ -184,6 +185,47 @@ describe("Phase 10 rendered shell harness", () => {
     expect(screen.getByRole("alert").textContent).toContain(i18n.t("sessionExpired"));
     expect(screen.queryByTestId("items-page")).toBeNull();
     expect(window.location.hash).toBe("#/admin/items");
+  });
+
+  test("immediately clears cached data and displays the administrative reason on a live event", async () => {
+    let source!: MockEvents;
+    class MockEvents extends EventTarget {
+      close = vi.fn();
+      constructor(readonly url: string) { super(); source = this; }
+    }
+    vi.stubGlobal("EventSource", MockEvents);
+    try {
+      await i18n.changeLanguage("ar");
+      window.location.hash = "#/admin/items";
+      const { App } = await import("./App");
+      render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+      await screen.findByTestId("items-page");
+      pageClient.setQueryData(["master", "private-items"], [1, 2]);
+      expect(source.url).toBe("/api/v1/auth/events");
+      act(() => { source.dispatchEvent(new Event("account-disabled")); });
+      expect((await screen.findByRole("alert")).textContent).toContain("تم إيقاف حسابك من قبل الإدارة");
+      expect(screen.queryByTestId("items-page")).toBeNull();
+      expect(pageClient.getQueryData(["master", "private-items"])).toBeUndefined();
+      expect(pageClient.getQueryCache().getAll()).toHaveLength(0);
+      expect(source.close).toHaveBeenCalled();
+      act(() => notifySessionExpired(401, { message: "Authentication is required." }));
+      expect(screen.getByRole("alert").textContent).toContain(i18n.t("accountDisabled"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("rechecks a suspended session on reconnect and handles disabled accounts", async () => {
+    window.location.hash = "#/admin/items";
+    const { App } = await import("./App");
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    await screen.findByTestId("items-page");
+    const normal = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith("/auth/me")
+      ? Promise.resolve(json({ code: "ACCOUNT_DISABLED" }, 401)) : normal(input, init));
+    act(() => { window.dispatchEvent(new Event("online")); });
+    expect((await screen.findByRole("alert")).textContent).toContain(i18n.t("accountDisabled"));
+    expect(screen.queryByTestId("items-page")).toBeNull();
   });
 
   test("keeps the session for a CSRF error, missing permission, or server failure", async () => {

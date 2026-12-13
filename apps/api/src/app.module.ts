@@ -18,6 +18,7 @@ import { DocumentNumberingService } from "./document-numbering.service.js";
 import { DocumentNumberingController } from "./document-numbering.controller.js";
 import { AccessGuard, AccessService, BranchScopeService, Permissions, Public, type AuthenticatedRequest, type UserAccess } from "./security.js";
 import { SessionService } from "./session.service.js";
+import { SessionEvents, SessionEventsController } from "./session-events.service.js";
 import { StorageService } from "./storage.service.js";
 import { RequisitionController } from "./requisition.controller.js";
 import { RequisitionService } from "./requisition.service.js";
@@ -80,7 +81,7 @@ class AuthController {
       throw new HttpException("Invalid credentials.", HttpStatus.UNAUTHORIZED);
     }
     const access = await this.access.forUser(user.id);
-    const session = await this.sessions.create(user.id);
+    const session = await this.sessions.createForLogin(user.id, user.updatedAt);
     this.sessions.setCookie(reply, session);
     return { user: sessionUser(access), csrfToken: session.csrfToken };
   }
@@ -160,10 +161,11 @@ class FoundationController {
 }
 
 @Module({
-  controllers: [AuthController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemsController, RequisitionController, ManagerApprovalController, WarehouseOperationsController, PurchaseController, PurchaseHistoryController, NotificationController],
+  controllers: [AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemsController, RequisitionController, ManagerApprovalController, WarehouseOperationsController, PurchaseController, PurchaseHistoryController, NotificationController],
   providers: [
     PrismaService,
     SessionService,
+    SessionEvents,
     AccessService,
     StorageService,
     BranchScopeService,

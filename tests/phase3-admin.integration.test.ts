@@ -147,6 +147,23 @@ describe("Phase 3 master-data administration", () => {
     expect((await request(app.getHttpServer()).post("/api/v1/auth/login").send({ username: stored.username, password: "phase3-reset-password" })).status).toBe(401);
   });
 
+  it("revokes every device on deactivation and requires a fresh login after reactivation", async () => {
+    const target = await createUser("branch_employee", "phase3-revoke");
+    const devices = [await login(target.username), await login(target.username)];
+    const profile = (session: Login) => request(app.getHttpServer()).get("/api/v1/auth/me").set("Cookie", session.cookie);
+    const path = `/api/v1/admin/users/${target.id}`;
+    expect((await adminMutate("patch", path).send({ status: "inactive" })).status).toBe(200);
+    expect(await prisma.serverSession.count({ where: { userId: target.id } })).toBe(0);
+    for (const device of devices) {
+      const denied = await profile(device);
+      expect(denied.status).toBe(401);
+      expect(denied.body.code).toBe("ACCOUNT_DISABLED");
+    }
+    expect((await adminMutate("patch", path).send({ status: "active" })).status).toBe(200);
+    for (const device of devices) expect((await profile(device)).status).toBe(401);
+    expect((await profile(await login(target.username))).status).toBe(200);
+  });
+
   it("protects System Admin capability and supports safe custom role permission assignment", async () => {
     const permissions = await adminGet("/api/v1/admin/permissions");
     expect(permissions.status).toBe(200);
