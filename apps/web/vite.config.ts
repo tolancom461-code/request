@@ -8,6 +8,17 @@ import { brand, brandTitle } from "./src/brand";
 const { icons, related_applications } = JSON.parse(readFileSync(new URL("./public/manifest-ar.webmanifest", import.meta.url), "utf8"));
 
 export default defineConfig({
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          // Keep stable framework code cached across application releases.
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-runtime";
+          if (/\/node_modules\/(i18next|react-i18next|@tanstack)\//.test(id)) return "translation-query";
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),

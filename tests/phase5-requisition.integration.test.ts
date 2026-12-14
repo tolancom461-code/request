@@ -117,6 +117,27 @@ describe("Phase 5 branch requisition workflow", () => {
     expect(units.body).toHaveLength(2);
   });
 
+  it("saves the first line with its number, rolls back invalid lines and preserves resumed carts", async () => {
+    const send = (unit: string) => request(app.getHttpServer()).post(url("/requisitions"))
+      .set(mutate(ownerCookie, ownerCsrf))
+      .send({ branchId, firstLine: { branchItemId, itemUnitId: unit, requestedQuantity: "3" } });
+    const counter = () => prisma.documentNumberSequence.findMany({ where: { prefix: "Req" }, orderBy: { year: "asc" } });
+    const before = await counter();
+    expect((await send(crypto.randomUUID())).status).toBe(400);
+    expect(await counter()).toEqual(before);
+    expect(await prisma.requestRecord.count({ where: { createdByUserId: ownerId, branchId } })).toBe(0);
+    const saved = await send(itemUnitId);
+    expect(saved.status).toBe(201);
+    expect(saved.body.firstLineSaved).toBe(true);
+    expect(saved.body.items).toHaveLength(1);
+    expect(saved.body.items[0].requestedQuantity).toBe("3");
+    const resumed = await send(otherUnitId);
+    expect(resumed.body.id).toBe(saved.body.id);
+    expect(resumed.body.firstLineSaved).toBe(false);
+    expect(resumed.body.items).toEqual(saved.body.items);
+    await prisma.requestRecord.update({ where: { id: saved.body.id }, data: { status: RequestStatus.cancelled } });
+  });
+
   it("TC-P5-02 creates a server-numbered draft, enforces CSRF, ownership and line/unit validation", async () => {
     expect((await request(app.getHttpServer()).post(url("/requisitions")).set("Cookie", ownerCookie).send({ branchId })).status).toBe(401);
     const created = await request(app.getHttpServer()).post(url("/requisitions")).set(mutate(ownerCookie, ownerCsrf)).send({ branchId });

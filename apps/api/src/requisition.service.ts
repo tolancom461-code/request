@@ -110,22 +110,27 @@ export class RequisitionService {
     return row.item.itemUnits.map((entry) => ({ id: entry.id, code: entry.unit.code, nameAr: entry.unit.nameAr, nameEn: entry.unit.nameEn ?? entry.unit.nameAr, isBaseUnit: entry.isBaseUnit }));
   }
 
-  async createDraft(userId: string, branchId: string) {
+  async createDraft(userId: string, branchId: string, firstLine?: Omit<CartInput, "expectedRowVersion">) {
     await this.assertBranch(userId, branchId);
-    const requestId = await this.numbering.transaction(async tx => {
+    const { requestId, firstLineSaved } = await this.numbering.transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
       const existing = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM requests
         WHERE branch_id = ${branchId} AND created_by_user_id = ${userId} AND status = 'draft'
         ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`;
-      if (existing[0]) return existing[0].id;
+      // A resumed cart must still use optimistic locking on its existing lines.
+      if (existing[0]) return { requestId: existing[0].id, firstLineSaved: false };
       const requestNumber = await this.numbering.next(tx, "requisition");
       const request = await tx.requestRecord.create({ data: { requestNumber, branchId, createdByUserId: userId, status: RequestStatus.draft } });
       await tx.auditLog.create({ data: { actorType: "user", actorUserId: userId, entityType: "request", entityId: request.id, action: "draft_created", afterData: { branchId } } });
-      return request.id;
+      if (firstLine) {
+        await this.lines.upsertDraftLineInTransaction(tx, { ...firstLine, actorUserId: userId, requestId: request.id });
+      }
+      return { requestId: request.id, firstLineSaved: Boolean(firstLine) };
     });
     // A locking read can observe a newer draft than TiDB's transaction snapshot.
     // Read its details after commit, also releasing the numbering lock sooner.
-    return this.prisma.$transaction(tx => this.detailInTransaction(tx, requestId), { maxWait: 10_000, timeout: 60_000 });
+    const detail = await this.prisma.$transaction(tx => this.detailInTransaction(tx, requestId), { maxWait: 10_000, timeout: 60_000 });
+    return firstLine ? { ...detail, firstLineSaved } : detail;
   }
 
   private async lockRequest(tx: Tx, requestId: string, expectedRowVersion?: number) {
@@ -220,7 +225,14 @@ export class RequisitionService {
 
   private async detailInTransaction(tx: Tx, requestId: string) {
     const request = await tx.requestRecord.findUniqueOrThrow({ where: { id: requestId }, include: { branch: true, items: { include: { itemSnapshot: true, itemUnitSnapshot: { include: { unit: true } } }, orderBy: { id: "asc" } } } });
-    return { id: request.id, requestNumber: request.requestNumber, branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn }, status: request.status, rowVersion: request.rowVersion, submittedAt: request.submittedAt, items: request.items.map((line) => this.lineDto(line)) };
+    const decision = request.status === RequestStatus.returned || request.status === RequestStatus.rejected
+      ? await tx.requestApproval.findFirst({
+          where: { requestId, decision: request.status },
+          orderBy: [{ decidedAt: "desc" }, { id: "desc" }],
+          select: { comment: true },
+        })
+      : null;
+    return { decisionReason: decision?.comment ?? null, id: request.id, requestNumber: request.requestNumber, branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn }, status: request.status, rowVersion: request.rowVersion, submittedAt: request.submittedAt, items: request.items.map((line) => this.lineDto(line)) };
   }
 
   async requestDetail(userId: string, requestId: string) {

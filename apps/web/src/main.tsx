@@ -12,16 +12,16 @@ import i18n from "./i18n";
 import { brandTitle } from "./brand";
 import { createVerdantTheme, getEmotionCache, localeMetadata, resolveLocale, type SupportedLocale } from "./theme";
 
-import "@fontsource/inter/400.css";
-import "@fontsource/inter/500.css";
-import "@fontsource/inter/600.css";
-import "@fontsource/inter/700.css";
-import "@fontsource/noto-kufi-arabic/400.css";
-import "@fontsource/noto-kufi-arabic/500.css";
-import "@fontsource/noto-kufi-arabic/700.css";
-import "@fontsource/noto-nastaliq-urdu/400.css";
-import "@fontsource/noto-nastaliq-urdu/500.css";
-import "@fontsource/noto-nastaliq-urdu/700.css";
+import "@fontsource/inter/latin-400.css";
+import "@fontsource/inter/latin-500.css";
+import "@fontsource/inter/latin-600.css";
+import "@fontsource/inter/latin-700.css";
+import "@fontsource/noto-kufi-arabic/arabic-400.css";
+import "@fontsource/noto-kufi-arabic/arabic-500.css";
+import "@fontsource/noto-kufi-arabic/arabic-700.css";
+import "@fontsource/noto-nastaliq-urdu/arabic-400.css";
+import "@fontsource/noto-nastaliq-urdu/arabic-500.css";
+import "@fontsource/noto-nastaliq-urdu/arabic-700.css";
 
 function ProductionRoot() {
   const [locale, setLocale] = useState<SupportedLocale>(() => resolveLocale(i18n.language));

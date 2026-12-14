@@ -37,7 +37,10 @@ export class RequisitionController {
   units(@Req() request: RequestWithSession, @Param("branchItemId") branchItemId: string) { return this.requisitions.units(this.user(request), id.parse(branchItemId)); }
 
   @Get("requisitions") myRequests(@Req() request: RequestWithSession, @Query() query: unknown) { return this.requisitions.myRequests(this.user(request), list.parse(query)); }
-  @Post("requisitions") create(@Req() request: RequestWithSession, @Body() body: unknown) { return this.requisitions.createDraft(this.user(request), id.parse(z.object({ branchId: id }).parse(body).branchId)); }
+  @Post("requisitions") create(@Req() request: RequestWithSession, @Body() body: unknown) {
+    const input = z.object({ branchId: id, firstLine: cart.omit({ expectedRowVersion: true }).optional() }).parse(body);
+    return this.requisitions.createDraft(this.user(request), input.branchId, input.firstLine);
+  }
   @Get("requisitions/:requestId") detail(@Req() request: RequestWithSession, @Param("requestId") requestId: string) { return this.requisitions.requestDetail(this.user(request), id.parse(requestId)); }
   @Post("requisitions/:requestId/items") add(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.addOrUpdateLine(this.user(request), id.parse(requestId), cart.parse(body)); }
   @Patch("requisitions/:requestId/items/:requestItemId") edit(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Param("requestItemId") requestItemId: string, @Body() body: unknown) { return this.requisitions.editLine(this.user(request), id.parse(requestId), id.parse(requestItemId), cart.parse(body)); }

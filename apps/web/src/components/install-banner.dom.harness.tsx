@@ -8,10 +8,41 @@ beforeEach(async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
   Reflect.deleteProperty(navigator, "getInstalledRelatedApps");
   Reflect.deleteProperty(navigator, "standalone");
+});
+test("Android offers install again when the browser signals removal", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+  render(<InstallBanner />);
+  const banner = await screen.findByRole("button", { name: /Install ROM/ });
+  fireEvent.click(banner);
+  expect(screen.getByRole("dialog").textContent).toContain("Chrome");
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("close") }));
+  const prompt = vi.fn().mockResolvedValue(undefined);
+  const available = () => Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
+    prompt, userChoice: Promise.resolve({ outcome: "accepted" }),
+  });
+  fireEvent(window, available());
+  await act(async () => fireEvent.click(banner));
+  expect(prompt).toHaveBeenCalledOnce();
+  fireEvent(window, new Event("appinstalled"));
+  expect(screen.queryByRole("button", { name: /Install ROM/ })).toBeNull();
+  fireEvent(window, available());
+  expect(await screen.findByRole("button", { name: /Install ROM/ })).toBeTruthy();
+});
+
+test("iPhone standalone hides the banner and a new browser visit can offer it again", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+  const standalone = render(<InstallBanner />);
+  expect(screen.queryByRole("button", { name: /Install ROM/ })).toBeNull();
+  standalone.unmount();
+  Reflect.deleteProperty(navigator, "standalone");
+  render(<InstallBanner />);
+  expect(await screen.findByRole("button", { name: /Install ROM/ })).toBeTruthy();
 });
 test("dismissal keeps the banner; installation hides it until the device reports removal", async () => {
   const query = vi.fn().mockResolvedValue([]);

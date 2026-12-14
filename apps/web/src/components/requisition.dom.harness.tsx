@@ -21,18 +21,32 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       if (path.includes("/api/v1/requisition/branches/branch-dom/categories")) return json([]);
       if (path.includes("/api/v1/requisition/branches/branch-dom/items")) return json({ data: [{ branchItemId: "branch-item-dom", sku: "SKU-DOM", nameAr: "أرز", nameEn: "Rice", nameUr: "چاول", categoryId: "category-dom", imageAvailable: false, imageUrl: null, baseUnit: { code: "PCS", nameAr: "قطعة", nameEn: "Piece" } }], total: 1, page: 1, pageSize: 10 });
       if (path.includes("/api/v1/auth/csrf")) return json({ csrfToken: "csrf-dom-cart" });
-      if (path.endsWith("/api/v1/requisitions") && init?.method === "POST") return json(initialRequest);
+      if (path.endsWith("/api/v1/requisitions") && init?.method === "POST") return json({ ...initialRequest, firstLineSaved: true });
       if (path.includes("/api/v1/requisition/branch-items/branch-item-dom/units")) return json([{ id: "unit-piece", code: "PCS", nameAr: "قطعة", nameEn: "Piece", isBaseUnit: true }, { id: "unit-box", code: "BOX", nameAr: "صندوق", nameEn: "Box", isBaseUnit: false }]);
       if (path.includes("/api/v1/requisitions/request-dom/items/line-dom") && init?.method === "PATCH") return json({ ...initialRequest, rowVersion: 8, items: [{ ...initialRequest.items[0], itemUnitId: "unit-box", unit: { code: "BOX", nameAr: "صندوق", nameEn: "Box" }, requestedQuantity: "2" }] });
       return json({ data: [], total: 0, page: 1, pageSize: 30 });
     }));
   });
 
-  test("edits a draft cart line through the real CSRF-protected PATCH contract", async () => {
+  test("does not allocate a draft number on cancel and adds the first line exactly once on save", async () => {
     const user = userEvent.setup();
     render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
     await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    const writes = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes()).toHaveLength(0);
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    await user.click(await screen.findByRole("button", { name: "Add to cart" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]?.[0]).toBe("/api/v1/requisitions");
+  });
+
+  test("edits a draft cart line through the real CSRF-protected PATCH contract", async () => {
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    await user.click(await screen.findByRole("button", { name: "Add to cart" }));
     await user.click(await screen.findByRole("button", { name: /^Cart/ }));
     await user.click(await screen.findByRole("button", { name: /Edit Rice/ }));
     const quantity = await screen.findByRole("spinbutton", { name: "Quantity" });
@@ -64,6 +78,23 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect((await screen.findByRole("combobox", { name: "Unit" })).textContent).toContain("PCS");
   });
 
+  test.each(["returned", "rejected"] as const)("shows the current %s reason in the employee cart", async status => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const previous = { ...initialRequest, status, activeLineCount: 1 };
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/requisitions?")) return json({ data: [previous], total: 1 });
+      if (String(input).endsWith("/requisitions/request-dom")) return json({ ...previous, decisionReason: "Verify quantity" });
+      return original(input, init);
+    });
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: "My requests" }));
+    await user.click(await screen.findByRole("button", { name: "Open" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText("Verify quantity")).toBeTruthy();
+    expect(dialog.getByText(status === "returned" ? "Reason for return" : "Reason for rejection")).toBeTruthy();
+  });
+
   test("resumes a draft after viewing a submitted request instead of adding to history", async () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;
@@ -80,8 +111,9 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     await user.click(await screen.findByRole("button", { name: "Catalog" }));
     await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
     await screen.findByRole("spinbutton", { name: "Quantity" });
+    await user.click(screen.getByRole("button", { name: "Add to cart" }));
     expect(fetch).toHaveBeenCalledWith("/api/v1/requisitions", expect.objectContaining({
-      method: "POST", body: JSON.stringify({ branchId: branch.id }),
+      method: "POST", body: JSON.stringify({ branchId: branch.id, firstLine: { branchItemId: "branch-item-dom", itemUnitId: "unit-piece", requestedQuantity: "1" } }),
     }));
   });
 
@@ -92,7 +124,7 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       ? json({ ...initialRequest, items: [] }) : original(input, init));
     render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
     await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
-    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByRole("button", { name: "Add to cart" }));
     await user.click(await screen.findByRole("button", { name: /^Cart/ }));
     await user.click(await screen.findByRole("button", { name: "Remove" }));
     const removal = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "DELETE");
@@ -106,14 +138,14 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) =>
-      init?.method === "POST" && String(input).endsWith("/items")
+      init?.method === "POST" && String(input).endsWith("/requisitions")
         ? json({ message: "Quantity outside range" }, 400) : original(input, init));
     render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
     await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
     const dialog = within(await screen.findByRole("dialog"));
     await user.click(dialog.getByRole("button", { name: /Add to cart/i }));
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
-      init?.method === "POST" && String(url).endsWith("/items"))).toBe(true));
+      init?.method === "POST" && String(url).endsWith("/requisitions"))).toBe(true));
     expect(dialog.queryByRole("alert")?.textContent).toContain("Quantity outside range");
     expect(dialog.getByRole("spinbutton")).toHaveProperty("value", "1");
   });

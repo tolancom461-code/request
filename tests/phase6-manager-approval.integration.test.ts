@@ -172,10 +172,13 @@ describe("Phase 6 branch manager approval workflow", () => {
     expect(await prisma.requestStatusHistory.count({ where: { requestId: pending.id, fromStatus: RequestStatus.pending_approval, toStatus: RequestStatus.returned, actorType: ActorType.user } })).toBe(1);
     expect(await prisma.auditLog.count({ where: { entityId: pending.id, action: "manager_request_returned" } })).toBe(1);
     const employeeView = await request(app.getHttpServer()).get(url(`/requisitions/${pending.id}`)).set("Cookie", employeeLogin.cookie);
+    expect(employeeView.body.decisionReason).toBe("يرجى مراجعة الكمية");
+    expect(employeeView.body.approvals).toBeUndefined();
     const changed = await request(app.getHttpServer()).patch(url(`/requisitions/${pending.id}/items/${employeeView.body.items[0].id}`)).set(mutationHeaders(employeeLogin)).send({ branchItemId, itemUnitId: alternateUnitId, requestedQuantity: "4", expectedRowVersion: employeeView.body.rowVersion });
     expect(changed.status).toBe(200);
     const resubmitted = await request(app.getHttpServer()).post(url(`/requisitions/${pending.id}/resubmit`)).set(mutationHeaders(employeeLogin)).send({ expectedRowVersion: changed.body.rowVersion });
     expect(resubmitted.status).toBe(201);
+    expect(resubmitted.body.decisionReason).toBeNull();
     expect(resubmitted.body).toMatchObject({ status: RequestStatus.pending_approval, submittedAt: originalSubmittedAt });
     const inboxAfterResubmit = await request(app.getHttpServer()).get(url("/manager/requests?page=1&pageSize=30")).set("Cookie", managerLogin.cookie);
     expect(inboxAfterResubmit.body.data.some((entry: { id: string }) => entry.id === pending.id)).toBe(true);
@@ -197,6 +200,8 @@ describe("Phase 6 branch manager approval workflow", () => {
     const rejected = await request(app.getHttpServer()).post(url(`/manager/requests/${pending.id}/reject`)).set(mutationHeaders(managerLogin)).send({ expectedRowVersion: pending.rowVersion, reason: "الطلب غير مناسب" });
     expect(rejected.status).toBe(201);
     expect(rejected.body.status).toBe(RequestStatus.rejected);
+    const rejectedView = await request(app.getHttpServer()).get(url(`/requisitions/${pending.id}`)).set("Cookie", employeeLogin.cookie);
+    expect(rejectedView.body.decisionReason).toBe("الطلب غير مناسب");
     expect(rejected.body.approvals.map((entry: { decision: string }) => entry.decision)).toContain(ApprovalDecision.rejected);
     expect(await prisma.requestStatusHistory.count({ where: { requestId: pending.id, fromStatus: RequestStatus.pending_approval, toStatus: RequestStatus.rejected, actorType: ActorType.user } })).toBe(1);
     expect(await prisma.auditLog.count({ where: { entityId: pending.id, action: "manager_request_rejected" } })).toBe(1);
