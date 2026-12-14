@@ -47,6 +47,27 @@ describe("Phase 10 rendered shell harness", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     expect(submit).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("Enter both your username and password");
+    await act(async () => { await i18n.changeLanguage("ar"); });
+    expect(screen.getByRole("alert").textContent).toContain(i18n.t("loginRequiredFields"));
+  });
+
+  test.each([
+    [401, "invalidCredentials"], [429, "loginThrottled"], [503, "unavailable"], [0, "unavailable"],
+  ] as const)("distinguishes login failure %i from bad credentials", async (status, key) => {
+    const { App } = await import("./App");
+    const user = userEvent.setup();
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).endsWith("/auth/login")) {
+        if (!status) throw new TypeError("Network error");
+        return json({}, status);
+      }
+      return json({}, 401);
+    });
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    await user.type(await screen.findByLabelText(/Username/), "qa-user");
+    await user.type(screen.getByLabelText(/Password/), "test-pass");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(i18n.t(key));
   });
 
   test("submits the actual login form fields", async () => {

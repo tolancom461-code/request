@@ -13,19 +13,29 @@ afterAll(async () => {
   await appPrisma?.$disconnect();
 });
 
+async function assertConnectedDatabase(client: PrismaClient, url: string) {
+  const name = new URL(url).pathname.slice(1);
+  const rows = await client.$queryRaw<Array<{ databaseName: string | null }>>`SELECT DATABASE() AS databaseName`;
+  expect(rows).toHaveLength(1);
+  // Windows MySQL canonicalizes schema names on disk. Never relax the target check for a live database.
+  if (process.env.RUN_DATABASE_TESTS === "1" && /^REQUEST_verify_[a-f0-9]{8}$/.test(name) && rows[0]?.databaseName !== name) {
+    const [settings] = await client.$queryRaw<Array<{ mode: number | bigint }>>`SELECT @@lower_case_table_names AS mode`;
+    expect(Number(settings?.mode)).toBe(1);
+    expect(rows[0]?.databaseName).toBe(name.toLowerCase());
+    return;
+  }
+  expect(rows[0]?.databaseName).toBe(name);
+}
+
 describe("TiDB target migration connection", () => {
   it("accepts the protected target connection through a TLS read-only probe", async () => {
     expect(targetUrl).toBeTruthy();
-    const rows = await prisma!.$queryRaw<Array<{ databaseName: string | null }>>`SELECT DATABASE() AS databaseName`;
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.databaseName).toBe(new URL(targetUrl!).pathname.replace(/^\//, ""));
+    await assertConnectedDatabase(prisma!, targetUrl!);
   }, 60_000);
 
   it("accepts the managed application database secret through a TLS read-only probe", async () => {
     expect(appUrl).toBeTruthy();
-    const rows = await appPrisma!.$queryRaw<Array<{ databaseName: string | null }>>`SELECT DATABASE() AS databaseName`;
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.databaseName).toBe(new URL(appUrl!).pathname.replace(/^\//, ""));
+    await assertConnectedDatabase(appPrisma!, appUrl!);
   }, 60_000);
 
   it("reads the target table inventory without writing data", async () => {

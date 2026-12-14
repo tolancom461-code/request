@@ -72,6 +72,7 @@ afterAll(async () => {
   await prisma.auditLog.deleteMany({ where: { OR: [{ entityId: { in: itemIds } }, { entityId: { in: branchItemIds } }] } });
   if (branchItemIds.length) await prisma.branchItem.deleteMany({ where: { id: { in: branchItemIds } } });
   if (itemIds.length) await prisma.itemUnit.deleteMany({ where: { itemId: { in: itemIds } } });
+  if (itemIds.length) await prisma.itemSupplier.deleteMany({ where: { itemId: { in: itemIds } } });
   if (itemIds.length) await prisma.item.deleteMany({ where: { id: { in: itemIds } } });
   await prisma.category.deleteMany({ where: { id: categoryId } });
   await prisma.unit.deleteMany({ where: { id: { in: [unitBaseId, unitAltId] } } });

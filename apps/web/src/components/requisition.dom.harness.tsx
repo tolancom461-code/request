@@ -1,5 +1,5 @@
 import { I18nextProvider } from "react-i18next";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
@@ -36,6 +36,9 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     await user.click(await screen.findByRole("button", { name: /^Cart/ }));
     await user.click(await screen.findByRole("button", { name: /Edit Rice/ }));
     const quantity = await screen.findByRole("spinbutton", { name: "Quantity" });
+    await user.clear(quantity); await user.type(quantity, "0.0000001");
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    expect(quantity.getAttribute("aria-invalid")).toBe("true");
     await user.clear(quantity); await user.type(quantity, "2");
     await user.click(screen.getByRole("combobox", { name: "Unit" }));
     await user.click(await screen.findByRole("option", { name: /BOX.*Box/ }));
@@ -47,6 +50,72 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       expect(JSON.parse(String((patch?.[1] as RequestInit).body))).toEqual({ branchItemId: "branch-item-dom", itemUnitId: "unit-box", requestedQuantity: "2", expectedRowVersion: 7 });
     });
     expect(await screen.findByText("Box")).toBeTruthy();
+  });
+
+  test("chooses the base unit even when an alternative is returned first", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const response = await original(input, init);
+      return String(input).endsWith("/units") ? json((await response.json()).reverse()) : response;
+    });
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    expect((await screen.findByRole("combobox", { name: "Unit" })).textContent).toContain("PCS");
+  });
+
+  test("resumes a draft after viewing a submitted request instead of adding to history", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const submitted = { ...initialRequest, id: "prior", status: "pending_approval", activeLineCount: 1 };
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/requisitions?")) return json({ data: [submitted], total: 1 });
+      if (String(input).endsWith("/requisitions/prior")) return json(submitted);
+      return original(input, init);
+    });
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: "My requests" }));
+    await user.click(await screen.findByRole("button", { name: "Open" }));
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+    await user.click(await screen.findByRole("button", { name: "Catalog" }));
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    await screen.findByRole("spinbutton", { name: "Quantity" });
+    expect(fetch).toHaveBeenCalledWith("/api/v1/requisitions", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ branchId: branch.id }),
+    }));
+  });
+
+  test("sends removal with CSRF and row version but without an empty JSON payload", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => init?.method === "DELETE"
+      ? json({ ...initialRequest, items: [] }) : original(input, init));
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByRole("button", { name: /^Cart/ }));
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    const removal = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "DELETE");
+    expect(removal?.[0]).toContain("/line-dom?expectedRowVersion=7");
+    const headers = new Headers(removal?.[1]?.headers);
+    expect(headers.get("x-csrf-token")).toBe("csrf-dom-cart");
+    expect(headers.has("content-type")).toBe(false);
+  });
+
+  test("keeps a failed quantity save visible inside the dialog and permits correction", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      init?.method === "POST" && String(input).endsWith("/items")
+        ? json({ message: "Quantity outside range" }, 400) : original(input, init));
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: /Add to cart/i }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      init?.method === "POST" && String(url).endsWith("/items"))).toBe(true));
+    expect(dialog.queryByRole("alert")?.textContent).toContain("Quantity outside range");
+    expect(dialog.getByRole("spinbutton")).toHaveProperty("value", "1");
   });
 
   test("disables cart mutation actions when the client is offline", async () => {

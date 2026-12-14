@@ -125,8 +125,8 @@ beforeAll(async () => {
     createUser(["branch_manager"], [branchId], `p9-reject-${suffix}`),
   ]);
   app = await createApplication();
-  await app.init();
-  await app.getHttpAdapter().getInstance().ready();
+  // Start one loopback listener before the concurrent Supertest logins.
+  await app.listen(0, "127.0.0.1");
   [employee, otherEmployee, manager, otherManager, warehouse, admin, returningManager, approvingManager, rejectingManager] = await Promise.all(users.map((user) => login(user.username)));
   [, , , , , , { username: returningManagerUsername }, { username: approvingManagerUsername }, { username: rejectingManagerUsername }] = users;
 });
@@ -193,7 +193,7 @@ describe("Phase 9 reports and dashboards", () => {
     expect(exported.text).not.toContain(otherBranchId);
   });
 
-  it("TC-P9-05 records representative dashboard and request-report timings on TiDB", async () => {
+  it("TC-P9-05 records dashboard and request-report timings on the isolated database", async () => {
     for (let index = 0; index < 12; index += 1) {
       const submittedAt = new Date(Date.now() - (index + 1) * 60_000);
       const reportRequest = await prisma.requestRecord.create({
@@ -239,7 +239,7 @@ describe("Phase 9 reports and dashboards", () => {
     expect(detailed.status).toBe(200);
     expect(dashboardMs).toBeLessThan(60_000);
     expect(requestsMs).toBeLessThan(60_000);
-    console.info("phase9-performance", JSON.stringify({ fixtureRequests: 12, dashboardMs, requestsMs, environment: "TiDB test fixture; observation only, not a production SLA" }));
+    console.info("phase9-performance", JSON.stringify({ fixtureRequests: 12, dashboardMs, requestsMs, environment: "Isolated test fixture" }));
   });
 
   it("TC-P9C1-01 attributes a resubmitted approval duration only to the manager who approved it", async () => {

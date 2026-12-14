@@ -144,12 +144,23 @@ function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | nul
   const [branches, setBranches] = useState<BranchOption[]>(() => user?.branchScopes.map(entry => entry.branch) ?? []);
   const roleIds = roles.map(role => role.id);
   const branchIds = branches.map(branch => branch.id);
+  const missingBranch = (!user || status === "active") && roles.some(role => role.code === "branch_employee")
+    && !roles.some(role => role.code === "system_admin") && !branches.some(branch => branch.status === "active");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const roleList = useLookup<Role>("/api/v1/admin/roles/page", online, "access");
   const branchList = useLookup<BranchOption>("/api/v1/admin/branches", online, "access");
-  const save = async (event: FormEvent) => { event.preventDefault(); if (!online) return; setBusy(true); setError(null); try {
-    if (!user) { await mutation("/api/v1/admin/users", "POST", { username, email: email.trim() || null, password, status, roleIds, branchIds }); } else { await mutation(`/api/v1/admin/users/${user.id}`, "PATCH", { username, email: email.trim() || null, status }); await mutation(`/api/v1/admin/users/${user.id}/roles`, "POST", { ids: roleIds }); await mutation(`/api/v1/admin/users/${user.id}/branch-scopes`, "POST", { ids: branchIds }); if (password) await mutation(`/api/v1/admin/users/${user.id}/password`, "POST", { password }); }
+  const save = async (event: FormEvent) => { event.preventDefault(); if (!online || missingBranch || !roleIds.length) return; setBusy(true); setError(null); try {
+    const profile = { username, email: email.trim() || null, status };
+    if (!user) await mutation("/api/v1/admin/users", "POST", { ...profile, roleIds, branchIds, password });
+    else {
+      const rolesChanged = user.roles.length !== roleIds.length || user.roles.some(entry => !roleIds.includes(entry.role.id));
+      const branchesChanged = user.branchScopes.length !== branchIds.length || user.branchScopes.some(entry => !branchIds.includes(entry.branch.id));
+      await mutation(`/api/v1/admin/users/${user.id}`, "PATCH", {
+        ...profile, ...(rolesChanged ? { roleIds } : {}), ...(branchesChanged ? { branchIds } : {}),
+        ...(password ? { password } : {}),
+      });
+    }
     await onSaved();
   } catch (caught) { setError(errorMessage(caught, t("saveFailed"))); } finally { setBusy(false); } };
   return <Dialog fullWidth maxWidth="md" onClose={onClose} open><Box component="form" onSubmit={save}><DialogTitle>{user ? t("manageUser") : t("createUser")}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}>{error && <Alert severity="error">{error}</Alert>}<Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}><TextField disabled={busy || !online} label={t("username")} onChange={(event) => setUsername(event.target.value)} required value={username} /><TextField disabled={busy || !online} label={t("email")} onChange={(event) => setEmail(event.target.value)} type="email" value={email} /><TextField disabled={busy || !online} helperText={user ? t("passwordOptional") : t("passwordMinimum")} label={user ? t("resetPassword") : t("password")} onChange={(event) => setPassword(event.target.value)} required={!user} type="password" value={password} /><FormControl><InputLabel id="user-status">{t("status")}</InputLabel><Select label={t("status")} labelId="user-status" onChange={(event) => setStatus(event.target.value as Status)} value={status}><MenuItem value="active">{t("active")}</MenuItem><MenuItem value="inactive">{t("inactive")}</MenuItem></Select></FormControl></Box>
@@ -157,11 +168,11 @@ function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | nul
       loading={roleList.loading} value={roles} onChange={(_, next) => setRoles(next)} disabled={busy || !online}
       isOptionEqualToValue={(a,b) => a.id === b.id} getOptionLabel={role => role.name + " (" + role.code + ")"}
       renderInput={params => <TextField {...params} label={t("roles")} error={!!roleList.error} helperText={roleList.error?.message} />} />
-    <Autocomplete multiple disableCloseOnSelect openOnFocus {...branchList.props} options={branchList.rows}
+    <Autocomplete multiple disableCloseOnSelect openOnFocus {...branchList.props} options={branchList.rows} getOptionDisabled={branch => branch.status !== "active"}
       loading={branchList.loading} value={branches} onChange={(_, next) => setBranches(next)} disabled={busy || !online}
       isOptionEqualToValue={(a,b) => a.id === b.id} getOptionLabel={branch => branch.code + " · " + branch.nameAr}
-      renderInput={params => <TextField {...params} label={t("branchScopes")} error={!!branchList.error} helperText={branchList.error?.message} />} />
-  </Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online || roleIds.length === 0} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
+      renderInput={params => <TextField {...params} label={t("branchScopes")} error={missingBranch || !!branchList.error} helperText={missingBranch ? t("employeeBranchRequired") : branchList.error?.message} />} />
+  </Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online || roleIds.length === 0 || missingBranch} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
 }
 
 export function RolesPage({ online }: { online: boolean }) {

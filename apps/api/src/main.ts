@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import path from "node:path";
-import { ValidationPipe } from "@nestjs/common";
+import { HttpException, ValidationPipe } from "@nestjs/common";
+import type { FastifyRequest } from "fastify";
 import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import cookie from "@fastify/cookie";
@@ -22,7 +23,15 @@ export async function createApplication() {
   // Fastify plugins share compatible runtime contracts; the casts bridge duplicated Fastify type instances from Nest adapters.
   await app.register(cookie as never);
   await app.register(helmet as never, { contentSecurityPolicy: false });
-  await app.register(rateLimit as never, { max: 100, timeWindow: "1 minute" });
+  // The PWA precaches the web build on first visit. Classify by the matched
+  // static route, never by a client-supplied path prefix or file extension.
+  const isStatic = (request: FastifyRequest) => request.routeOptions.url === "/*";
+  await app.register(rateLimit as never, {
+    max: (request: FastifyRequest) => isStatic(request) ? 400 : 100,
+    timeWindow: "1 minute",
+    keyGenerator: (request: FastifyRequest) => (isStatic(request) ? "assets:" : "api:") + request.ip,
+    errorResponseBuilder: () => new HttpException({ code: "RATE_LIMITED", message: "Too many requests. Try again later." }, 429),
+  });
   await app.register(multipart as never, { limits: { files: 1, fileSize: 5 * 1024 * 1024, parts: 10 } });
   await app.register(cors as never, {
     origin: (origin: string | undefined, callback: (error: Error | null, allowedOrigin?: boolean | string) => void) => callback(null, !origin || origin === config.PUBLIC_APP_ORIGIN),

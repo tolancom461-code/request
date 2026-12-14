@@ -66,7 +66,9 @@ export class AdminController {
   @Get("users") users(@Query() query: unknown) { return this.admin.listUsers(this.query(query)); }
   @Post("users") createUser(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createUser(createUserSchema.parse(body), this.actor(request)); }
   @Get("users/:id") user(@Param("id") id: string) { return this.admin.getUser(this.id(id)); }
-  @Patch("users/:id") updateUser(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateUser(this.id(id), nonEmptyPatch(userSchema.shape).parse(body), this.actor(request)); }
+  @Patch("users/:id") updateUser(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) {
+    return this.admin.updateUser(this.id(id), nonEmptyPatch(createUserSchema.shape).parse(body), this.actor(request));
+  }
   @Post("users/:id/password") password(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.resetUserPassword(this.id(id), passwordSchema.parse(body).password, this.actor(request)); }
   @Post("users/:id/roles") rolesForUser(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.replaceUserRoles(this.id(id), idsSchema.parse(body).ids, this.actor(request)); }
   @Post("users/:id/branch-scopes") scopesForUser(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.replaceUserScopes(this.id(id), idsSchema.parse(body).ids, this.actor(request)); }

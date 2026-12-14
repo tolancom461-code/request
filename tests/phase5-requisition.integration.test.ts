@@ -128,6 +128,12 @@ describe("Phase 5 branch requisition workflow", () => {
     expect(resumed.body.id).toBe(requestId);
     expect((await request(app.getHttpServer()).get(url(`/requisitions/${requestId}`)).set("Cookie", otherCookie)).status).toBe(404);
     expect((await request(app.getHttpServer()).post(url(`/requisitions/${requestId}/items`)).set(mutate(ownerCookie, ownerCsrf)).send({ branchItemId, itemUnitId: otherUnitId, requestedQuantity: "0" })).status).toBe(400);
+    for (const requestedQuantity of ["1000000000000", "999999999999", 0.0000001]) {
+      const invalid = await request(app.getHttpServer()).post(url(`/requisitions/${requestId}/items`))
+        .set(mutate(ownerCookie, ownerCsrf))
+        .send({ branchItemId, itemUnitId: otherUnitId, requestedQuantity, expectedRowVersion: created.body.rowVersion });
+      expect(invalid.status).toBe(400);
+    }
     const line = await request(app.getHttpServer()).post(url(`/requisitions/${requestId}/items`)).set(mutate(ownerCookie, ownerCsrf)).send({ branchItemId, itemUnitId, requestedQuantity: "2", expectedRowVersion: created.body.rowVersion });
     expect(line.status).toBe(201);
     expect(line.body.items).toHaveLength(1);

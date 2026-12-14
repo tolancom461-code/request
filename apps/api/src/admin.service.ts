@@ -20,6 +20,13 @@ type SupplierInput = { supplierCode: string; supplierName: string; taxNumber?: s
 type UnitInput = { code: string; nameAr: string; nameEn?: string | null };
 type CategoryInput = { code: string; nameAr: string; nameEn?: string | null };
 type UserInput = { username: string; email?: string | null; status?: RecordStatus };
+type Assignments = { roleIds?: string[]; branchIds?: string[] };
+
+function requireEmployeeBranch(roles: { code: string }[], hasBranch: boolean) {
+  if (!hasBranch && roles.some(role => role.code === "branch_employee") && !roles.some(role => role.code === "system_admin")) {
+    throw new BadRequestException("Select at least one active branch for a branch employee.");
+  }
+}
 type RoleInput = { code: string; name: string; description?: string | null };
 
 const txOptions = { maxWait: 10_000, timeout: 60_000 };
@@ -255,6 +262,7 @@ export class AdminService {
         ]);
         if (roles.length !== roleIds.length) throw new BadRequestException("One or more roles do not exist.");
         if (branches.length !== branchIds.length) throw new BadRequestException("One or more branch scopes do not exist or are inactive.");
+        requireEmployeeBranch(roles, branches.length > 0);
         const passwordHash = await argon2.hash(input.password, { type: argon2.argon2id });
         const user = await tx.user.create({ data: { username: input.username, email: input.email ?? null, passwordHash, status: input.status ?? RecordStatus.active, roles: { create: roleIds.map((roleId) => ({ roleId })) }, branchScopes: { create: branchIds.map((branchId) => ({ branchId })) } } });
         await this.audit(tx, actorUserId, "user", user.id, "created", undefined, { username: user.username, email: user.email, status: user.status, roleIds, branchIds });
@@ -263,15 +271,17 @@ export class AdminService {
     } catch (error) { return this.duplicate(error, "Username or email"); }
   }
 
-  async updateUser(id: string, input: Partial<UserInput>, actorUserId: string) {
+  async updateUser(id: string, input: Partial<UserInput> & Assignments & { password?: string }, actorUserId: string) {
+    const { roleIds, branchIds, password, ...profile } = input;
     try {
       const result = await this.prisma.$transaction(async (tx) => {
-        const before = await this.getUserForAdmin(tx, id);
+        const before = await this.lockUser(tx, id);
         const nextStatus = input.status ?? before.status;
         if (id === actorUserId && nextStatus !== RecordStatus.active) throw new ForbiddenException("You cannot deactivate your own administrative account.");
-        const isSystemAdmin = before.roles.some((entry) => entry.role.code === "system_admin");
-        await this.assertSystemAdminRemains(tx, isSystemAdmin, isSystemAdmin, nextStatus === RecordStatus.active);
-        const user = await tx.user.update({ where: { id }, data: input });
+        await this.applyAssignments(tx, before, { roleIds, branchIds }, actorUserId, nextStatus);
+        const passwordHash = password ? await argon2.hash(password, { type: argon2.argon2id }) : undefined;
+        const user = await tx.user.update({ where: { id }, data: { ...profile, passwordHash } });
+        if (passwordHash) await this.audit(tx, actorUserId, "user", id, "password_reset", undefined, { passwordReset: true });
         await this.audit(tx, actorUserId, "user", id, nextStatus === RecordStatus.active ? "updated" : "deactivated", { username: before.username, email: before.email, status: before.status }, { username: user.username, email: user.email, status: user.status });
         // Also retire sessions left by accounts disabled before this rule was deployed.
         const revokedIds = user.status === RecordStatus.inactive || before.status === RecordStatus.inactive
@@ -294,34 +304,58 @@ export class AdminService {
     }, txOptions);
   }
 
-  async replaceUserRoles(id: string, roleIdsInput: string[], actorUserId: string) {
-    const roleIds = this.normalizeList(roleIdsInput, "Role assignments");
-    if (roleIds.length === 0) throw new BadRequestException("At least one role is required.");
-    return this.prisma.$transaction(async (tx) => {
-      const before = await this.getUserForAdmin(tx, id);
-      const roles = await tx.role.findMany({ where: { id: { in: roleIds } } });
-      if (roles.length !== roleIds.length) throw new BadRequestException("One or more roles do not exist.");
-      const nextHasSystemAdmin = roles.some((role) => role.code === "system_admin");
-      if (id === actorUserId && !nextHasSystemAdmin && before.roles.some((entry) => entry.role.code === "system_admin")) throw new ForbiddenException("You cannot remove your own System Admin role.");
-      await this.assertSystemAdminRemains(tx, before.roles.some((entry) => entry.role.code === "system_admin"), nextHasSystemAdmin, before.status === RecordStatus.active);
+  private async lockUser(tx: Prisma.TransactionClient, id: string) {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;
+    return this.getUserForAdmin(tx, id);
+  }
+
+  private async applyAssignments(
+    tx: Prisma.TransactionClient, before: Awaited<ReturnType<AdminService["getUserForAdmin"]>>,
+    input: Assignments, actorUserId: string, status: RecordStatus,
+  ) {
+    const id = before.id;
+    const roleIds = input.roleIds && this.normalizeList(input.roleIds, "Role assignments");
+    const branchIds = input.branchIds && this.normalizeList(input.branchIds, "Branch scopes");
+    if (roleIds?.length === 0) throw new BadRequestException("At least one role is required.");
+    const roles = roleIds ? await tx.role.findMany({ where: { id: { in: roleIds } } }) : before.roles.map(entry => entry.role);
+    if (roleIds && roles.length !== roleIds.length) throw new BadRequestException("One or more roles do not exist.");
+    const activeCount = branchIds
+      ? await tx.branch.count({ where: { id: { in: branchIds }, status: RecordStatus.active } })
+      : before.branchScopes.filter(entry => entry.branch.status === RecordStatus.active).length;
+    if (branchIds && activeCount !== branchIds.length) throw new BadRequestException("One or more branch scopes do not exist or are inactive.");
+    const wasAdmin = before.roles.some(entry => entry.role.code === "system_admin");
+    const isAdmin = roles.some(role => role.code === "system_admin");
+    if (id === actorUserId && wasAdmin && !isAdmin) throw new ForbiddenException("You cannot remove your own System Admin role.");
+    await this.assertSystemAdminRemains(tx, wasAdmin, isAdmin, status === RecordStatus.active);
+    if (status === RecordStatus.active && (roleIds || branchIds || before.status !== status)) {
+      requireEmployeeBranch(roles, activeCount > 0);
+    }
+    if (roleIds) {
       await tx.userRole.deleteMany({ where: { userId: id } });
-      await tx.userRole.createMany({ data: roleIds.map((roleId) => ({ userId: id, roleId })) });
-      await this.audit(tx, actorUserId, "user", id, "roles_replaced", { roleIds: before.roles.map((entry) => entry.role.id) }, { roleIds });
+      await tx.userRole.createMany({ data: roleIds.map(roleId => ({ userId: id, roleId })) });
+      await this.audit(tx, actorUserId, "user", id, "roles_replaced", { roleIds: before.roles.map(entry => entry.role.id) }, { roleIds });
+    }
+    if (branchIds) {
+      await tx.userBranchScope.deleteMany({ where: { userId: id } });
+      if (branchIds.length) await tx.userBranchScope.createMany({ data: branchIds.map(branchId => ({ userId: id, branchId })) });
+      await this.audit(tx, actorUserId, "user", id, "branch_scopes_replaced", { branchIds: before.branchScopes.map(entry => entry.branch.id) }, { branchIds });
+    }
+  }
+
+  private async replaceAssignments(id: string, input: Assignments, actorUserId: string) {
+    return this.prisma.$transaction(async tx => {
+      const before = await this.lockUser(tx, id);
+      await this.applyAssignments(tx, before, input, actorUserId, before.status);
       return this.getUserForAdmin(tx, id);
     }, txOptions);
   }
 
-  async replaceUserScopes(id: string, branchIdsInput: string[], actorUserId: string) {
-    const branchIds = this.normalizeList(branchIdsInput, "Branch scopes");
-    return this.prisma.$transaction(async (tx) => {
-      const before = await this.getUserForAdmin(tx, id);
-      const branches = await tx.branch.findMany({ where: { id: { in: branchIds }, status: RecordStatus.active } });
-      if (branches.length !== branchIds.length) throw new BadRequestException("One or more branch scopes do not exist or are inactive.");
-      await tx.userBranchScope.deleteMany({ where: { userId: id } });
-      if (branchIds.length) await tx.userBranchScope.createMany({ data: branchIds.map((branchId) => ({ userId: id, branchId })) });
-      await this.audit(tx, actorUserId, "user", id, "branch_scopes_replaced", { branchIds: before.branchScopes.map((entry) => entry.branch.id) }, { branchIds });
-      return this.getUserForAdmin(tx, id);
-    }, txOptions);
+  async replaceUserRoles(id: string, roleIds: string[], actorUserId: string) {
+    return this.replaceAssignments(id, { roleIds }, actorUserId);
+  }
+
+  async replaceUserScopes(id: string, branchIds: string[], actorUserId: string) {
+    return this.replaceAssignments(id, { branchIds }, actorUserId);
   }
 
   async rolePage({ page, pageSize, search }: ListQuery) {

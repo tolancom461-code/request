@@ -17,7 +17,7 @@ let inactive = false;
 const prisma = {
   $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(prisma),
   user: {
-    findUnique: async () => ({ id: "employee", status: inactive ? "inactive" : "active", roles: [] }),
+    findUnique: async () => ({ id: "employee", status: inactive ? "inactive" : "active", roles: [], branchScopes: [] }),
     update: async ({ data }: { data: { status: string } }) => {
       inactive = data.status === "inactive";
       return { id: "employee", status: data.status };

@@ -123,6 +123,44 @@ describe("Phase 3 master-data administration", () => {
     expect((await adminMutate("post", `/api/v1/admin/categories/${category.body.id}/status`).send({ status: "active" })).body.deletedAt).toBeNull();
   });
 
+  it("rejects a branch employee without an assigned branch on creation", async () => {
+    const username = `phase3-unscoped-${suffix}`;
+    const response = await adminMutate("post", "/api/v1/admin/users").send({
+      username, password: "phase3-target-password", roleIds: [branchEmployeeRoleId], branchIds: [],
+    });
+    if (response.status === 201) createdUserIds.push(response.body.id);
+    expect(response.status).toBe(400);
+    expect(await prisma.user.count({ where: { username } })).toBe(0);
+  });
+
+  it("saves role and branch together and rolls back invalid assignments", async () => {
+    const target = await createUser("warehouse_manager", "phase3-assign");
+    const path = `/api/v1/admin/users/${target.id}`;
+    const roles = { roleIds: [branchEmployeeRoleId] };
+    const invalid = await adminMutate("patch", path).send({
+      username: `renamed-${suffix}`, ...roles, branchIds: [randomUUID()],
+    });
+    expect(invalid.status).toBe(400);
+    expect((await adminGet(path)).body.username).toBe(target.username);
+    expect((await adminMutate("post", path + "/roles").send({ ids: roles.roleIds })).status).toBe(400);
+    const result = await adminMutate("patch", path).send({ ...roles, branchIds: [baseBranchId] });
+    expect(result.status).toBe(200);
+    expect((await adminMutate("post", path + "/branch-scopes").send({ ids: [] })).status).toBe(400);
+    const saved = (await adminGet(path)).body;
+    expect(saved.roles[0].role.code).toBe("branch_employee");
+    expect(saved.branchScopes[0].branch.id).toBe(baseBranchId);
+    const extra = await prisma.branch.create({ data: { code: `P3-SECOND-${suffix}`, nameAr: "فرع ثان", nameEn: "Second Branch" } });
+    createdBranchIds.push(extra.id);
+    const password = "temporary-new-password";
+    const updated = await adminMutate("patch", path).send({ branchIds: [baseBranchId, extra.id], password });
+    expect(updated.status).toBe(200);
+    expect(updated.body.passwordHash).toBeUndefined();
+    const record = await prisma.user.findUniqueOrThrow({ where: { id: target.id }, include: { branchScopes: true } });
+    expect(record.branchScopes.map(scope => scope.branchId).sort()).toEqual([baseBranchId, extra.id].sort());
+    expect(await argon2.verify(record.passwordHash!, password)).toBe(true);
+    expect(JSON.stringify(await prisma.auditLog.findMany({ where: { entityId: target.id } }))).not.toContain(password);
+  });
+
   it("creates users with Argon2id without exposing passwordHash and applies role/scope changes atomically", async () => {
     const created = await adminMutate("post", "/api/v1/admin/users").send({ username: `phase3-target-${suffix}`, email: `phase3-target-${suffix}@example.test`, password: "phase3-target-password", roleIds: [branchEmployeeRoleId], branchIds: [baseBranchId] });
     expect(created.status).toBe(201);
@@ -149,6 +187,7 @@ describe("Phase 3 master-data administration", () => {
 
   it("revokes every device on deactivation and requires a fresh login after reactivation", async () => {
     const target = await createUser("branch_employee", "phase3-revoke");
+    await prisma.userBranchScope.create({ data: { userId: target.id, branchId: baseBranchId } });
     const devices = [await login(target.username), await login(target.username)];
     const profile = (session: Login) => request(app.getHttpServer()).get("/api/v1/auth/me").set("Cookie", session.cookie);
     const path = `/api/v1/admin/users/${target.id}`;

@@ -92,7 +92,7 @@ async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", ...init });
   const data = (await response.json().catch(() => null)) as T | null;
   notifySessionExpired(response.status, data);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return data as T;
 }
 
@@ -113,17 +113,17 @@ function LanguageMenu({ anchor, onClose }: { anchor: HTMLElement | null; onClose
 export function LoginScreen({ error, busy, onSubmit }: { error: string | null; busy: boolean; onSubmit: (username: string, password: string) => Promise<void> }) {
   const { t } = useTranslation();
   const [languageAnchor, setLanguageAnchor] = useState<HTMLElement | null>(null);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState(false);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const username = String(data.get("username") ?? "").trim();
     const password = String(data.get("password") ?? "");
     if (!username || !password) {
-      setValidationError(t("loginRequiredFields"));
+      setValidationError(true);
       return;
     }
-    setValidationError(null);
+    setValidationError(false);
     void onSubmit(username, password);
   };
 
@@ -143,7 +143,7 @@ export function LoginScreen({ error, busy, onSubmit }: { error: string | null; b
               </Box>
               <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>
             </Box>
-            {(validationError || error) && <Alert severity="error" role="alert" sx={{ mb: 2 }}>{validationError || error}</Alert>}
+            {(validationError || error) && <Alert severity="error" role="alert" sx={{ mb: 2 }}>{validationError ? t("loginRequiredFields") : error}</Alert>}
             <Box component="form" noValidate onSubmit={submit} sx={{ display: "grid", gap: 2 }}>
               <TextField autoComplete="username" autoFocus disabled={busy} id="login-username" label={t("username")} name="username" required />
               <TextField autoComplete="current-password" disabled={busy} id="login-password" label={t("password")} name="password" required type="password" />
@@ -323,7 +323,7 @@ export function App() {
   const { t } = useTranslation();
   const [state, setState] = useState<AuthState>("checking");
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [loginError, setLoginError] = useState<"invalidCredentials" | "sessionExpired" | "accountDisabled" | null>(null);
+  const [loginError, setLoginError] = useState<"invalidCredentials" | "loginThrottled" | "unavailable" | "sessionExpired" | "accountDisabled" | null>(null);
   const [sessionError, setSessionError] = useState<"sessionError" | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -419,8 +419,9 @@ export function App() {
       } else {
         await loadSession();
       }
-    } catch {
-      setLoginError("invalidCredentials");
+    } catch (error) {
+      const status = error instanceof Error && "status" in error ? error.status : undefined;
+      setLoginError(status === 401 ? "invalidCredentials" : status === 429 ? "loginThrottled" : "unavailable");
     } finally {
       setSubmitting(false);
     }

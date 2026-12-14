@@ -13,7 +13,9 @@ export class RequestLinePreparationService {
 
   private async resolveSnapshot(tx: Transaction, requestId: string, input: SnapshotInput) {
     const requestedQuantity = new Decimal(input.requestedQuantity);
-    if (requestedQuantity.lte(0)) throw new BadRequestException("Requested quantity must be positive.");
+    if (!requestedQuantity.isFinite() || requestedQuantity.lte(0) || requestedQuantity.gte("1e12") || requestedQuantity.decimalPlaces() > 6) {
+      throw new BadRequestException("Enter a positive quantity with up to 12 whole digits and 6 decimal places.");
+    }
     const request = await tx.requestRecord.findUniqueOrThrow({ where: { id: requestId } });
     const branchItem = await tx.branchItem.findFirst({
       where: { id: input.branchItemId, branchId: request.branchId, status: "active" },
@@ -24,6 +26,10 @@ export class RequestLinePreparationService {
       where: { id: input.itemUnitId, itemId: branchItem.itemId, status: "active" },
     });
     if (!itemUnit) throw new BadRequestException("The selected unit is not active for this item.");
+    const baseQuantitySnapshot = requestedQuantity.mul(itemUnit.conversionFactorToBase).toDecimalPlaces(6);
+    if (baseQuantitySnapshot.lte(0) || baseQuantitySnapshot.gte("1e12")) {
+      throw new BadRequestException("Quantity in the base unit is outside the supported range.");
+    }
     const supplierSelection = await this.suppliers.resolveForBranchItem(tx, branchItem.id);
     if (!supplierSelection) {
       throw new BadRequestException("No active supplier is configured for this item.");
@@ -37,7 +43,7 @@ export class RequestLinePreparationService {
       supplierCodeSnapshot: supplierSelection.supplier.supplierCode,
       supplierNameSnapshot: supplierSelection.supplier.supplierName,
       conversionFactorSnapshot: itemUnit.conversionFactorToBase,
-      baseQuantitySnapshot: requestedQuantity.mul(itemUnit.conversionFactorToBase),
+      baseQuantitySnapshot,
     };
   }
 

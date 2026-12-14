@@ -30,7 +30,16 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 async function csrf() { return api<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" }); }
-async function mutation<T>(path: string, method: "POST" | "PATCH" | "DELETE", body?: unknown): Promise<T> { const token = await csrf(); return api<T>(path, { method, headers: { "Content-Type": "application/json", "X-CSRF-Token": token.csrfToken }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); }
+async function mutation<T>(path: string, method: "POST" | "PATCH" | "DELETE", body?: unknown): Promise<T> {
+  const token = await csrf();
+  const headers: Record<string, string> = { "X-CSRF-Token": token.csrfToken };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  return api<T>(path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+}
+
+function isEditable(request: RequestDetail) {
+  return request.status === "draft" || request.status === "returned";
+}
 const message = (caught: unknown, fallback: string) => caught instanceof Error ? caught.message : fallback;
 
 function localized(value: { nameAr: string; nameEn: string; nameUr?: string | null }, language: string) {
@@ -88,26 +97,55 @@ export function RequisitionPage({ online }: { online: boolean }) {
   const historyList = usePageData<RequestList>("requests", online && activeTab === "history"
     ? `/api/v1/requisitions?page=${historyPage}&pageSize=${PAGE_SIZE}${historyTerm ? "&search="+encodeURIComponent(historyTerm) : ""}` : null);
   const history = historyList.data ?? null;
-  const createDraft = async () => { if (!branchId || !online) return null; setBusy(true); try { const detail = await mutation<RequestDetail>("/api/v1/requisitions", "POST", { branchId }); setRequest(detail); return detail; } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); return null; } finally { setBusy(false); } };
-  const choose = async (item: CatalogItem) => { if (!online) return; setBusy(true); setError(null); try { const detail = request ?? await createDraft(); if (!detail) return; setRequest(detail); const available = await api<ItemUnit[]>(`/api/v1/requisition/branch-items/${item.branchItemId}/units`); setSelection(item); setUnits(available); setUnitId(available[0]?.id ?? ""); setQuantity("1"); } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); } finally { setBusy(false); } };
-  const addLine = async () => { if (!selection || !request || !unitId || !online) return; setBusy(true); try { const result = request.status === "returned" ? await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/returned-items`, "POST", { branchItemId: selection.branchItemId, itemUnitId: unitId, requestedQuantity: quantity, expectedRowVersion: request.rowVersion }) : await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items`, "POST", { branchItemId: selection.branchItemId, itemUnitId: unitId, requestedQuantity: quantity, expectedRowVersion: request.rowVersion }); setRequest(result); setSelection(null); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
-  const removeLine = async (line: RequestLine) => { if (!request || !online) return; setBusy(true); try { setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${line.id}?expectedRowVersion=${request.rowVersion}`, "DELETE")); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
+  const openHistory = async (id: string) => {
+    try {
+      const detail = await api<RequestDetail>(`/api/v1/requisitions/${id}`);
+      if (isEditable(detail) && detail.branch.id !== branchId) changeBranch(detail.branch.id);
+      setRequest(detail);
+      setCartOpen(true);
+    } catch (caught) {
+      setError(message(caught, t("requisitionLoadFailed")));
+    }
+  };
+  const choose = async (item: CatalogItem) => {
+    if (!online || !branchId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const available = await api<ItemUnit[]>(`/api/v1/requisition/branch-items/${item.branchItemId}/units`);
+      const unit = available.find(entry => entry.isBaseUnit) ?? available[0];
+      if (!unit) { setError(t("requisitionLoadFailed")); return; }
+      if (!request || !isEditable(request) || request.branch.id !== branchId) {
+        setRequest(await mutation<RequestDetail>("/api/v1/requisitions", "POST", { branchId }));
+      }
+      setSelection(item);
+      setUnits(available);
+      setUnitId(unit.id);
+      setQuantity("1");
+    } catch (caught) {
+      setError(message(caught, t("requisitionLoadFailed")));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const addLine = async () => { if (!selection || !request || !unitId || !online) return; setBusy(true); setError(null); try { const result = request.status === "returned" ? await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/returned-items`, "POST", { branchItemId: selection.branchItemId, itemUnitId: unitId, requestedQuantity: quantity, expectedRowVersion: request.rowVersion }) : await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items`, "POST", { branchItemId: selection.branchItemId, itemUnitId: unitId, requestedQuantity: quantity, expectedRowVersion: request.rowVersion }); setRequest(result); setSelection(null); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
+  const removeLine = async (line: RequestLine) => { if (!request || !online) return; setBusy(true); setError(null); try { setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${line.id}?expectedRowVersion=${request.rowVersion}`, "DELETE")); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
   const beginEditLine = async (line: RequestLine) => { if (!request || !online) return; setBusy(true); setError(null); try { const available = await api<ItemUnit[]>(`/api/v1/requisition/branch-items/${line.branchItemId}/units`); setEditUnits(available); setEditUnitId(line.itemUnitId); setEditQuantity(line.requestedQuantity); setEditingLine(line); } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); } finally { setBusy(false); } };
-  const saveLineEdit = async () => { if (!request || !editingLine || !editUnitId || !online) return; setBusy(true); try { const result = await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${editingLine.id}`, "PATCH", { branchItemId: editingLine.branchItemId, itemUnitId: editUnitId, requestedQuantity: editQuantity, expectedRowVersion: request.rowVersion }); setRequest(result); setEditingLine(null); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
-  const submit = async () => { if (!request || !online) return; setBusy(true); try { const endpoint = request.status === "returned" ? "resubmit" : "submit"; setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/${endpoint}`, "POST", { expectedRowVersion: request.rowVersion })); setConfirmOpen(false);  } catch (caught) { setError(message(caught, t("requisitionSubmitFailed"))); setConfirmOpen(false); } finally { setBusy(false); } };
+  const saveLineEdit = async () => { if (!request || !editingLine || !editUnitId || !online) return; setBusy(true); setError(null); try { const result = await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${editingLine.id}`, "PATCH", { branchItemId: editingLine.branchItemId, itemUnitId: editUnitId, requestedQuantity: editQuantity, expectedRowVersion: request.rowVersion }); setRequest(result); setEditingLine(null); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
+  const submit = async () => { if (!request || !online) return; setBusy(true); setError(null); try { const endpoint = request.status === "returned" ? "resubmit" : "submit"; setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/${endpoint}`, "POST", { expectedRowVersion: request.rowVersion })); setConfirmOpen(false);  } catch (caught) { setError(message(caught, t("requisitionSubmitFailed"))); setConfirmOpen(false); } finally { setBusy(false); } };
   const activeLines = request?.items.filter((line) => line.lineStatus === "active") ?? [];
   const singleBranch = branches.length === 1;
   const selectedBranch = branches.find((branch) => branch.id === branchId) ?? null;
 
   return (
     <Box>
-      <PageHeader title={t("requisitions")} actions={<Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}><Badge badgeContent={activeLines.length} color="secondary"><Button disabled={!request} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="outlined">{t("cart")}</Button></Badge><Button onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />} variant="text">{activeTab === "catalog" ? t("myRequests") : t("catalog")}</Button></Box>} />
+      <PageHeader title={t("requisitions")} actions={<Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}><Badge badgeContent={activeLines.length} color="secondary"><Button disabled={!request || busy} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="outlined">{t("cart")}</Button></Badge><Button disabled={busy} onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />} variant="text">{activeTab === "catalog" ? t("myRequests") : t("catalog")}</Button></Box>} />
       {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}
-      {error && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      {error && !cartOpen && !selection && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {(historyList.error || catalog.error || branchList.error || categoryList.error) && <Alert severity="error">{t("requisitionLoadFailed")}</Alert>}
       {activeTab === "history" ? <>
         <TextField fullWidth sx={{mb:2}} label={t("search")} value={historySearch} onChange={e=>setHistorySearch(e.target.value)} />
-        <RequestHistory history={history} language={i18n.language} loading={historyList.loading} onOpen={async (id) => { try { setRequest(await api<RequestDetail>(`/api/v1/requisitions/${id}`)); setCartOpen(true); } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); } }} t={t} /><PageNav total={history?.total ?? 0} page={historyPage} onChange={setHistoryPage} /></> : <>
+        <RequestHistory history={history} language={i18n.language} loading={historyList.loading} onOpen={openHistory} t={t} /><PageNav total={history?.total ?? 0} page={historyPage} onChange={setHistoryPage} /></> : <>
         <SectionCard title={t("selectBranchAndCategory")}>
           <Box sx={{ display: "grid", gap: 1.5 }}>
             {!singleBranch && (
@@ -116,6 +154,7 @@ export function RequisitionPage({ online }: { online: boolean }) {
                 <Select
                   label={t("branch")}
                   labelId="requisition-branch"
+                  disabled={busy || !online}
                   onChange={(event) => changeBranch(event.target.value)}
                   value={branchId}
                 >
@@ -214,9 +253,9 @@ export function RequisitionPage({ online }: { online: boolean }) {
           </>}
         </>}
       </>}
-      {selection && <QuantityDialog busy={busy} item={selection} language={i18n.language} onClose={() => setSelection(null)} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
-      {cartOpen && request && <CartDialog busy={busy} language={i18n.language} online={online} onClose={() => setCartOpen(false)} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={request} t={t} />}
-      {editingLine && <CartLineEditDialog busy={busy} language={i18n.language} line={editingLine} onClose={() => setEditingLine(null)} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}
+      {selection && <QuantityDialog error={error} busy={busy} item={selection} language={i18n.language} onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
+      {cartOpen && request && <CartDialog error={error} busy={busy} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={request} t={t} />}
+      {editingLine && <CartLineEditDialog error={error} busy={busy} language={i18n.language} line={editingLine} onClose={() => { setError(null); setEditingLine(null); }} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}
       {confirmOpen && <Dialog fullWidth maxWidth="xs" onClose={() => setConfirmOpen(false)} open><DialogTitle>{t(request?.status === "returned" ? "confirmResubmit" : "confirmSubmit")}</DialogTitle><DialogContent><Typography>{t("submitNotice")}</Typography></DialogContent><DialogActions><Button onClick={() => setConfirmOpen(false)}>{t("cancel")}</Button><BusyButton busy={busy} onClick={() => void submit()} variant="contained">{t(request?.status === "returned" ? "resubmit" : "submit")}</BusyButton></DialogActions></Dialog>}
     </Box>
   );
@@ -243,17 +282,23 @@ function CatalogImage({ item }: { item: CatalogItem }) {
   );
 }
 
-function QuantityDialog({ item, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { item: CatalogItem; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
-  return <Dialog fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("chooseQuantityUnit")}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(item, language)}</Typography><TextField label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} /><FormControl><InputLabel id="request-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="request-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl></Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || Number(quantity) <= 0} onClick={onSave} startIcon={<AddShoppingCartOutlinedIcon />} variant="contained">{t("addToCart")}</BusyButton></DialogActions></Dialog>;
+function validQuantity(value: string) {
+  return /^\d+(\.\d{1,6})?$/.test(value) && Number(value) > 0 && Number(value) < 1e12;
 }
 
-function CartLineEditDialog({ line, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { line: RequestLine; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
-  return <Dialog fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("editRecord", { name: localized(line.item, language) })}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(line.item, language)}</Typography><TextField label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} /><FormControl><InputLabel id="cart-edit-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="cart-edit-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl></Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || Number(quantity) <= 0} onClick={onSave} variant="contained">{t("save")}</BusyButton></DialogActions></Dialog>;
+function QuantityDialog({ error, item, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { error: string | null; item: CatalogItem; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
+  const invalid = !validQuantity(quantity);
+  return <Dialog fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("chooseQuantityUnit")}</DialogTitle><DialogContent>{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(item, language)}</Typography><TextField label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} /><FormControl><InputLabel id="request-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="request-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl></Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} startIcon={<AddShoppingCartOutlinedIcon />} variant="contained">{t("addToCart")}</BusyButton></DialogActions></Dialog>;
 }
 
-function CartDialog({ request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
-  const active = request.items.filter((line) => line.lineStatus === "active"); const editable = request.status === "draft" || request.status === "returned"; const statusKey = request.status === "ready" ? "request_ready" : request.status;
-  return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t("cartReview")} · {request.requestNumber}</DialogTitle><DialogContent>{!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, language)}<Typography color="text.secondary" variant="caption" sx={{ display: "block" }}>{line.sku}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || !online} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy || !online} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy} disabled={!active.length || !online} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
+function CartLineEditDialog({ error, line, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { error: string | null; line: RequestLine; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
+  const invalid = !validQuantity(quantity);
+  return <Dialog fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("editRecord", { name: localized(line.item, language) })}</DialogTitle><DialogContent>{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(line.item, language)}</Typography><TextField label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} /><FormControl><InputLabel id="cart-edit-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="cart-edit-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl></Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} variant="contained">{t("save")}</BusyButton></DialogActions></Dialog>;
+}
+
+function CartDialog({ error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
+  const active = request.items.filter((line) => line.lineStatus === "active"); const editable = isEditable(request); const statusKey = request.status === "ready" ? "request_ready" : request.status;
+  return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t("cartReview")} · {request.requestNumber}</DialogTitle><DialogContent>{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}{!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, language)}<Typography color="text.secondary" variant="caption" sx={{ display: "block" }}>{line.sku}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || !online} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy || !online} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy} disabled={!active.length || !online} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
 }
 
 function RequestHistory({ history, loading, onOpen, language, t }: { history: RequestList | null; loading: boolean; onOpen: (id: string) => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
