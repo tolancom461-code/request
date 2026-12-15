@@ -1,3 +1,4 @@
+import { branchName, type BranchNames } from "../branch-name";
 import { useLookup, PAGE_SIZE, PageNav, PageProgress, invalidatePages, usePage, usePageData, useSearchTerm } from "../data-pages";
 import { IconButton, Tooltip } from "@mui/material";
 import EditIcon from "@mui/icons-material/EditOutlined";
@@ -40,11 +41,9 @@ import { api, mutate } from "./item-setup-api";
 import { BusyButton, EmptyState, PageHeader, SectionCard } from "./foundation";
 
 type Status = "active" | "inactive";
-type Named = {
+type Named = BranchNames & {
   id: string;
   code: string;
-  nameAr: string;
-  nameEn?: string | null;
   status: Status;
 };
 type Supplier = {
@@ -92,7 +91,7 @@ function ReferenceField({ kind, value, onChange, label, disabled, initial, exclu
     onOpen={() => setOpen(true)} onClose={() => setOpen(false)}
     options={lookup.rows} getOptionDisabled={row => exclude.includes(row.id)}
     loading={lookup.loading} getOptionKey={row => row.id}
-    getOptionLabel={row => kind === "branches" ? row.code + " · " + (i18n.language.startsWith("ar") ? row.nameAr : row.nameEn || row.nameAr) : row.nameAr}
+    getOptionLabel={row => kind === "branches" ? row.code + " · " + branchName(row, i18n.language) : row.nameAr}
     isOptionEqualToValue={(a,b) => a.id === b.id}
     value={value && choice?.id === value ? choice : null}
     onChange={(_, row) => { setChoice(row ?? undefined); onChange(row?.id ?? "", row ?? undefined); }}

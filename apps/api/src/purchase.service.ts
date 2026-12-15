@@ -1,3 +1,4 @@
+import { comparisonPrices, comparisonTotals, referencePrice, useReference, type ComparisonTotals } from "./warehouse-prices.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma, RequestStatus, type PurchaseCostBasis } from "@prisma/client";
 import { DocumentNumberingService, NUMBERING_TIME_ZONE } from "./document-numbering.service.js";
@@ -49,7 +50,7 @@ const dateOnly = (date: Date) => date.toISOString().slice(0, 10);
 const sortedIds = (ids: string[]) => [...new Set(ids)].sort();
 const supplierChoices = (line: Line) => line.itemSnapshot.supplierLinks.filter(({ supplier }) => supplier.status === "active" && !supplier.deletedAt).map(link => link.supplier);
 
-function prices(row: PurchaseTotals | undefined, factor: Prisma.Decimal | number) {
+function nativePrices(row: PurchaseTotals | undefined, factor: Prisma.Decimal | number) {
   return {
     lastCost: row ? new Decimal(row.lastAmount).mul(factor).div(row.lastBaseQuantity).toDecimalPlaces(6).toFixed() : null,
     averageCost: row ? new Decimal(row.totalAmount).mul(factor).div(row.totalBaseQuantity).toDecimalPlaces(6).toFixed() : null,
@@ -86,7 +87,7 @@ export class PurchaseService {
     return tx.requestItem.findMany({ where, include: activeLineInclude, orderBy: { id: "asc" } });
   }
 
-  private async totals(tx: Tx, itemIds: string[]) {
+  private async nativeTotals(tx: Tx, itemIds: string[]) {
     if (!itemIds.length) return new Map<string, PurchaseTotals>();
     const rows = await tx.$queryRaw<PurchaseTotals[]>`
       SELECT item_id AS itemId, supplier_id AS supplierId,
@@ -107,6 +108,45 @@ export class PurchaseService {
       ) AS history
       GROUP BY item_id, supplier_id`;
     return new Map(rows.map(row => [costKey(row.itemId, row.supplierId), row]));
+  }
+
+  private async warehouseTotals(tx: Tx, lines: Line[]) {
+    const totals = new Map<string, ComparisonTotals>();
+    if (!lines.length) return totals;
+    const items = new Map(lines.map(line => [line.itemIdSnapshot, line.itemSnapshot]));
+    const suppliers = new Map(lines.flatMap(supplierChoices).map(s => [s.id, { id: s.id, code: s.supplierCode, name: s.supplierName }]));
+    const where = { itemId: { in: [...items.keys()] } };
+    const select = { id: true, itemId: true, supplierId: true, baseQuantity: true, netAmount: true,
+      purchasedOn: true, createdAt: true, invoiceReference: true };
+    const [history, units, receipts, openings] = await Promise.all([
+      this.historicalHistory.loadMany(tx, [...items.values()], [...suppliers.values()]),
+      tx.itemUnit.findMany({ where: { ...where, status: "active", unit: { status: "active" } },
+        select: { itemId: true, unitId: true, activeBaseItemId: true, isBaseUnit: true, conversionFactorToBase: true, unit: { select: { code: true, nameAr: true, nameEn: true } } } }),
+      tx.purchaseReceipt.findMany({ where, select }),
+      tx.openingPurchase.findMany({ where, select }),
+    ]);
+    function byItem<T extends { itemId: string }>(rows: T[]) {
+      const index = new Map<string, T[]>();
+      for (const row of rows) {
+        const entries = index.get(row.itemId) ?? [];
+        entries.push(row);
+        index.set(row.itemId, entries);
+      }
+      return index;
+    }
+    const itemUnits = byItem(units);
+    const itemReceipts = byItem(receipts);
+    const itemOpenings = byItem(openings);
+    for (const itemId of items.keys()) {
+      const prices = comparisonTotals(itemUnits.get(itemId) ?? [], history.get(itemId) ?? [],
+        itemReceipts.get(itemId) ?? [], itemOpenings.get(itemId) ?? []);
+      const base = itemUnits.get(itemId)?.find(u => u.isBaseUnit && u.activeBaseItemId === itemId && u.conversionFactorToBase.eq(1));
+      for (const link of items.get(itemId)!.supplierLinks) {
+        useReference(prices, link.supplierId, referencePrice(link, base?.unitId));
+      }
+      for (const [supplierId, summary] of prices) totals.set(costKey(itemId, supplierId), summary);
+    }
+    return totals;
   }
 
   private validateAllocations(lines: Line[], allocations: AllocationInput[], complete: boolean) {
@@ -144,10 +184,10 @@ export class PurchaseService {
         sheets: { orderBy: { number: "asc" } },
       },
     });
-    const totals = await this.totals(tx, sortedIds(lines.map(line => line.itemIdSnapshot)));
+    const totals = await this.warehouseTotals(tx, lines);
     const viewLines = lines.map(line => {
       const { sku, nameAr, nameEn, nameUr, defaultSupplierId } = line.itemSnapshot;
-      const suppliers = supplierChoices(line).map(({ id, supplierCode, supplierName }) => ({ id, code: supplierCode, name: supplierName, ...prices(totals.get(costKey(line.itemIdSnapshot, id)), line.conversionFactorSnapshot) }));
+      const suppliers = supplierChoices(line).map(({ id, supplierCode, supplierName }) => ({ id, code: supplierCode, name: supplierName, ...comparisonPrices(totals.get(costKey(line.itemIdSnapshot, id)), line.conversionFactorSnapshot) }));
       const defaultId = suppliers.find(supplier => supplier.id === line.supplierIdSnapshot)?.id
         ?? suppliers.find(supplier => supplier.id === defaultSupplierId)?.id ?? null;
       return { id: line.id, sku, nameAr, nameEn, nameUr, unitCode: line.itemUnitSnapshot.unit.code, quantity: line.requestedQuantity.toFixed(), defaultSupplierId: defaultId, suppliers };
@@ -161,7 +201,7 @@ export class PurchaseService {
         const estimate = linesById.get(allocation.requestItemId)?.suppliers.find(supplier => supplier.id === allocation.supplierId);
         return {
           id: allocation.id, requestItemId: allocation.requestItemId, supplierId: allocation.supplierId, quantity: allocation.quantity.toFixed(),
-          estimatedUnitCost: plan.status === "issued" ? allocation.estimatedUnitCost?.toFixed() ?? null : (plan.basis === "average" ? estimate?.averageCost : estimate?.lastCost) ?? null,
+          estimatedUnitCost: plan.status === "issued" ? allocation.estimatedUnitCost?.toFixed() ?? null : (plan.basis === "average" ? estimate?.averageCost : estimate?.lastCost) ?? estimate?.reference?.cost ?? null,
           purchasedQuantity: allocation.receipts.reduce((sum, row) => sum.plus(row.quantity), new Decimal(0)).toFixed(),
           actualCost: allocation.receipts.reduce((sum, row) => sum.plus(row.netAmount), new Decimal(0)).toFixed(),
         };
@@ -218,7 +258,7 @@ export class PurchaseService {
       const lines = await this.lines(tx, requestId, true);
       this.validateAllocations(lines, plan.allocations.map(allocation => ({ ...allocation, quantity: allocation.quantity.toFixed() })), true);
       const linesById = new Map(lines.map(line => [line.id, line]));
-      const totals = await this.totals(tx, sortedIds(lines.map(line => line.itemIdSnapshot)));
+      const totals = await this.warehouseTotals(tx, lines);
       const issuedAt = new Date();
       const bySupplier = new Map<string, typeof plan.allocations>();
       for (const allocation of plan.allocations) {
@@ -235,8 +275,8 @@ export class PurchaseService {
         sheetNumbers.push(sheet.number);
         const estimates = allocations.map(allocation => {
           const line = linesById.get(allocation.requestItemId)!;
-          const { lastCost, averageCost } = prices(totals.get(costKey(line.itemIdSnapshot, supplierId)), line.conversionFactorSnapshot);
-          return Prisma.sql`WHEN ${allocation.id} THEN ${plan.basis === "average" ? averageCost : lastCost}`;
+          const { lastCost, averageCost, reference } = comparisonPrices(totals.get(costKey(line.itemIdSnapshot, supplierId)), line.conversionFactorSnapshot);
+          return Prisma.sql`WHEN ${allocation.id} THEN ${(plan.basis === "average" ? averageCost : lastCost) ?? reference?.cost ?? null}`;
         });
         await tx.$executeRaw`UPDATE purchase_allocations
           SET sheet_id = ${sheet.id}, estimated_unit_cost = CASE id ${Prisma.join(estimates, " ")} END
@@ -290,10 +330,10 @@ export class PurchaseService {
       const item = await tx.item.findUnique({ where: { id: itemId }, select: {
         id: true, sku: true, barcode: true, nameAr: true,
         itemUnits: { orderBy: [{ isBaseUnit: "desc" }, { unit: { code: "asc" } }], include: { unit: { select: { code: true } } } },
-        supplierLinks: { select: { supplierId: true } },
+        supplierLinks: { select: { supplierId: true, referenceCost: true, referenceUnitId: true, referenceSource: true } },
       } });
       if (!item) throw new NotFoundException("Item was not found.");
-      const totals = await this.totals(tx, [itemId]);
+      const totals = await this.nativeTotals(tx, [itemId]);
       const historySuppliers = new Set([...item.supplierLinks.map(link => link.supplierId), ...[...totals.values()].map(row => row.supplierId)]);
       const openingSuppliers = (await tx.supplier.findMany({ select: supplierFields, orderBy: { supplierCode: "asc" } }))
         .map(({ id, supplierCode, supplierName }) => ({ id, code: supplierCode, name: supplierName }));
@@ -361,6 +401,9 @@ export class PurchaseService {
           : (b.documentNumber || "").localeCompare(a.documentNumber || "")
             || (b.sourceRow ?? 0) - (a.sourceRow ?? 0) || b.id.localeCompare(a.id)));
       const base = item.itemUnits.find(unit => unit.isBaseUnit);
+      const referenceUnitId = base?.activeBaseItemId === itemId && base.status === "active" && base.conversionFactorToBase.eq(1)
+        ? base.unitId : undefined;
+      const references = new Map(item.supplierLinks.map(link => [link.supplierId, referencePrice(link, referenceUnitId)]));
       return {
         unitCode: base?.unit.code ?? "", page, pageSize, total, openingSuppliers,
         units: base?.activeBaseItemId === itemId && base.status === "active" && base.conversionFactorToBase.eq(1)
@@ -368,7 +411,8 @@ export class PurchaseService {
           id: unit.id, code: unit.unit.code, conversionFactor: unit.conversionFactorToBase.toFixed(),
         })) : [],
         suppliers: [...allSuppliers.values()].map(supplier => ({
-          ...supplier, ...prices(totals.get(costKey(itemId, supplier.id)), 1),
+          ...supplier, ...nativePrices(totals.get(costKey(itemId, supplier.id)), 1),
+          reference: references.get(supplier.id),
         })),
         comparisonScope: "all-time-operational" as const,
         historicalPrices: summarizeHistoricalPurchases(importedPurchases, historyFilters),

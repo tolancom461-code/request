@@ -10,7 +10,7 @@ type RequestWithBranch = {
   requestNumber: string;
   branchId: string;
   createdByUserId: string;
-  branch: { id: string; code: string; nameAr: string; nameEn: string };
+  branch: { id: string; code: string; nameAr: string; nameEn: string; nameUr?: string | null };
 };
 
 @Injectable()
@@ -20,7 +20,7 @@ export class NotificationService {
   private async requestWithBranch(tx: Tx, requestId: string): Promise<RequestWithBranch> {
     return tx.requestRecord.findUniqueOrThrow({
       where: { id: requestId },
-      select: { id: true, requestNumber: true, branchId: true, createdByUserId: true, branch: { select: { id: true, code: true, nameAr: true, nameEn: true } } },
+      select: { id: true, requestNumber: true, branchId: true, createdByUserId: true, branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } } },
     });
   }
 
@@ -47,7 +47,7 @@ export class NotificationService {
     return {
       requestId: request.id,
       requestNumber: request.requestNumber,
-      branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn },
+      branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn, nameUr: request.branch.nameUr },
       event,
       occurredAt: occurredAt.toISOString(),
       route,

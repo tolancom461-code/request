@@ -114,14 +114,32 @@ export class HistoricalItemPurchaseHistory {
   }
 
   async load(tx: Tx, item: CardHistoryItem, suppliers: readonly CardHistorySupplier[]): Promise<HistoricalCardPurchase[]> {
+    return (await this.loadMany(tx, [item], suppliers)).get(item.id) ?? [];
+  }
+
+  // Resolve all original item identities in one pass, even for a multi-line warehouse request.
+  async loadMany(tx: Tx, items: readonly CardHistoryItem[], suppliers: readonly CardHistorySupplier[]) {
     const index = await this.mappings(tx);
-    const identities = index.items.get(item.id) || new Map<string, Identity>();
-    if (!identities.size) for (const code of new Set([item.sku, item.barcode].filter((value): value is string => Boolean(value)))) {
-      const key = historicalItemKey(code, item.nameAr); identities.set(key, { code, name: item.nameAr, key });
+    const result = new Map<string, HistoricalCardPurchase[]>();
+    const byIdentity = new Map<string, string | null>();
+    const codeSet = new Set<string>();
+    let missingCode = false;
+    for (const item of items) {
+      const identities = index.items.get(item.id) || new Map<string, Identity>();
+      if (!identities.size) for (const code of [item.sku, item.barcode]) {
+        if (!code) continue;
+        const key = historicalItemKey(code, item.nameAr);
+        identities.set(key, { code, name: item.nameAr, key });
+      }
+      for (const { key, code } of identities.values()) {
+        if (code === null) missingCode = true;
+        else codeSet.add(code);
+        // Ambiguous identities must never transfer a price to another item.
+        byIdentity.set(key, byIdentity.has(key) && byIdentity.get(key) !== item.id ? null : item.id);
+      }
     }
-    if (!identities.size) return [];
-    const codes = [...new Set([...identities.values()].flatMap(value => value.code === null ? [] : [value.code]))];
-    const missingCode = [...identities.values()].some(value => value.code === null);
+    if (!byIdentity.size) return result;
+    const codes = [...codeSet];
     const candidates: Prisma.HistoricalDocumentLineWhereInput[] = [
       ...(codes.length ? [{ sourceCode: { in: codes } }] : []),
       ...(missingCode ? [{ sourceCode: null }, { sourceCode: "" }] : []),
@@ -134,14 +152,20 @@ export class HistoricalItemPurchaseHistory {
           supplier: { select: { id: true, name: true, sourceCode: true } } } } },
     });
     const byId = new Map(suppliers.map(supplier => [supplier.id, supplier]));
-    const byName = new Map(suppliers.map(supplier => [partyKey(supplier.name), supplier]));
-    const result: HistoricalCardPurchase[] = [];
+    const byName = new Map<string, CardHistorySupplier | undefined>();
+    for (const supplier of byId.values()) {
+      const key = partyKey(supplier.name);
+      if (key) byName.set(key, byName.has(key) ? undefined : supplier);
+    }
     for (const line of rows) {
-      if (!identities.has(historicalItemKey(line.sourceCode, line.sourceName)) || !line.document.supplier) continue;
+      const itemId = byIdentity.get(historicalItemKey(line.sourceCode, line.sourceName));
+      if (!itemId || !line.document.supplier) continue;
       const sourceSupplier = line.document.supplier;
       const mappedId = index.suppliers.get(partyKey(sourceSupplier.name));
       const supplier = mappedId ? byId.get(mappedId) : byName.get(partyKey(sourceSupplier.name));
-      result.push({ id: line.id, source: "historical", supplierId: supplier?.id || sourceSupplier.id,
+      const purchases = result.get(itemId) ?? [];
+      result.set(itemId, purchases);
+      purchases.push({ id: line.id, source: "historical", supplierId: supplier?.id || sourceSupplier.id,
         supplierCode: supplier?.code || sourceSupplier.sourceCode || "", supplierName: sourceSupplier.name,
         quantity: line.quantity?.toFixed() ?? null, unitCode: line.sourceUnit, unitCost: line.unitCost?.toFixed() ?? null,
         purchasedOn: line.document.documentDate?.toISOString().slice(0, 10) ?? null, invoiceReference: line.reference,

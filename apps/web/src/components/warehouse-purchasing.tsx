@@ -12,7 +12,11 @@ import { BusyButton, SectionCard } from "./foundation";
 import "./warehouse-purchasing.css";
 
 type Basis = "last" | "average";
-type Supplier = { id: string; code: string; name: string; lastCost: string | null; averageCost: string | null; lastPurchasedAt: string | null };
+type Supplier = { id: string; code: string; name: string; lastCost: string | null; averageCost: string | null; lastPurchasedAt: string | null;
+  lastDocument?: string | null; historicalCount?: number;
+  reference?: { cost: string; source: string };
+  excluded?: { unit: number; tax: number; invalid: number };
+};
 type Line = { id: string; sku: string; nameAr: string; nameEn: string | null; nameUr: string | null; unitCode: string; quantity: string; defaultSupplierId: string | null; suppliers: Supplier[] };
 type Allocation = { id: string; requestItemId: string; supplierId: string; quantity: string; estimatedUnitCost: string | null; purchasedQuantity: string; actualCost: string };
 type Sheet = { id: string; number: string; supplierId: string; supplierCode: string; supplierName: string; issuedAt: string; allocationIds: string[] };
@@ -97,6 +101,28 @@ function dateLabel(date: string | null, language: string) {
 
 function purchaseToday() {
   return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Riyadh" }).format(new Date());
+}
+
+// Supplier prices are six-decimal unit amounts. Round the extended total once to halalas.
+function compareLine(line: Line, basis: Basis) {
+  const totals = new Map<string, bigint>();
+  const quantity = decimalInput(line.quantity)!;
+  for (const supplier of line.suppliers) {
+    const price = (basis === "last" ? supplier.lastCost : supplier.averageCost) ?? supplier.reference?.cost ?? null;
+    if (price === null || !/^\d+(?:\.\d{1,6})?$/.test(price)) continue;
+    const [whole, fraction = ""] = price.split(".");
+    const unit = BigInt(whole!) * quantityFactor + BigInt(fraction.padEnd(6, "0"));
+    const divisor = quantityFactor * quantityFactor / 100n;
+    totals.set(supplier.id, (unit * quantity + divisor / 2n) / divisor);
+  }
+  const best = totals.size > 1 ? [...totals.values()].reduce((a,b) => a < b ? a : b) : undefined;
+  const baseline = line.defaultSupplierId ? totals.get(line.defaultSupplierId) : undefined;
+  const saving = baseline !== undefined && best !== undefined && baseline > best ? baseline - best : null;
+  return { totals, best, saving };
+}
+
+function riyals(halalas: bigint) {
+  return String(halalas / 100n) + "." + String(halalas % 100n).padStart(2, "0");
 }
 
 function Money({ amount }: { amount: string | null }) {
@@ -272,6 +298,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
         </Stack>
         {lines.map((line) => {
           const name = itemName(line, i18n.language);
+          const comparison = compareLine(line, basis);
           const bySupplier = quantities[line.id] ?? {};
           const assigned = rowsByLine.get(line.id)!;
           const total = totalsByLine.get(line.id)!;
@@ -283,34 +310,67 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
             <Typography variant="body2" color={overAllocated ? "error" : "text.secondary"} sx={{ mb: 1 }}>
               {t("purchasing.allocationState", { allocated: formatQuantity(total), required: line.quantity, unit: line.unitCode })}
             </Typography>
+            {!issued && comparison.saving !== null && <Typography color="success.main" variant="body2" sx={{ mb: 1 }}>
+              {t("purchasing.saving")} <Money amount={riyals(comparison.saving)} />
+            </Typography>}
             {!line.suppliers.length && !issued && <Alert severity="warning">{t("purchasing.noSuppliers")}</Alert>}
-            {line.suppliers.length > 0 && <TableContainer component={Paper} variant="outlined">
+            {line.suppliers.length > 0 && <TableContainer className="supplier-comparison" component={Paper} variant="outlined">
               <Table aria-label={name} size="small">
                 <TableHead><TableRow>
-                  <TableCell>{t("supplier")}</TableCell><TableCell>{t("purchasing.purchasePrice")}</TableCell>
-                  {basis === "last" && <TableCell>{t("purchasing.lastPurchasedAt")}</TableCell>}
+                  <TableCell>{t("supplier")}</TableCell>
+                  <TableCell>{t("purchasing.last")}</TableCell>
+                  <TableCell>{t("purchasing.average")}</TableCell>
+                  <TableCell>{t("purchasing.fullQuantity", { quantity: line.quantity, unit: line.unitCode })}</TableCell>
                   {!issued && <TableCell>{t("purchasing.allocatedQuantity")}</TableCell>}
                   {editable && <TableCell>{t("actions")}</TableCell>}
                 </TableRow></TableHead>
-                <TableBody>{line.suppliers.map((supplier) => <TableRow key={supplier.id}>
-                  <TableCell component="th" scope="row">
-                    <bdi>{supplier.code}</bdi> · <bdi>{supplier.name}</bdi>
-                    {supplier.id === line.defaultSupplierId && <Chip label={t("purchasing.defaultSupplier")} size="small" sx={{ marginInlineStart: 1 }} />}
-                  </TableCell>
-                  <TableCell><Money amount={basis === "last" ? supplier.lastCost : supplier.averageCost} /></TableCell>
-                  {basis === "last" && <TableCell>{dateLabel(supplier.lastPurchasedAt, i18n.language)}</TableCell>}
-                  {!issued && <TableCell>{editable ? <TextField
-                    disabled={locked}
-                    error={Boolean(bySupplier[supplier.id]?.trim()) && decimalInput(bySupplier[supplier.id]) === null}
-                    onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: { ...current[line.id], [supplier.id]: event.target.value } }))}
-                    slotProps={{ htmlInput: { "aria-label": t("purchasing.allocationLabel", { item: name, supplier: supplier.name }), inputMode: "decimal", dir: "ltr" } }}
-                    size="small" sx={{ width: 116 }} value={bySupplier[supplier.id] ?? ""}
-                  /> : <bdi>{bySupplier[supplier.id] || "—"}</bdi>}</TableCell>}
-                  {editable && <TableCell><Button
-                    aria-label={t("purchasing.allocateAllLabel", { item: name, supplier: supplier.name })}
-                    disabled={locked} onClick={() => setQuantities((current) => ({ ...current, [line.id]: { [supplier.id]: line.quantity } }))} size="small"
-                  >{t("purchasing.allocateAll")}</Button></TableCell>}
-                </TableRow>)}</TableBody>
+                <TableBody>{line.suppliers.map((supplier) => {
+                  const estimate = comparison.totals.get(supplier.id);
+                  const lowest = estimate !== undefined && estimate === comparison.best;
+                  const excluded = supplier.excluded;
+                  const reasons = [
+                    excluded?.unit && t("purchasing.unitMismatch", { count: excluded.unit }),
+                    excluded?.tax && t("purchasing.taxMismatch", { count: excluded.tax }),
+                    excluded?.invalid && t("purchasing.invalidPrice", { count: excluded.invalid }),
+                  ].filter(Boolean);
+                  return <TableRow key={supplier.id}>
+                    <TableCell component="th" scope="row">
+                      <bdi>{supplier.code}</bdi> · <bdi>{supplier.name}</bdi>
+                      {supplier.id === line.defaultSupplierId && <Chip label={t("purchasing.defaultSupplier")} size="small" sx={{ marginInlineStart: 1 }} />}
+                      {supplier.reference && <Typography component="div" variant="body2" color="text.secondary">
+                        {t("purchasing.referencePrice", { cost: supplier.reference.cost, unit: line.unitCode, source: supplier.reference.source })}
+                      </Typography>}
+                      {Boolean(supplier.historicalCount) && <Typography component="div" variant="caption" color="text.secondary">
+                        {t("purchasing.importedLines", { count: supplier.historicalCount })}
+                      </Typography>}
+                      {reasons.length > 0 && <Typography component="div" variant="caption" color="warning.dark">{reasons.join(" · ")}</Typography>}
+                    </TableCell>
+                    <TableCell data-label={t("purchasing.last")} sx={{ fontWeight: basis === "last" ? 800 : 400 }}>
+                      {supplier.lastCost === null && reasons.length ? t("purchasing.notComparable") : <Money amount={supplier.lastCost} />}
+                      {supplier.lastPurchasedAt && <Typography component="div" variant="caption">
+                        {dateLabel(supplier.lastPurchasedAt, i18n.language)} {supplier.lastDocument && <bdi>{supplier.lastDocument}</bdi>}
+                      </Typography>}
+                    </TableCell>
+                    <TableCell data-label={t("purchasing.average")} sx={{ fontWeight: basis === "average" ? 800 : 400 }}>
+                      {supplier.averageCost === null && reasons.length ? t("purchasing.notComparable") : <Money amount={supplier.averageCost} />}
+                    </TableCell>
+                    <TableCell data-label={t("purchasing.fullQuantity", { quantity: line.quantity, unit: line.unitCode })}>
+                      {estimate !== undefined ? <Money amount={riyals(estimate)} /> : "—"}
+                      {lowest && <Box><Chip size="small" color="success" variant="outlined" label={t("purchasing.lowest")} /></Box>}
+                    </TableCell>
+                    {!issued && <TableCell data-label={t("purchasing.allocatedQuantity")}>{editable ? <TextField
+                      disabled={locked}
+                      error={Boolean(bySupplier[supplier.id]?.trim()) && decimalInput(bySupplier[supplier.id]) === null}
+                      onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: { ...current[line.id], [supplier.id]: event.target.value } }))}
+                      slotProps={{ htmlInput: { "aria-label": t("purchasing.allocationLabel", { item: name, supplier: supplier.name }), inputMode: "decimal", dir: "ltr" } }}
+                      size="small" sx={{ width: 116 }} value={bySupplier[supplier.id] ?? ""}
+                    /> : <bdi>{bySupplier[supplier.id] || "—"}</bdi>}</TableCell>}
+                    {editable && <TableCell><Button
+                      aria-label={t("purchasing.allocateAllLabel", { item: name, supplier: supplier.name })}
+                      disabled={locked} onClick={() => setQuantities((current) => ({ ...current, [line.id]: { [supplier.id]: line.quantity } }))} size="small"
+                    >{t("purchasing.allocateAll")}</Button></TableCell>}
+                  </TableRow>;
+                })}</TableBody>
               </Table>
             </TableContainer>}
             {!issued && assigned.some((row) => !row.available && row.quantity !== 0n) && <Alert

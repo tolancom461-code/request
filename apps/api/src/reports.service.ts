@@ -61,7 +61,7 @@ export class ReportsService {
           { requestNumber: { contains: input.search } },
           { branch: { code: { contains: input.search } } },
           { branch: { nameAr: { contains: input.search } } },
-          { branch: { nameEn: { contains: input.search } } },
+          { branch: { nameEn: { contains: input.search } } }, { branch: { nameUr: { contains: input.search } } },
           { items: { some: { lineStatus: "active", OR: [
             { supplierNameSnapshot: { contains: input.search } },
             { supplierCodeSnapshot: { contains: input.search } },
@@ -111,7 +111,7 @@ export class ReportsService {
     const scope = await this.scopeFor(userId);
     const branches = await this.prisma.branch.findMany({
       where: scope.isSystemAdmin ? { status: "active" } : { id: { in: scope.branchIds }, status: "active" },
-      select: { id: true, code: true, nameAr: true, nameEn: true },
+      select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true },
       orderBy: { code: "asc" },
     });
     return { branches, statuses };
@@ -178,7 +178,7 @@ export class ReportsService {
       this.prisma.requestRecord.findMany({
         where, orderBy: [sort, { id: "asc" }], skip: (input.page - 1) * input.pageSize, take: input.pageSize,
         include: {
-          branch: { select: { id: true, code: true, nameAr: true, nameEn: true } },
+          branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } },
           createdBy: { select: { id: true, username: true } },
           items: { select: { lineStatus: true, baseQuantitySnapshot: true } },
           statusHistory: { select: { toStatus: true, occurredAt: true }, orderBy: { occurredAt: "desc" }, take: 1 },
@@ -207,7 +207,7 @@ export class ReportsService {
     const { where } = await this.requestRecords(userId, input);
     const rows = await this.prisma.requestRecord.findMany({
       where,
-      include: { branch: { select: { id: true, code: true, nameAr: true, nameEn: true } }, items: { where: { lineStatus: RequestLineStatus.active }, select: { baseQuantitySnapshot: true } }, statusHistory: { select: { requestId: true, toStatus: true, fromStatus: true, occurredAt: true }, orderBy: { occurredAt: "asc" } } },
+      include: { branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } }, items: { where: { lineStatus: RequestLineStatus.active }, select: { baseQuantitySnapshot: true } }, statusHistory: { select: { requestId: true, toStatus: true, fromStatus: true, occurredAt: true }, orderBy: { occurredAt: "asc" } } },
     });
     const groups = new Map<string, { branch: typeof rows[number]["branch"]; requests: typeof rows; base: Decimal; completedDurations: number[] }>();
     for (const row of rows) {
@@ -231,7 +231,7 @@ export class ReportsService {
     const { where } = await this.requestRecords(userId, input);
     const lines = await this.prisma.requestItem.findMany({
       where: { lineStatus: RequestLineStatus.active, request: where },
-      include: { request: { select: { id: true, branch: { select: { id: true, code: true, nameAr: true, nameEn: true } } } }, itemSnapshot: { select: { id: true, sku: true, nameAr: true, nameEn: true, nameUr: true } }, itemUnitSnapshot: { include: { unit: { select: { code: true } } } } },
+      include: { request: { select: { id: true, branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } } } }, itemSnapshot: { select: { id: true, sku: true, nameAr: true, nameEn: true, nameUr: true } }, itemUnitSnapshot: { include: { unit: { select: { code: true } } } } },
     });
     const groups = new Map<string, { item: typeof lines[number]["itemSnapshot"]; requests: Set<string>; lines: number; base: Decimal; units: Map<string, Decimal>; branches: Map<string, { code: string; count: number; base: Decimal }> }>();
     for (const line of lines) {
@@ -285,7 +285,7 @@ export class ReportsService {
         actor: { select: { id: true, username: true } },
         request: {
           include: {
-            branch: { select: { id: true, code: true, nameAr: true, nameEn: true } },
+            branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } },
             statusHistory: { select: { toStatus: true, occurredAt: true }, orderBy: { occurredAt: "asc" } },
           },
         },
@@ -293,7 +293,7 @@ export class ReportsService {
       orderBy: { decidedAt: "desc" },
     });
     const managers = new Map<string, { actor: { id: string; username: string }; approved: number; returned: number; rejected: number; durations: number[] }>();
-    const branches = new Map<string, { branch: { id: string; code: string; nameAr: string; nameEn: string }; approved: number; returned: number; rejected: number }>();
+    const branches = new Map<string, { branch: { id: string; code: string; nameAr: string; nameEn: string; nameUr?: string | null }; approved: number; returned: number; rejected: number }>();
     for (const row of rows) {
       const timing = this.lifecycleDurations(row.request.statusHistory).approvalMinutes;
       const manager = managers.get(row.actorUserId) ?? { actor: row.actor, approved: 0, returned: 0, rejected: 0, durations: [] };

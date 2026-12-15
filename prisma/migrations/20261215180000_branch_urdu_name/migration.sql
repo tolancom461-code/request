@@ -1,0 +1,1 @@
+ALTER TABLE `branches` ADD COLUMN `name_ur` VARCHAR(200) NULL;

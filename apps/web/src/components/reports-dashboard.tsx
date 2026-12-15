@@ -1,3 +1,4 @@
+import { branchName, type BranchNames } from "../branch-name";
 import { usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, normalizeSearch } from "../data-pages";
 import { DataGrid } from "./data-grid";
 import { useEffect, useState } from "react";
@@ -11,7 +12,7 @@ import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { EmptyState, ErrorState, OfflineNotice, PageHeader, SectionCard } from "./foundation";
 
-type Branch = { id: string; code: string; nameAr: string; nameEn: string };
+type Branch = BranchNames & { id: string; code: string };
 type FilterOptions = { branches: Branch[]; statuses: string[] };
 type Dashboard = { kpis: { submittedRequests: number; currentStatusCounts: Record<string, number>; totalActiveRequestedBaseQuantity: string; completionRate: number; returnRate: number; rejectionRate: number; averageApprovalCycleMinutes: number | null; averageWarehouseProcessingMinutes: number | null; averageEndToEndCompletionMinutes: number | null }; metricDefinitions: Record<string, string> };
 type List = { data: Array<Record<string, unknown>>; total?: number };
@@ -90,7 +91,7 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
       <Box component="form" onSubmit={(event) => { event.preventDefault(); if (from && to) setQuery(reportQuery(from, to, branchId, statuses, search)); }} sx={{ display: "grid", gap: 1.25, gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", lg: "repeat(5, minmax(0, 1fr))" } }}>
         <TextField label={t("report.from")} onChange={(event) => setFrom(event.target.value)} required slotProps={{ inputLabel: { shrink: true } }} type="date" value={from} />
         <TextField label={t("report.to")} onChange={(event) => setTo(event.target.value)} required slotProps={{ inputLabel: { shrink: true } }} type="date" value={to} />
-        <FormControl><InputLabel id="report-branch-label">{t("branch")}</InputLabel><Select label={t("branch")} labelId="report-branch-label" onChange={(event) => setBranchId(String(event.target.value))} value={branchId}><MenuItem value="">{t("report.allAuthorizedBranches")}</MenuItem>{options?.branches.map((branch) => <MenuItem key={branch.id} value={branch.id}>{branch.code} · {i18n.language.startsWith("en") ? branch.nameEn : branch.nameAr}</MenuItem>)}</Select></FormControl>
+        <FormControl><InputLabel id="report-branch-label">{t("branch")}</InputLabel><Select label={t("branch")} labelId="report-branch-label" onChange={(event) => setBranchId(String(event.target.value))} value={branchId}><MenuItem value="">{t("report.allAuthorizedBranches")}</MenuItem>{options?.branches.map((branch) => <MenuItem key={branch.id} value={branch.id}>{branch.code} · {branchName(branch, i18n.language)}</MenuItem>)}</Select></FormControl>
         <FormControl><InputLabel id="report-status-label">{t("status")}</InputLabel><Select label={t("status")} labelId="report-status-label" multiple onChange={(event) => setStatuses((event.target.value as string[]))} renderValue={(selected) => (selected as string[]).map((value) => t(value)).join("، ")} value={statuses}>{options?.statuses.map((status) => <MenuItem key={status} value={status}>{t(status)}</MenuItem>)}</Select></FormControl>
         <TextField label={t("report.search")} onChange={(event) => setSearch(event.target.value)} value={search} />
         <Box sx={{ alignItems: "center", display: "flex", gap: 1, gridColumn: { lg: "span 5" } }}><Button disabled={!online} type="submit" variant="contained">{t("apply")}</Button><Button onClick={() => { const nextFrom = daysAgo(30), nextTo = daysAgo(0); setFrom(nextFrom); setTo(nextTo); setBranchId(""); setStatuses([]); setSearch(""); setQuery(reportQuery(nextFrom, nextTo)); }} variant="text">{t("report.reset")}</Button></Box>
@@ -136,7 +137,7 @@ function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record
   const rows = tab === "requests" || tab === "branches" || tab === "items" || tab === "suppliers" ? data : [Array.isArray(data) ? (data[0] ?? {}) : data];
   const headings = columns[tab as Exclude<TabKey, "dashboard">];
   const render = (key: string, value: unknown) => {
-    if (key === "branch" && value && typeof value === "object") return `${(value as Branch).code} · ${(value as Branch).nameAr}`;
+    if (key === "branch" && value && typeof value === "object") return `${(value as Branch).code} · ${branchName(value as Branch, locale)}`;
     if (key === "item" && value && typeof value === "object") return `${(value as { sku: string }).sku} · ${(value as { nameAr: string }).nameAr}`;
     if (key === "supplierSnapshot" && value && typeof value === "object") return `${(value as { code: string }).code} · ${(value as { name: string }).name}`;
     if (key === "creator" && value && typeof value === "object") return (value as { username?: string }).username ?? "—";

@@ -359,6 +359,55 @@ const numberingTranslations = {
 for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, numberingTranslations[locale]);
 for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, historicalTranslations[locale]);
 
+const posTranslations = {
+  ar: {
+    posSettings: "إعداد شاشة الطلب",
+    posPopular: "الأكثر طلبًا",
+    posExpand: "عرض كل الفئات",
+    posCollapse: "طي الفئات",
+    posOrder: "ترتيب فئات الفرع",
+    posUpload: "رفع شعار الفرع",
+    posRemove: "إزالة الشعار",
+    posInvalidLogo: "اختر صورة PNG أو JPG أو WebP بحجم لا يتجاوز 5 ميغابايت.",
+    posChanged: "تغيّرت إعدادات الفرع. راجع الترتيب المحدّث وأعد التعديل.",
+    posUp: "نقل لأعلى",
+    posDown: "نقل لأسفل",
+    posMatches: "نتائج البحث",
+    posInCart: "في السلة",
+  },
+  en: {
+    posSettings: "POS settings",
+    posPopular: "Most requested",
+    posExpand: "Show all categories",
+    posCollapse: "Collapse categories",
+    posOrder: "Branch category order",
+    posUpload: "Upload branch logo",
+    posRemove: "Remove logo",
+    posInvalidLogo: "Choose a PNG, JPG or WebP image up to 5 MB.",
+    posChanged: "Settings changed. Review the latest order and try again.",
+    posUp: "Move up",
+    posDown: "Move down",
+    posMatches: "Search results",
+    posInCart: "In cart",
+  },
+  ur: {
+    posSettings: "آرڈر اسکرین کی ترتیبات",
+    posPopular: "سب سے زیادہ طلب",
+    posExpand: "تمام زمرے دکھائیں",
+    posCollapse: "زمرے سمیٹیں",
+    posOrder: "برانچ کے زمروں کی ترتیب",
+    posUpload: "برانچ کا لوگو اپ لوڈ کریں",
+    posRemove: "لوگو ہٹائیں",
+    posInvalidLogo: "۵ ایم بی تک کی PNG، JPG یا WebP تصویر منتخب کریں۔",
+    posChanged: "ترتیبات تبدیل ہو گئی ہیں۔ تازہ ترتیب دیکھ کر دوبارہ کوشش کریں۔",
+    posUp: "اوپر کریں",
+    posDown: "نیچے کریں",
+    posMatches: "تلاش کے نتائج",
+    posInCart: "ٹوکری میں",
+  },
+};
+for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, posTranslations[locale]);
+
 void i18n.use(initReactI18next).init({
   resources,
   lng: "ar",

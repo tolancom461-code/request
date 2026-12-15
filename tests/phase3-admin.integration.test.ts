@@ -94,14 +94,17 @@ describe("Phase 3 master-data administration", () => {
 
   it("creates, lists, searches, updates and deactivates branches with a controlled unique conflict", async () => {
     const code = `P3-BR-${suffix}`;
-    const created = await adminMutate("post", "/api/v1/admin/branches").send({ code, nameAr: "فرع تجريبي", nameEn: "Test Branch" });
+    const created = await adminMutate("post", "/api/v1/admin/branches").send({ code, nameAr: "فرع تجريبي", nameEn: "Test Branch", nameUr: "آزمائشی شاخ" });
     expect(created.status).toBe(201);
     createdBranchIds.push(created.body.id);
     expect((await adminMutate("post", "/api/v1/admin/branches").send({ code, nameAr: "مكرر", nameEn: "Duplicate" })).status).toBe(409);
     const listed = await adminGet(`/api/v1/admin/branches?search=${encodeURIComponent(code)}&status=active&page=1&pageSize=10&sortBy=code&sortDir=asc`);
     expect(listed.status).toBe(200);
     expect(listed.body.items).toHaveLength(1);
-    expect((await adminMutate("patch", `/api/v1/admin/branches/${created.body.id}`).send({ nameEn: "Updated Branch" })).body.nameEn).toBe("Updated Branch");
+    const edited = await adminMutate("patch", `/api/v1/admin/branches/${created.body.id}`).send({ nameEn: "Updated Branch" });
+    expect(edited.body).toMatchObject({ nameEn: "Updated Branch", nameUr: "آزمائشی شاخ" });
+    const byUrdu = await adminGet("/api/v1/admin/branches?search=" + encodeURIComponent("آزمائشی"));
+    expect(byUrdu.body.items.some((row: { id: string }) => row.id === created.body.id)).toBe(true);
     const deactivated = await adminMutate("post", `/api/v1/admin/branches/${created.body.id}/status`).send({ status: "inactive" });
     expect(deactivated.status).toBe(201);
     expect(deactivated.body.status).toBe("inactive");

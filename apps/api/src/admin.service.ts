@@ -1,3 +1,4 @@
+import { readBranchPos, validateLogo, type PosInput } from "./branch-pos.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, Prisma, RecordStatus } from "@prisma/client";
 import argon2 from "argon2";
@@ -15,10 +16,10 @@ export type ListQuery = {
 };
 
 type StatusInput = { status: RecordStatus };
-type BranchInput = { code: string; nameAr: string; nameEn: string };
+type BranchInput = { code: string; nameAr: string; nameEn: string; nameUr?: string | null };
 type SupplierInput = { supplierCode: string; supplierName: string; taxNumber?: string | null };
 type UnitInput = { code: string; nameAr: string; nameEn?: string | null };
-type CategoryInput = { code: string; nameAr: string; nameEn?: string | null };
+type CategoryInput = { code: string; nameAr: string; nameEn?: string | null; nameUr?: string | null };
 type UserInput = { username: string; email?: string | null; status?: RecordStatus };
 type Assignments = { roleIds?: string[]; branchIds?: string[] };
 
@@ -75,7 +76,7 @@ export class AdminService {
       select: {
         id: true, username: true, email: true, status: true, deletedAt: true, createdAt: true, updatedAt: true,
         roles: { select: { role: { select: { id: true, code: true, name: true } } } },
-        branchScopes: { select: { branch: { select: { id: true, code: true, nameAr: true, nameEn: true, status: true } } } },
+        branchScopes: { select: { branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true, status: true } } } },
       },
     });
     if (!user) throw new NotFoundException("User was not found.");
@@ -91,9 +92,9 @@ export class AdminService {
   async listBranches(query: ListQuery) {
     const where: Prisma.BranchWhereInput = {
       ...(query.status ? { status: query.status } : {}),
-      ...(query.search ? { OR: [{ code: { contains: query.search } }, { nameAr: { contains: query.search } }, { nameEn: { contains: query.search } }] } : {}),
+      ...(query.search ? { OR: [{ code: { contains: query.search } }, { nameAr: { contains: query.search } }, { nameEn: { contains: query.search } }, { nameUr: { contains: query.search } }] } : {}),
     };
-    const sortable = new Set(["code", "nameAr", "nameEn", "status", "createdAt", "updatedAt"]);
+    const sortable = new Set(["code", "nameAr", "nameEn", "nameUr", "status", "createdAt", "updatedAt"]);
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "code";
     const [total, items] = await this.prisma.$transaction([
       this.prisma.branch.count({ where }),
@@ -112,10 +113,41 @@ export class AdminService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const branch = await tx.branch.create({ data: input });
-        await this.audit(tx, actorUserId, "branch", branch.id, "created", undefined, { code: branch.code, nameAr: branch.nameAr, nameEn: branch.nameEn, status: branch.status });
+        await this.audit(tx, actorUserId, "branch", branch.id, "created", undefined, { code: branch.code, nameAr: branch.nameAr, nameEn: branch.nameEn, nameUr: branch.nameUr, status: branch.status });
         return branch;
       }, txOptions);
     } catch (error) { return this.duplicate(error, "Branch code"); }
+  }
+
+  async getBranchPos(id: string) {
+    await this.getBranch(id);
+    return readBranchPos(this.prisma, id);
+  }
+
+  async saveBranchPos(id: string, input: PosInput, actorUserId: string) {
+    validateLogo(input.logoDataUrl);
+    return this.prisma.$transaction(async tx => {
+      const branches = await tx.$queryRaw<{id: string}[]>`SELECT id FROM branches WHERE id = ${id} FOR UPDATE`;
+      if (!branches.length) throw new NotFoundException("Branch was not found.");
+      const current = await readBranchPos(tx, id);
+      const order = current.categories.map(row => row.id);
+      const proposed = new Set(input.categoryOrder);
+      if (current.revision !== input.revision || proposed.size !== input.categoryOrder.length ||
+          order.length !== proposed.size || order.some(key => !proposed.has(key))) {
+        throw new ConflictException("Branch settings changed. Reload and retry.");
+      }
+      const data = { categoryOrder: input.categoryOrder, logoDataUrl: input.logoDataUrl, revision: current.revision + 1 };
+      if (current.revision === 0) {
+        await tx.branchPosSettings.create({ data: { branchId: id, ...data } });
+      } else {
+        const result = await tx.branchPosSettings.updateMany({ where: { branchId: id, revision: current.revision }, data });
+        if (!result.count) throw new ConflictException("Branch settings changed.");
+      }
+      await this.audit(tx, actorUserId, "branch", id, "pos_settings_updated",
+        { revision: current.revision, categoryOrder: order, hasLogo: Boolean(current.logoDataUrl) },
+        { revision: data.revision, categoryOrder: data.categoryOrder, hasLogo: Boolean(data.logoDataUrl) });
+      return { revision: data.revision };
+    }, txOptions);
   }
 
   async updateBranch(id: string, input: Partial<BranchInput>, actorUserId: string) {
@@ -124,7 +156,7 @@ export class AdminService {
         const before = await tx.branch.findUnique({ where: { id } });
         if (!before) throw new NotFoundException("Branch was not found.");
         const branch = await tx.branch.update({ where: { id }, data: input });
-        await this.audit(tx, actorUserId, "branch", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, status: before.status }, { code: branch.code, nameAr: branch.nameAr, nameEn: branch.nameEn, status: branch.status });
+        await this.audit(tx, actorUserId, "branch", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, nameUr: before.nameUr, status: before.status }, { code: branch.code, nameAr: branch.nameAr, nameEn: branch.nameEn, nameUr: branch.nameUr, status: branch.status });
         return branch;
       }, txOptions);
     } catch (error) { return this.duplicate(error, "Branch code"); }
@@ -216,8 +248,8 @@ export class AdminService {
   }
 
   async listCategories(query: ListQuery) {
-    const where: Prisma.CategoryWhereInput = { ...(query.status === "active" && { deletedAt: null }), ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ code: { contains: query.search } }, { nameAr: { contains: query.search } }, { nameEn: { contains: query.search } }] } : {}) };
-    const sortable = new Set(["code", "nameAr", "nameEn", "status"]);
+    const where: Prisma.CategoryWhereInput = { ...(query.status === "active" && { deletedAt: null }), ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ code: { contains: query.search } }, { nameAr: { contains: query.search } }, { nameEn: { contains: query.search } }, { nameUr: { contains: query.search } }] } : {}) };
+    const sortable = new Set(["code", "nameAr", "nameEn", "nameUr", "status"]);
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "code";
     const [total, items] = await this.prisma.$transaction([this.prisma.category.count({ where }), this.prisma.category.findMany({ where, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
     return this.pagination(query, total, items);
@@ -226,11 +258,11 @@ export class AdminService {
   async getCategory(id: string) { const category = await this.prisma.category.findUnique({ where: { id } }); if (!category) throw new NotFoundException("Category was not found."); return category; }
 
   async createCategory(input: CategoryInput, actorUserId: string) {
-    try { return await this.prisma.$transaction(async (tx) => { const category = await tx.category.create({ data: { ...input, nameEn: input.nameEn ?? null } }); await this.audit(tx, actorUserId, "category", category.id, "created", undefined, { code: category.code, nameAr: category.nameAr, nameEn: category.nameEn, status: category.status }); return category; }, txOptions); } catch (error) { return this.duplicate(error, "Category code"); }
+    try { return await this.prisma.$transaction(async (tx) => { const category = await tx.category.create({ data: { ...input, nameEn: input.nameEn ?? null } }); await this.audit(tx, actorUserId, "category", category.id, "created", undefined, { code: category.code, nameAr: category.nameAr, nameEn: category.nameEn, nameUr: category.nameUr, status: category.status }); return category; }, txOptions); } catch (error) { return this.duplicate(error, "Category code"); }
   }
 
   async updateCategory(id: string, input: Partial<CategoryInput>, actorUserId: string) {
-    try { return await this.prisma.$transaction(async (tx) => { const before = await tx.category.findUnique({ where: { id } }); if (!before) throw new NotFoundException("Category was not found."); const category = await tx.category.update({ where: { id }, data: input }); await this.audit(tx, actorUserId, "category", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, status: before.status }, { code: category.code, nameAr: category.nameAr, nameEn: category.nameEn, status: category.status }); return category; }, txOptions); } catch (error) { return this.duplicate(error, "Category code"); }
+    try { return await this.prisma.$transaction(async (tx) => { const before = await tx.category.findUnique({ where: { id } }); if (!before) throw new NotFoundException("Category was not found."); const category = await tx.category.update({ where: { id }, data: input }); await this.audit(tx, actorUserId, "category", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, nameUr: before.nameUr, status: before.status }, { code: category.code, nameAr: category.nameAr, nameEn: category.nameEn, nameUr: category.nameUr, status: category.status }); return category; }, txOptions); } catch (error) { return this.duplicate(error, "Category code"); }
   }
 
   async setCategoryStatus(id: string, input: StatusInput, actorUserId: string) {

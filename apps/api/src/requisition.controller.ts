@@ -22,11 +22,11 @@ export class RequisitionController {
 
   @Get("requisition/branches/:branchId/categories")
   @Permissions("branch.read")
-  categories(@Req() request: RequestWithSession, @Param("branchId") branchId: string) { return this.requisitions.categories(this.user(request), id.parse(branchId)); }
+  categories(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Query("view") view?: string) { return this.requisitions.categories(this.user(request), id.parse(branchId), view === "pos"); }
 
   @Get("requisition/branches/:branchId/items")
   @Permissions("branch.read")
-  allItems(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Query() query: unknown) { return this.requisitions.catalogItems(this.user(request), id.parse(branchId), undefined, list.parse(query)); }
+  allItems(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Query() query: unknown) { return this.requisitions.catalogItems(this.user(request), id.parse(branchId), undefined, list.extend({ popular: z.literal("1").optional() }).parse(query)); }
 
   @Get("requisition/branches/:branchId/categories/:categoryId/items")
   @Permissions("branch.read")

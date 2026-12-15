@@ -1,3 +1,4 @@
+import { popularLinks, readBranchPos, requestableItem, visibleLinks } from "./branch-pos.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma, RecordStatus, RequestStatus } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
@@ -9,7 +10,7 @@ import { StorageService } from "./storage.service.js";
 import { DocumentNumberingService } from "./document-numbering.service.js";
 
 type Tx = Prisma.TransactionClient;
-type ListInput = { page: number; pageSize: number; search?: string };
+type ListInput = { page: number; pageSize: number; popular?: "1"; search?: string };
 type CartInput = { branchItemId: string; itemUnitId: string; requestedQuantity: string | number; expectedRowVersion?: number };
 type RequestLineWithDisplay = Prisma.RequestItemGetPayload<{ include: { itemSnapshot: true; itemUnitSnapshot: { include: { unit: true } } } }>;
 
@@ -45,12 +46,10 @@ export class RequisitionService {
 
   private catalogWhere(branchId: string, categoryId?: string, search?: string): Prisma.BranchItemWhereInput {
     return {
-      branchId, status: "active", deletedAt: null, branch: { status: "active" },
+      ...visibleLinks(branchId),
       item: {
-        status: "active", deletedAt: null,
-        category: { status: "active", deletedAt: null, ...(categoryId && { id: categoryId }) },
-        defaultSupplier: { status: "active", deletedAt: null },
-        itemUnits: { some: { status: "active" } },
+        ...requestableItem,
+        ...(categoryId && { categoryId }),
         ...(search && { OR: ["sku","barcode","nameAr","nameEn","nameUr"].map(key => ({ [key]: { contains: search } })) }),
       },
     };
@@ -59,30 +58,36 @@ export class RequisitionService {
   async branches(userId: string) {
     const scope = await this.branchScopes.scopeFor(userId);
     const rows = await this.prisma.branch.findMany({ where: { status: RecordStatus.active, ...(scope.isSystemAdmin ? {} : { id: { in: scope.branchIds } }) }, orderBy: { code: "asc" } });
-    return rows.map((branch) => ({ id: branch.id, code: branch.code, nameAr: branch.nameAr, nameEn: branch.nameEn }));
+    return rows.map((branch) => ({ id: branch.id, code: branch.code, nameAr: branch.nameAr, nameEn: branch.nameEn, nameUr: branch.nameUr }));
   }
 
-  async categories(userId: string, branchId: string) {
+  async categories(userId: string, branchId: string, includePos = false) {
     await this.assertBranch(userId, branchId);
-    const categories = await this.prisma.category.findMany({
-      where: { items: { some: { branchItems: { some: this.catalogWhere(branchId) } } } },
-      select: { id: true, code: true, nameAr: true, nameEn: true }, orderBy: [{ nameAr: "asc" }, { id: "asc" }],
-    });
-    return categories.map(category => ({ ...category, nameEn: category.nameEn ?? category.nameAr }));
+    const [pos, popular] = await Promise.all([
+      readBranchPos(this.prisma, branchId),
+      includePos ? popularLinks(this.prisma, branchId) : [],
+    ]);
+    return includePos ? { ...pos, popularCount: popular.length } : pos.categories;
   }
 
   async catalogItems(userId: string, branchId: string, categoryId: string | undefined, input: ListInput) {
     await this.assertBranch(userId, branchId);
     const where = this.catalogWhere(branchId, categoryId, input.search);
+    const popular = input.popular ? await popularLinks(this.prisma, branchId) : null;
+    if (popular) where.id = { in: popular };
+    const offset = (input.page - 1) * input.pageSize;
     const [total, pageRows] = await this.prisma.$transaction([
       this.prisma.branchItem.count({ where }),
       this.prisma.branchItem.findMany({
         where, orderBy: [{ item: { sku: "asc" } }, { id: "asc" }],
-        skip: (input.page - 1) * input.pageSize, take: input.pageSize,
+        skip: popular ? 0 : offset, take: popular ? 15 : input.pageSize,
         include: { item: { include: { itemUnits: { where: { status: "active" }, include: { unit: true } } } } },
       }),
     ]);
-    const data = await Promise.all(pageRows.map(async (row) => {
+    const ordered = popular
+      ? pageRows.sort((a, b) => popular.indexOf(a.id) - popular.indexOf(b.id)).slice(offset, offset + input.pageSize)
+      : pageRows;
+    const data = await Promise.all(ordered.map(async (row) => {
       const baseUnit = row.item.itemUnits.find((entry) => entry.isBaseUnit) ?? row.item.itemUnits[0];
       return {
         branchItemId: row.id,
@@ -232,7 +237,7 @@ export class RequisitionService {
           select: { comment: true },
         })
       : null;
-    return { decisionReason: decision?.comment ?? null, id: request.id, requestNumber: request.requestNumber, branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn }, status: request.status, rowVersion: request.rowVersion, submittedAt: request.submittedAt, items: request.items.map((line) => this.lineDto(line)) };
+    return { decisionReason: decision?.comment ?? null, id: request.id, requestNumber: request.requestNumber, branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn, nameUr: request.branch.nameUr }, status: request.status, rowVersion: request.rowVersion, submittedAt: request.submittedAt, items: request.items.map((line) => this.lineDto(line)) };
   }
 
   async requestDetail(userId: string, requestId: string) {
@@ -242,11 +247,11 @@ export class RequisitionService {
 
   async myRequests(userId: string, input: ListInput) {
     const scope = await this.branchScopes.scopeFor(userId);
-    const where = { createdByUserId: userId, ...(input.search && { OR: [{ requestNumber: { contains: input.search } }, { branch: { nameAr: { contains: input.search } } }, { branch: { nameEn: { contains: input.search } } }, { branch: { code: { contains: input.search } } }] }), ...(scope.isSystemAdmin ? {} : { branchId: { in: scope.branchIds } }) };
+    const where = { createdByUserId: userId, ...(input.search && { OR: [{ requestNumber: { contains: input.search } }, { branch: { nameAr: { contains: input.search } } }, { branch: { nameEn: { contains: input.search } } }, { branch: { nameUr: { contains: input.search } } }, { branch: { code: { contains: input.search } } }] }), ...(scope.isSystemAdmin ? {} : { branchId: { in: scope.branchIds } }) };
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.requestRecord.count({ where }),
       this.prisma.requestRecord.findMany({ where, include: { branch: true, _count: { select: { items: { where: { lineStatus: "active" } } } } }, orderBy: [{ updatedAt: "desc" }, { id: "asc" }], skip: (input.page - 1) * input.pageSize, take: input.pageSize }),
     ]);
-    return { page: input.page, pageSize: input.pageSize, total, data: rows.map((row) => ({ id: row.id, requestNumber: row.requestNumber, branch: { id: row.branch.id, code: row.branch.code, nameAr: row.branch.nameAr, nameEn: row.branch.nameEn }, status: row.status, submittedAt: row.submittedAt, activeLineCount: row._count.items, rowVersion: row.rowVersion })) };
+    return { page: input.page, pageSize: input.pageSize, total, data: rows.map((row) => ({ id: row.id, requestNumber: row.requestNumber, branch: { id: row.branch.id, code: row.branch.code, nameAr: row.branch.nameAr, nameEn: row.branch.nameEn, nameUr: row.branch.nameUr }, status: row.status, submittedAt: row.submittedAt, activeLineCount: row._count.items, rowVersion: row.rowVersion })) };
   }
 }

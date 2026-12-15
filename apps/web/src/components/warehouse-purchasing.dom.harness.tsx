@@ -46,6 +46,42 @@ function mount(permissions = allPermissions) {
 }
 
 describe("Warehouse purchasing", () => {
+  test("prices the full quantity from a labelled reference when the supplier has no purchases", async () => {
+    const suppliers = [{ ...line.suppliers[0], lastCost: null, averageCost: null, lastPurchasedAt: null,
+      reference: { cost: "0.325", source: "Park Water · P04232" } }];
+    vi.stubGlobal("fetch", vi.fn(async path => path === endpoint ? json(request) :
+      json({ ...initial, lines: [{ ...line, nameEn: "Cafe Water", unitCode: "PC", quantity: "100", suppliers }] })));
+    mount();
+    const table = within(await screen.findByRole("table", { name: "Cafe Water" }));
+    expect(table.getByText(/Reference price SAR 0.325 per PC.*P04232/)).toBeTruthy();
+    expect(table.getByText("32.50")).toBeTruthy();
+    expect(table.queryByText("Lowest available cost")).toBeNull();
+  });
+
+  test("shows the full quantity cost and supplier savings without treating excluded history as zero", async () => {
+    const user = userEvent.setup();
+    const suppliers = [
+      {...line.suppliers[0], lastCost:"12", averageCost:"11", lastDocument:"P0007", historicalCount:3},
+      {...line.suppliers[1], lastCost:"11", averageCost:"10.50", historicalCount:1},
+      {id:"missing",code:"C",name:"Other",lastCost:null,averageCost:null,excluded:{unit:1,invalid:0,tax:0}},
+    ];
+    vi.stubGlobal("fetch", vi.fn(async path => path === endpoint ? json(request) :
+      json({...initial, lines:[{...line,quantity:"50", suppliers}]})));
+    mount();
+    const table = within(await screen.findByRole("table",{name:"Milk"}));
+    expect(table.getByText("P0007")).toBeTruthy();
+    expect(table.getByText("600.00")).toBeTruthy();
+    expect(table.getByText("550.00")).toBeTruthy();
+    expect(table.getByText("Lowest available cost").closest("tr")?.textContent).toContain("Radman");
+    expect(table.getByText(/Unverified units excluded/)).toBeTruthy();
+    expect(screen.getByText("50.00")).toBeTruthy();
+    await user.click(screen.getByRole("combobox",{name:/compare by/i}));
+    await user.click(screen.getByRole("option",{name:"Quantity-weighted average"}));
+    expect(table.getByText("525.00")).toBeTruthy();
+    expect(screen.getByText("25.00")).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox",{name:"Quantity of Milk from Mabkhout"}).value).toBe("50");
+  });
+
   test("compares actual costs, saves a partial draft, splits full quantity, and prints an individual supplier sheet", async () => {
     const mutations: Array<{ path: string; payload: unknown }> = [];
     vi.stubGlobal("fetch", vi.fn(async (path, init) => {

@@ -250,20 +250,23 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
   );
 
   const serviceMessage = apiState === "checking" ? t("apiChecking") : apiState === "ready" ? t("apiReady") : t("apiUnavailable");
-  // The RTL Emotion cache transforms physical left/right declarations. Keep one logical
-  // source edge here so Arabic/Urdu become right-sided while English remains left-sided.
-  const appBarOffset = { left: { md: 0 } };
+  // Anchor the fixed bar opposite the permanent drawer in either direction.
+  const appBarOffset = { insetInlineStart: "auto", insetInlineEnd: 0 };
 
   return (
     <Box sx={{ backgroundColor: "background.default", display: "flex", minHeight: "calc(100vh - var(--install-height, 0px))" }}>
       <AppBar color="inherit" elevation={0} position="fixed" sx={{ ...appBarOffset, top: "var(--install-height, 0px)", borderBottom: 1, borderColor: "divider", width: { lg: `calc(100% - ${drawerWidth}px)` } }}>
-        <Toolbar sx={{ gap: 1 }}>
+        <Toolbar sx={{ gap: { xs: 0.25, sm: 1 } }}>
           {compact && <IconButton aria-label={t("navigation")} color="primary" onClick={() => setDrawerOpen(true)}><MenuIcon /></IconButton>}
           <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-            <Typography component="p" color="text.secondary" variant="caption">{t("workspace")}</Typography>
-            <Typography component="h1" noWrap variant="h6" sx={{ fontWeight: 800 }}>{title}</Typography>
+            <Typography component="p" color="text.secondary" variant="caption" sx={{ display: { xs: "none", sm: "block" } }}>{t("workspace")}</Typography>
+            <Typography component="h1" noWrap variant="h6" sx={{ fontWeight: 800, fontSize: { xs: "0.94rem", sm: "1.25rem" } }}>{title}</Typography>
           </Box>
-          <StatusChip online={serviceOnline} label={serviceOnline ? t("onlineStatus") : t("offlineStatus")} />
+          <Box sx={{ display: { xs: "none", sm: "block" } }}>
+            <StatusChip online={serviceOnline} label={serviceOnline ? t("onlineStatus") : t("offlineStatus")} />
+          </Box>
+          <Box role="status" aria-label={t(serviceOnline ? "onlineStatus" : "offlineStatus")}
+            sx={{ display: { xs: "block", sm: "none" }, width: 10, height: 10, flexShrink: 0, borderRadius: "50%", bgcolor: serviceOnline ? "success.main" : "warning.main" }} />
           <Phase8NotificationButton online={serviceOnline} />
           <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>
           <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34 }}>{user.username.slice(0, 1).toUpperCase()}</Avatar></IconButton>
@@ -274,7 +277,7 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
       <PageContainer>
         <Toolbar />
         <Box id="dashboard" sx={{ maxWidth: 1220, mx: "auto" }}>
-          {activeRoute && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
+          {activeRoute && activeRoute.key !== "requisitions" && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
           {!online && <OfflineNotice message={t("offlineBanner")} />}
           {needRefresh && <Alert action={<Button color="inherit" onClick={() => void updateServiceWorker(true)} size="small">{t("refresh")}</Button>} role="status" severity="info" sx={{ mb: 2 }}>{t("updateAvailable")}</Alert>}
           <Suspense fallback={<RouteLoading />}>

@@ -3,9 +3,18 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
+import { PosSettingsDialog } from "./pos";
 import { RequisitionPage } from "./requisition";
 
-const branch = { id: "branch-dom", code: "BR-DOM", nameAr: "فرع الاختبار", nameEn: "DOM Branch" };
+const branch = { id: "branch-dom", code: "BR-DOM", nameAr: "فرع الاختبار", nameEn: "DOM Branch", nameUr: "آزمائشی برانچ" };
+const pos = {
+  revision: 3, logoDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  popularCount: 1,
+  categories: [
+    { id: "category-dom", code: "CAT-10", nameAr: "مكونات التحضير", nameEn: "Ingredients", nameUr: "پکانے کے اجزا", itemCount: 1 },
+    { id: "category-other", code: "CAT-04", nameAr: "المشروبات", nameEn: "Drinks", nameUr: "مشروبات", itemCount: 3 },
+  ],
+};
 const initialRequest = {
   id: "request-dom", requestNumber: "DOM-REQ-001", branch, status: "draft" as const, rowVersion: 7, submittedAt: null,
   items: [{ id: "line-dom", branchItemId: "branch-item-dom", itemId: "item-dom", item: { nameAr: "أرز", nameEn: "Rice", nameUr: "چاول" }, sku: "SKU-DOM", itemUnitId: "unit-piece", unit: { code: "PCS", nameAr: "قطعة", nameEn: "Piece" }, requestedQuantity: "1", lineStatus: "active" as const, addedAfterFirstSubmission: false }],
@@ -18,14 +27,44 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       if (path === "/api/v1/requisition/branches") return json([branch]);
-      if (path.includes("/api/v1/requisition/branches/branch-dom/categories")) return json([]);
-      if (path.includes("/api/v1/requisition/branches/branch-dom/items")) return json({ data: [{ branchItemId: "branch-item-dom", sku: "SKU-DOM", nameAr: "أرز", nameEn: "Rice", nameUr: "چاول", categoryId: "category-dom", imageAvailable: false, imageUrl: null, baseUnit: { code: "PCS", nameAr: "قطعة", nameEn: "Piece" } }], total: 1, page: 1, pageSize: 10 });
+      if (path.endsWith("/categories?view=pos") || path.endsWith("/admin/branches/branch-dom/pos")) return json(pos);
+      if (path.includes("/api/v1/requisition/branches/branch-dom/") && path.includes("/items?")) return json({ data: [{ branchItemId: "branch-item-dom", sku: "SKU-DOM", nameAr: "أرز", nameEn: "Rice", nameUr: "چاول", categoryId: "category-dom", imageAvailable: false, imageUrl: null, baseUnit: { code: "PCS", nameAr: "قطعة", nameEn: "Piece" } }], total: 1, page: 1, pageSize: 10 });
       if (path.includes("/api/v1/auth/csrf")) return json({ csrfToken: "csrf-dom-cart" });
       if (path.endsWith("/api/v1/requisitions") && init?.method === "POST") return json({ ...initialRequest, firstLineSaved: true });
       if (path.includes("/api/v1/requisition/branch-items/branch-item-dom/units")) return json([{ id: "unit-piece", code: "PCS", nameAr: "قطعة", nameEn: "Piece", isBaseUnit: true }, { id: "unit-box", code: "BOX", nameAr: "صندوق", nameEn: "Box", isBaseUnit: false }]);
       if (path.includes("/api/v1/requisitions/request-dom/items/line-dom") && init?.method === "PATCH") return json({ ...initialRequest, rowVersion: 8, items: [{ ...initialRequest.items[0], itemUnitId: "unit-box", unit: { code: "BOX", nameAr: "صندوق", nameEn: "Box" }, requestedQuantity: "2" }] });
       return json({ data: [], total: 0, page: 1, pageSize: 30 });
     }));
+  });
+
+  test("displays the branch and scoped counts, and searches across categories after browsing", async () => {
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    expect(await screen.findByText("DOM Branch")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /All categories.*4/i })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Most requested.*1/ }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("popular=1"))).toBe(true));
+    await user.click(screen.getByRole("button", { name: /Ingredients.*1/ }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("/categories/category-dom/items?"))).toBe(true));
+    await user.type(screen.getByRole("textbox", { name: "Search SKU or name" }), "٣");
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("branch-dom/items?") && String(path).includes("search=3"))).toBe(true));
+  });
+
+  test.each([["ar", branch.nameAr], ["en", branch.nameEn], ["ur", branch.nameUr]])("shows the assigned branch in %s", async (locale, label) => {
+    await i18n.changeLanguage(locale);
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    expect(await screen.findByText(label)).toBeTruthy();
+  });
+
+  test("renders Urdu category labels and saves reordered categories with explicit logo removal", async () => {
+    await i18n.changeLanguage("ur");
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(<I18nextProvider i18n={i18n}><PosSettingsDialog branchId={branch.id} name="DOM Branch" online save={save} close={vi.fn()} /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /اوپر کریں مشروبات/ }));
+    await user.click(screen.getByText(i18n.t("posRemove")));
+    await user.click(screen.getByText(i18n.t("save")));
+    expect(save).toHaveBeenCalledWith({ revision: 3, categoryOrder: ["category-other", "category-dom"], logoDataUrl: null });
   });
 
   test("does not allocate a draft number on cancel and adds the first line exactly once on save", async () => {

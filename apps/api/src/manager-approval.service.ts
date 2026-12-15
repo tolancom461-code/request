@@ -80,7 +80,7 @@ export class ManagerApprovalService {
     return {
       id: request.id,
       requestNumber: request.requestNumber,
-      branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn },
+      branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn, nameUr: request.branch.nameUr },
       creator: request.createdBy,
       status: request.status,
       rowVersion: request.rowVersion,
@@ -120,7 +120,7 @@ export class ManagerApprovalService {
           { requestNumber: { contains: input.search } },
           { branch: { code: { contains: input.search } } },
           { branch: { nameAr: { contains: input.search } } },
-          { branch: { nameEn: { contains: input.search } } },
+          { branch: { nameEn: { contains: input.search } } }, { branch: { nameUr: { contains: input.search } } },
           { items: { some: { lineStatus: "active", OR: [
             { supplierNameSnapshot: { contains: input.search } },
             { supplierCodeSnapshot: { contains: input.search } },
@@ -144,7 +144,7 @@ export class ManagerApprovalService {
       page: input.page,
       pageSize: input.pageSize,
       total,
-      data: rows.map((row) => ({ id: row.id, requestNumber: row.requestNumber, branch: { id: row.branch.id, code: row.branch.code, nameAr: row.branch.nameAr, nameEn: row.branch.nameEn }, creator: row.createdBy, status: row.status, submittedAt: row.submittedAt, activeLineCount: row._count.items, rowVersion: row.rowVersion })),
+      data: rows.map((row) => ({ id: row.id, requestNumber: row.requestNumber, branch: { id: row.branch.id, code: row.branch.code, nameAr: row.branch.nameAr, nameEn: row.branch.nameEn, nameUr: row.branch.nameUr }, creator: row.createdBy, status: row.status, submittedAt: row.submittedAt, activeLineCount: row._count.items, rowVersion: row.rowVersion })),
     };
   }
 

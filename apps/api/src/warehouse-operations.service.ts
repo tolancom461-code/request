@@ -14,7 +14,7 @@ type GroupLine = {
   requestId: string;
   requestNumber: string;
   requestStatus: string;
-  branch: { id: string; code: string; nameAr: string; nameEn: string };
+  branch: { id: string; code: string; nameAr: string; nameEn: string; nameUr?: string | null };
   item: { id: string; sku: string; nameAr: string; nameEn: string; nameUr: string };
   supplierSnapshot: { id: string; code: string; name: string };
   unit: { id: string; code: string; nameAr: string; nameEn: string };
@@ -98,7 +98,7 @@ export class WarehouseOperationsService {
     return {
       id: request.id,
       requestNumber: request.requestNumber,
-      branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn },
+      branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn, nameUr: request.branch.nameUr },
       creator: request.createdBy,
       status: request.status,
       rowVersion: request.rowVersion,
@@ -141,7 +141,7 @@ export class WarehouseOperationsService {
           { requestNumber: { contains: input.search } },
           { branch: { code: { contains: input.search } } },
           { branch: { nameAr: { contains: input.search } } },
-          { branch: { nameEn: { contains: input.search } } },
+          { branch: { nameEn: { contains: input.search } } }, { branch: { nameUr: { contains: input.search } } },
           { items: { some: { lineStatus: "active", OR: [
             { supplierNameSnapshot: { contains: input.search } },
             { supplierCodeSnapshot: { contains: input.search } },
@@ -168,7 +168,7 @@ export class WarehouseOperationsService {
       page: input.page,
       pageSize: input.pageSize,
       total,
-      data: rows.map((row) => ({ id: row.id, requestNumber: row.requestNumber, branch: { id: row.branch.id, code: row.branch.code, nameAr: row.branch.nameAr, nameEn: row.branch.nameEn }, creator: row.createdBy, status: row.status, submittedAt: row.submittedAt, approvedAt: row.approvedAt, warehouseAvailableAt: row.warehouseAvailableAt, updatedAt: row.updatedAt, activeLineCount: row._count.items, rowVersion: row.rowVersion })),
+      data: rows.map((row) => ({ id: row.id, requestNumber: row.requestNumber, branch: { id: row.branch.id, code: row.branch.code, nameAr: row.branch.nameAr, nameEn: row.branch.nameEn, nameUr: row.branch.nameUr }, creator: row.createdBy, status: row.status, submittedAt: row.submittedAt, approvedAt: row.approvedAt, warehouseAvailableAt: row.warehouseAvailableAt, updatedAt: row.updatedAt, activeLineCount: row._count.items, rowVersion: row.rowVersion })),
     };
   }
 
@@ -186,7 +186,7 @@ export class WarehouseOperationsService {
     for (const request of requests) {
       for (const line of request.items) {
         const group: { key: string; label: Record<string, string> } = groupBy === "branch"
-          ? { key: request.branch.id, label: { code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn ?? request.branch.nameAr } }
+          ? { key: request.branch.id, label: { code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn ?? request.branch.nameAr, nameUr: request.branch.nameUr || request.branch.nameEn || request.branch.nameAr } }
           : groupBy === "supplier"
             ? { key: line.supplierIdSnapshot, label: { code: line.supplierCodeSnapshot, name: line.supplierNameSnapshot } }
             : groupBy === "item"
@@ -199,7 +199,7 @@ export class WarehouseOperationsService {
           requestId: request.id,
           requestNumber: request.requestNumber,
           requestStatus: request.status,
-          branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn },
+          branch: { id: request.branch.id, code: request.branch.code, nameAr: request.branch.nameAr, nameEn: request.branch.nameEn, nameUr: request.branch.nameUr },
           item: { id: line.itemIdSnapshot, sku: line.itemSnapshot.sku, ...this.localized(line.itemSnapshot) },
           supplierSnapshot: { id: line.supplierIdSnapshot, code: line.supplierCodeSnapshot, name: line.supplierNameSnapshot },
           unit: { id: line.itemUnitIdSnapshot, code: line.itemUnitSnapshot.unit.code, nameAr: line.itemUnitSnapshot.unit.nameAr, nameEn: line.itemUnitSnapshot.unit.nameEn ?? line.itemUnitSnapshot.unit.nameAr },

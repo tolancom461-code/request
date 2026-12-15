@@ -1,3 +1,5 @@
+import { branchName, type BranchNames } from "../branch-name";
+import { PosSettingsDialog } from "./pos";
 import { useLookup, usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, invalidatePages } from "../data-pages";
 import { DataGrid } from "./data-grid";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
@@ -21,10 +23,10 @@ type Field = { key: string; label: string; required?: boolean; type?: "text" | "
 type ModuleSpec = { key: "branches" | "suppliers" | "units" | "categories"; title: string; fields: Field[]; columns: string[] };
 
 const moduleSpecs: ModuleSpec[] = [
-  { key: "branches", title: "branches", fields: [{ key: "code", label: "code", required: true }, { key: "nameAr", label: "nameAr", required: true }, { key: "nameEn", label: "nameEn", required: true }], columns: ["code", "nameAr", "nameEn", "status"] },
+  { key: "branches", title: "branches", fields: [{ key: "code", label: "code", required: true }, { key: "nameAr", label: "nameAr", required: true }, { key: "nameEn", label: "nameEn", required: true }, { key: "nameUr", label: "nameUr" }], columns: ["code", "nameAr", "nameEn", "nameUr", "status"] },
   { key: "suppliers", title: "suppliers", fields: [{ key: "supplierCode", label: "supplierCode", required: true }, { key: "supplierName", label: "supplierName", required: true }, { key: "taxNumber", label: "taxNumber" }], columns: ["supplierCode", "supplierName", "taxNumber", "status"] },
   { key: "units", title: "units", fields: [{ key: "code", label: "code", required: true }, { key: "nameAr", label: "nameAr", required: true }, { key: "nameEn", label: "nameEn" }], columns: ["code", "nameAr", "nameEn", "status"] },
-  { key: "categories", title: "categories", fields: [{ key: "code", label: "code", required: true }, { key: "nameAr", label: "nameAr", required: true }, { key: "nameEn", label: "nameEn" }], columns: ["code", "nameAr", "nameEn", "status"] },
+  { key: "categories", title: "categories", fields: [{ key: "code", label: "code", required: true }, { key: "nameAr", label: "nameAr", required: true }, { key: "nameEn", label: "nameEn" }, { key: "nameUr", label: "nameUr" }], columns: ["code", "nameAr", "nameEn", "nameUr", "status"] },
 ];
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -58,7 +60,8 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 export function MasterDataPage({ spec, online }: { spec: ModuleSpec; online: boolean }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [posBranch, setPosBranch] = useState<Item | null>(null);
   const [actionError, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"all" | Status>("all");
@@ -93,11 +96,17 @@ export function MasterDataPage({ spec, online }: { spec: ModuleSpec; online: boo
         {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("adminOffline")}</Alert>}
         {loading ? <PageProgress /> : error ? <ErrorState action={<Button onClick={() => void load()} variant="outlined">{t("retry")}</Button>} message={error} title={t("loadFailed")} /> : !result?.items.length ? <EmptyState title={t("emptyTitle")} message={t("emptyDescription")} /> : (
           <>
-            <DataGrid component={Paper} variant="outlined"><Table aria-label={t(spec.title)} size="small"><TableHead><TableRow>{spec.columns.map((column) => <TableCell key={column}>{t(column)}</TableCell>)}<TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{result.items.map((item) => <TableRow key={item.id} hover><>{spec.columns.map((column) => <TableCell key={column}>{column === "status" ? statusChip(t, item.status as Status) : fieldValue(item[column])}</TableCell>)}</><TableCell align="right"><Button onClick={() => setDialog({ item })} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button><Button color={item.status === "active" ? "warning" : "success"} onClick={() => setConfirm(item)} size="small">{item.status === "active" ? t("deactivate") : t("activate")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>
+            <DataGrid component={Paper} variant="outlined"><Table aria-label={t(spec.title)} size="small"><TableHead><TableRow>{spec.columns.map((column) => <TableCell key={column}>{t(column)}</TableCell>)}<TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{result.items.map((item) => <TableRow key={item.id} hover><>{spec.columns.map((column) => <TableCell key={column}>{column === "status" ? statusChip(t, item.status as Status) : fieldValue(item[column])}</TableCell>)}</><TableCell align="right">{spec.key === "branches" && <Button size="small" disabled={!online} onClick={() => setPosBranch(item)}>{t("posSettings")}</Button>}<Button onClick={() => setDialog({ item })} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button><Button color={item.status === "active" ? "warning" : "success"} onClick={() => setConfirm(item)} size="small">{item.status === "active" ? t("deactivate") : t("activate")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>
             <PageNav total={result.total} page={page} onChange={setPage} />
           </>
         )}
       </SectionCard>
+      {posBranch && <PosSettingsDialog branchId={posBranch.id} name={branchName({ nameAr: String(posBranch.nameAr), nameEn: String(posBranch.nameEn ?? ""), nameUr: String(posBranch.nameUr ?? "") }, i18n.language)} online={online}
+        close={() => setPosBranch(null)} save={async body => {
+          await mutation("/api/v1/admin/branches/" + posBranch.id + "/pos", "PATCH", body);
+          setPosBranch(null);
+          await invalidatePages("master", "catalog");
+        }} />}
       {dialog && <MasterDataDialog item={dialog.item} online={online} onClose={() => setDialog(null)} onSaved={async () => { setDialog(null); await invalidatePages("master","reference","catalog"); }} spec={spec} />}
       <Dialog fullWidth maxWidth="xs" onClose={() => setConfirm(null)} open={Boolean(confirm)}><DialogTitle>{confirm?.status === "active" ? t("confirmDeactivate") : t("confirmActivate")}</DialogTitle><DialogContent><Typography>{t("statusChangeDescription")}</Typography></DialogContent><DialogActions><Button onClick={() => setConfirm(null)}>{t("cancel")}</Button><Button color={confirm?.status === "active" ? "warning" : "success"} onClick={() => void changeStatus()} variant="contained">{t("confirm")}</Button></DialogActions></Dialog>
     </Box>
@@ -119,7 +128,7 @@ function MasterDataDialog({ spec, item, online, onClose, onSaved }: { spec: Modu
 }
 
 type Role = { id: string; code: string; name: string; description?: string | null; _count?: { userRoles: number; permissions: number } };
-type BranchOption = { id: string; code: string; nameAr: string; nameEn: string; status: Status };
+type BranchOption = BranchNames & { id: string; code: string; status: Status };
 type UserDetail = Item & { username: string; email: string | null; roles: { role: Role }[]; branchScopes: { branch: BranchOption }[] };
 
 export function UsersPage({ online }: { online: boolean }) {
@@ -138,7 +147,7 @@ export function UsersPage({ online }: { online: boolean }) {
 }
 
 function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | null; online: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [username, setUsername] = useState(user?.username ?? ""); const [email, setEmail] = useState(user?.email ?? ""); const [password, setPassword] = useState(""); const [status, setStatus] = useState<Status>(user?.status as Status ?? "active");
   const [roles, setRoles] = useState<Role[]>(() => user?.roles.map(entry => entry.role) ?? []);
   const [branches, setBranches] = useState<BranchOption[]>(() => user?.branchScopes.map(entry => entry.branch) ?? []);
@@ -170,7 +179,7 @@ function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | nul
       renderInput={params => <TextField {...params} label={t("roles")} error={!!roleList.error} helperText={roleList.error?.message} />} />
     <Autocomplete multiple disableCloseOnSelect openOnFocus {...branchList.props} options={branchList.rows} getOptionDisabled={branch => branch.status !== "active"}
       loading={branchList.loading} value={branches} onChange={(_, next) => setBranches(next)} disabled={busy || !online}
-      isOptionEqualToValue={(a,b) => a.id === b.id} getOptionLabel={branch => branch.code + " · " + branch.nameAr}
+      isOptionEqualToValue={(a,b) => a.id === b.id} getOptionLabel={branch => branch.code + " · " + branchName(branch, i18n.language)}
       renderInput={params => <TextField {...params} label={t("branchScopes")} error={missingBranch || !!branchList.error} helperText={missingBranch ? t("employeeBranchRequired") : branchList.error?.message} />} />
   </Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online || roleIds.length === 0 || missingBranch} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
 }

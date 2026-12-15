@@ -112,11 +112,23 @@ model RolePermission {
   @@map("role_permissions")
 }
 
+model BranchPosSettings {
+  branchId      String  @id @map("branch_id") @db.Char(36)
+  logoDataUrl   String? @map("logo_data_url") @db.MediumText
+  categoryOrder Json    @map("category_order")
+  revision      Int     @default(1)
+  branch        Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@map("branch_pos_settings")
+}
+
 model Branch {
+  posSettings BranchPosSettings?
   id          String            @id @default(uuid()) @db.Char(36)
   code        String            @unique @db.VarChar(50)
   nameAr      String            @map("name_ar") @db.VarChar(200)
   nameEn      String            @map("name_en") @db.VarChar(200)
+  nameUr      String?           @map("name_ur") @db.VarChar(200)
   status      RecordStatus      @default(active)
   createdAt   DateTime          @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt   DateTime          @updatedAt @map("updated_at") @db.DateTime(3)
@@ -168,6 +180,7 @@ model Unit {
 }
 
 model Category {
+  nameUr    String?      @map("name_ur") @db.VarChar(200)
   id        String       @id @default(uuid()) @db.Char(36)
   code      String       @unique @db.VarChar(50)
   nameAr    String       @map("name_ar") @db.VarChar(200)
@@ -206,6 +219,9 @@ model Item {
 }
 
 model ItemSupplier {
+  referenceCost   Decimal? @map("reference_cost") @db.Decimal(24, 12)
+  referenceUnitId String?  @map("reference_unit_id") @db.Char(36)
+  referenceSource String?  @map("reference_source") @db.VarChar(500)
   itemId     String   @map("item_id") @db.Char(36)
   supplierId String   @map("supplier_id") @db.Char(36)
   item       Item     @relation(fields: [itemId], references: [id], onDelete: Restrict)

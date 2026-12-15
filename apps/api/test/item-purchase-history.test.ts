@@ -74,6 +74,17 @@ describe("item card historical purchases", () => {
     expect((await f.helper.load(f.tx, card, suppliers)).map(row => row.id)).toEqual(["free"]);
   });
 
+  test("batches identities without leaking historical prices across products sharing one code", async () => {
+    const f = importedFixture([original(), original({ id: "h2", sourceName: "لبن" })]);
+    const second = { ...card, id: "second", nameAr: "لبن" };
+    const result = await f.helper.loadMany(f.tx, [card, second], suppliers);
+    expect(f.find).toHaveBeenCalledTimes(1);
+    expect(result.get(card.id)?.map(row => row.id)).toEqual(["h1"]);
+    expect(result.get(second.id)?.map(row => row.id)).toEqual(["h2"]);
+    const ambiguous = await f.helper.loadMany(f.tx, [card, { ...card, id: "other" }], suppliers);
+    expect(ambiguous.size).toBe(0);
+  });
+
   test("uses one short mapping cache, retries failures and ignores malformed audit payloads", async () => {
     expect(historicalCardMappings([null, { items: [{ itemId, sourceIdentity: "bad json" }] }, { suppliers: [null] }]).items.size).toBe(0);
     const f = importedFixture(); const clock = vi.spyOn(Date, "now").mockReturnValue(0);

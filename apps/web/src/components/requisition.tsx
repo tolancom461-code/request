@@ -1,19 +1,22 @@
+import { branchName, type BranchNames } from "../branch-name";
+import { PosBanner, PosCategories, type BranchPos } from "./pos";
+import SearchIcon from "@mui/icons-material/Search";
+import AddIcon from "@mui/icons-material/Add";
 import { useRef } from "react";
 import { useCatalog, PAGE_SIZE, PageNav, PageProgress, invalidatePages, useSearchTerm, usePage, usePageData } from "../data-pages";
 import { DataGrid } from "./data-grid";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { notifyApiAccess } from "../session-events";
-import { Alert, Badge, Box, Button, Card, CardActionArea, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, InputLabel, MenuItem, Paper, Select, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from "@mui/material";
+import { Alert, Badge, Box, Button, Card, CardActionArea, InputAdornment, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, InputLabel, MenuItem, Paper, Select, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from "@mui/material";
 import AddShoppingCartOutlinedIcon from "@mui/icons-material/AddShoppingCartOutlined";
 import CategoryOutlinedIcon from "@mui/icons-material/CategoryOutlined";
 import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
-import { BusyButton, EmptyState, LoadingState, PageHeader, SectionCard } from "./foundation";
+import { BusyButton, EmptyState, LoadingState, SectionCard } from "./foundation";
 
 type ApiError = Error & { status?: number };
-type Branch = { id: string; code: string; nameAr: string; nameEn: string | null };
-type Category = { id: string; code: string; nameAr: string; nameEn: string };
+type Branch = BranchNames & { id: string; code: string };
 type CatalogItem = { branchItemId: string; sku: string; barcode: string | null; imageAvailable: boolean; imageUrl: string | null; categoryId: string; nameAr: string; nameEn: string; nameUr: string; baseUnit: { code: string; nameAr: string; nameEn: string } | null };
 type CatalogPage = { page: number; pageSize: number; total: number; data: CatalogItem[] };
 type ItemUnit = { id: string; code: string; nameAr: string; nameEn: string; isBaseUnit: boolean };
@@ -60,18 +63,21 @@ export function RequisitionPage({ online }: { online: boolean }) {
     if (!data) return;
     setBranchId(current => data.some(branch => branch.id === current) ? current : (data.length === 1 ? data[0]!.id : ""));
   }, [branchList.data]);
-  const categoryList = usePageData<Category[]>("catalog", branchId && online
-    ? `/api/v1/requisition/branches/${branchId}/categories` : null);
-  const categories = categoryList.data ?? [];
-  const loading = categoryList.loading || branchList.loading;
+  const categoryList = usePageData<BranchPos>("catalog", branchId && online
+    ? `/api/v1/requisition/branches/${branchId}/categories?view=pos` : null);
+  const pos = categoryList.data;
+  const categories = pos?.categories ?? [];
+  const popularCount = pos?.popularCount ?? 0;
   useEffect(() => {
-    if (categoryList.data && !categoryList.data.some(row => row.id === categoryId)) setCategoryId("all");
-  }, [categoryList.data, categoryId]);
+    if (!pos || categoryId === "all" || (categoryId === "popular" && popularCount)) return;
+    if (!pos.categories?.some(row => row.id === categoryId)) setCategoryId("all");
+  }, [pos, categoryId, popularCount]);
 
   const term = useSearchTerm(search);
   const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
   if (term) params.set("search", term);
-  const categoryPath = categoryId === "all" ? "" : "/categories/" + categoryId;
+  if (categoryId === "popular") params.set("popular", "1");
+  const categoryPath = categoryId === "all" || categoryId === "popular" ? "" : "/categories/" + categoryId;
   const catalog = useCatalog<CatalogPage>(online && branchId && activeTab === "catalog"
     ? "/api/v1/requisition/branches/" + branchId + categoryPath + "/items?" + params : null);
   const items = catalog.data && { total: catalog.data.pages[0]?.total ?? 0, data: catalog.data.pages.flatMap(row => row.data) };
@@ -160,20 +166,29 @@ export function RequisitionPage({ online }: { online: boolean }) {
   const saveLineEdit = async () => { if (!request || !editingLine || !editUnitId || !online) return; setBusy(true); setError(null); try { const result = await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${editingLine.id}`, "PATCH", { branchItemId: editingLine.branchItemId, itemUnitId: editUnitId, requestedQuantity: editQuantity, expectedRowVersion: request.rowVersion }); setRequest(result); setEditingLine(null); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
   const submit = async () => { if (!request || !online) return; setBusy(true); setError(null); try { const endpoint = request.status === "returned" ? "resubmit" : "submit"; setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/${endpoint}`, "POST", { expectedRowVersion: request.rowVersion })); setConfirmOpen(false);  } catch (caught) { setError(message(caught, t("requisitionSubmitFailed"))); setConfirmOpen(false); } finally { setBusy(false); } };
   const activeLines = request?.items.filter((line) => line.lineStatus === "active") ?? [];
+  const cartIds = new Set(request && isEditable(request) && request.branch.id === branchId ? activeLines.map(line => line.branchItemId) : []);
   const singleBranch = branches.length === 1;
   const selectedBranch = branches.find((branch) => branch.id === branchId) ?? null;
 
   return (
     <Box>
-      <PageHeader title={t("requisitions")} actions={<Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}><Badge badgeContent={activeLines.length} color="secondary"><Button disabled={!request || busy} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="outlined">{t("cart")}</Button></Badge><Button disabled={busy} onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />} variant="text">{activeTab === "catalog" ? t("myRequests") : t("catalog")}</Button></Box>} />
+      {activeTab === "catalog" && <PosBanner name={selectedBranch ? branchName(selectedBranch, i18n.language) : ""} logo={pos?.logoDataUrl} />}
+      <div className="pos-tools">
+        <Typography component="h1" sx={{ fontWeight: 900 }} variant="h6">{t("requisitions")}</Typography>
+        <Button disabled={busy} onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />}>
+          {activeTab === "catalog" ? t("myRequests") : t("catalog")}
+        </Button>
+        <Badge badgeContent={activeLines.length} color="secondary">
+          <Button disabled={!request || busy} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="contained">{t("cart")}</Button>
+        </Badge>
+      </div>
       {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}
       {error && !cartOpen && !selection && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {(historyList.error || catalog.error || branchList.error || categoryList.error) && <Alert severity="error">{t("requisitionLoadFailed")}</Alert>}
       {activeTab === "history" ? <>
-        <TextField fullWidth sx={{mb:2}} label={t("search")} value={historySearch} onChange={e=>setHistorySearch(e.target.value)} />
+        <TextField fullWidth sx={{mt:1,mb:2}} label={t("search")} value={historySearch} onChange={e=>setHistorySearch(e.target.value)} />
         <RequestHistory history={history} language={i18n.language} loading={historyList.loading} onOpen={openHistory} t={t} /><PageNav total={history?.total ?? 0} page={historyPage} onChange={setHistoryPage} /></> : <>
-        <SectionCard title={t("selectBranchAndCategory")}>
-          <Box sx={{ display: "grid", gap: 1.5 }}>
+        <Box sx={{ display: "grid", gap: 1.5, pt: 1, gridTemplateColumns: { sm: singleBranch ? "1fr" : "minmax(0, 2fr) minmax(0, 3fr)" } }}>
             {!singleBranch && (
               <FormControl>
                 <InputLabel id="requisition-branch">{t("branch")}</InputLabel>
@@ -187,93 +202,54 @@ export function RequisitionPage({ online }: { online: boolean }) {
                   <MenuItem value="">{t("selectBranch")}</MenuItem>
                   {branches.map((branch) => (
                     <MenuItem key={branch.id} value={branch.id}>
-                      {branch.code} · {localized({ nameAr: branch.nameAr, nameEn: branch.nameEn ?? branch.nameAr }, i18n.language)}
+                      {branch.code} · {branchName(branch, i18n.language)}
                     </MenuItem>
                   ))}
                 </Select>
               </FormControl>
             )}
-            {singleBranch && selectedBranch && (
-              <Alert icon={false} severity="info" sx={{ fontWeight: 800 }}>
-                {t("assignedBranch")}: {localized({ nameAr: selectedBranch.nameAr, nameEn: selectedBranch.nameEn ?? selectedBranch.nameAr }, i18n.language)}
-              </Alert>
-            )}
             <TextField
-              disabled={!branchId}
-              label={t("searchCatalog")}
-              onChange={(event) => { setSearch(event.target.value); }}
+              disabled={!branchId || !online} label={t("searchCatalog")} type="text"
+              slotProps={{ input: { endAdornment: <InputAdornment position="end"><SearchIcon /></InputAdornment> }, htmlInput: { maxLength: 160 } }}
+              onChange={event => { setCategoryId("all"); setSearch(event.target.value); }}
               value={search}
             />
-          </Box>
-        </SectionCard>
+        </Box>
         {branchList.loading ? <PageProgress /> : !branchId ? (
-          <Box sx={{ mt: 2 }}>
-            <SectionCard><EmptyState title={t("selectBranch")} message={t("selectBranchHint")} /></SectionCard>
-          </Box>
-        ) : loading && !categories.length ? (
-          <LoadingState title={t("loadingTitle")} message={t("catalogLoading")} />
+          <SectionCard><EmptyState title={t("selectBranch")} message={t("selectBranchHint")} /></SectionCard>
         ) : <>
-          <Typography component="h2" sx={{ fontWeight: 800, mt: 3, mb: 1.5 }} variant="h6">{t("categories")}</Typography>
-          <Box sx={{ display: "grid", gap: 1.25, gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", sm: "repeat(3, minmax(0, 1fr))", lg: "repeat(6, minmax(0, 1fr))" } }}>
-            <Card variant={categoryId === "all" ? "elevation" : "outlined"} sx={{ borderColor: categoryId === "all" ? "primary.main" : undefined }}>
-              <CardActionArea onClick={() => { setCategoryId("all"); }} sx={{ minHeight: 112 }}>
-                <CardContent sx={{ textAlign: "center" }}>
-                  <CategoryOutlinedIcon color="primary" fontSize="large" />
-                  <Typography sx={{ fontWeight: 900, mt: 1 }}>{t("allCategories")}</Typography>
-                </CardContent>
-              </CardActionArea>
-            </Card>
-            {categories.map((category) => (
-              <Card key={category.id} variant={categoryId === category.id ? "elevation" : "outlined"} sx={{ borderColor: categoryId === category.id ? "primary.main" : undefined }}>
-                <CardActionArea onClick={() => { setCategoryId(category.id); }} sx={{ minHeight: 112 }}>
-                  <CardContent sx={{ textAlign: "center" }}>
-                    <CategoryOutlinedIcon color="primary" fontSize="large" />
-                    <Typography sx={{ fontWeight: 900, mt: 1 }}>{localized(category, i18n.language)}</Typography>
-                    <Typography color="text.secondary" variant="caption">{category.code}</Typography>
-                  </CardContent>
-                </CardActionArea>
-              </Card>
-            ))}
-          </Box>
-
-          <Box sx={{ alignItems: { xs: "stretch", sm: "center" }, display: "flex", flexDirection: { xs: "column", sm: "row" }, gap: 1, justifyContent: "space-between", mt: 3, mb: 1.5 }}>
-            <Box>
-              <Typography component="h2" sx={{ fontWeight: 800 }} variant="h6">{t("items")}</Typography>
-              <Typography color="text.secondary" variant="body2">{t("records", { count: items?.total ?? 0 })}</Typography>
-            </Box>
-          </Box>
-          {catalog.isLoading ? (
-            <PageProgress />
-          ) : !items?.data.length ? (
-            <SectionCard><EmptyState title={t("catalogEmpty")} message={t("catalogEmptyHint")} /></SectionCard>
+          {categoryList.loading ? <PageProgress /> : pos && <PosCategories key={branchId}
+            categories={categories} popularCount={popularCount} value={categoryId}
+            onSelect={id => { setSearch(""); setCategoryId(id); }} />}
+          <div className="pos-results">
+            <Typography component="h2" sx={{ fontWeight: 800 }}>
+              {term ? t("posMatches") : categoryId === "popular" ? t("posPopular") :
+                categoryId === "all" ? t("items") : categories.filter(c => c.id === categoryId).map(c => localized(c, i18n.language))}
+            </Typography>
+            {items && <Typography color="text.secondary" variant="body2">{t("records", { count: items.total })}</Typography>}
+          </div>
+          {catalog.isLoading ? <PageProgress /> : !items?.data.length ? (
+            !catalog.error && online && <SectionCard><EmptyState title={t("catalogEmpty")} message={t("catalogEmptyHint")} /></SectionCard>
           ) : <>
-            <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", md: "repeat(3, minmax(0, 1fr))", xl: "repeat(5, minmax(0, 1fr))" } }}>
-              {items.data.map((item) => (
-                <Card key={item.branchItemId} variant="outlined" sx={{ overflow: "hidden" }}>
-                  <CardActionArea
-                    disabled={!online || busy}
-                    onClick={() => void choose(item)}
-                    sx={{ height: "100%", minHeight: 250, display: "flex", flexDirection: "column", alignItems: "stretch" }}
-                  >
-                    <CatalogImage item={item} />
-                    <CardContent sx={{ display: "grid", gap: 0.75, width: "100%" }}>
-                      <Typography sx={{ fontSize: { xs: "0.95rem", md: "1.05rem" }, fontWeight: 900, lineHeight: 1.45 }}>
-                        {localized(item, i18n.language)}
-                      </Typography>
-                      <Typography color="text.secondary" variant="caption">{item.sku}</Typography>
-                      {item.baseUnit && (
-                        <Chip
-                          color="primary"
-                          label={`${t("baseUnit")}: ${localized({ nameAr: item.baseUnit.nameAr, nameEn: item.baseUnit.nameEn }, i18n.language)}`}
-                          size="small"
-                          variant="outlined"
-                        />
-                      )}
-                    </CardContent>
+            <div className="pos-grid">
+              {items.data.map(item => {
+                const inCart = cartIds.has(item.branchItemId);
+                return <Card key={item.branchItemId} variant="outlined" className="pos-card" data-selected={inCart}>
+                  <CardActionArea disabled={!online || busy} onClick={() => void choose(item)} className="pos-product">
+                    <div className="pos-photo">
+                      <CatalogImage item={item} key={item.imageUrl} />
+                      {inCart && <span>{t("posInCart")}</span>}
+                    </div>
+                    <strong>{localized(item, i18n.language)}</strong>
+                    <span className="pos-sku" dir="ltr">{item.sku}</span>
+                    <span className="pos-unit">
+                      <span>{item.baseUnit && localized(item.baseUnit, i18n.language)}</span>
+                      <AddIcon aria-hidden="true" />
+                    </span>
                   </CardActionArea>
-                </Card>
-              ))}
-            </Box>
+                </Card>;
+              })}
+            </div>
             {catalog.isFetchingNextPage && <PageProgress />}
             {catalog.hasNextPage && <Button fullWidth ref={nextButton} disabled={catalog.isFetching} onClick={() => void catalog.fetchNextPage()}>{t("next")}</Button>}
           </>}
@@ -291,7 +267,7 @@ function CatalogImage({ item }: { item: CatalogItem }) {
   const [failed, setFailed] = useState(false);
   if (!item.imageUrl || failed) {
     return (
-      <Box sx={{ alignItems: "center", bgcolor: "action.hover", display: "flex", height: 150, justifyContent: "center", width: "100%" }}>
+      <Box sx={{ alignItems: "center", bgcolor: "action.hover", display: "flex", height: "100%", justifyContent: "center", width: "100%" }}>
         <CategoryOutlinedIcon color="disabled" sx={{ fontSize: 64 }} />
       </Box>
     );
@@ -303,7 +279,7 @@ function CatalogImage({ item }: { item: CatalogItem }) {
       loading="lazy"
       onError={() => setFailed(true)}
       src={item.imageUrl}
-      sx={{ display: "block", height: 150, objectFit: "contain", width: "100%" }}
+      sx={{ display: "block", height: "100%", objectFit: "contain", width: "100%" }}
     />
   );
 }
@@ -337,5 +313,5 @@ function CartDialog({ error, request, busy, online, onClose, onEdit, onRemove, o
 function RequestHistory({ history, loading, onOpen, language, t }: { history: RequestList | null; loading: boolean; onOpen: (id: string) => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
   if (loading && !history) return <LoadingState title={t("loadingTitle")} message={t("requisitionLoading")} />;
   if (!history?.data.length) return <SectionCard><EmptyState title={t("requestsEmpty")} message={t("requestsEmptyHint")} /></SectionCard>;
-  return <SectionCard title={t("myRequests")}><DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("requestNumber")}</TableCell><TableCell>{t("branch")}</TableCell><TableCell>{t("status")}</TableCell><TableCell>{t("cart")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{history.data.map((entry) => <TableRow key={entry.id}><TableCell>{entry.requestNumber}</TableCell><TableCell>{localized({ nameAr: entry.branch.nameAr, nameEn: entry.branch.nameEn ?? entry.branch.nameAr }, language)}</TableCell><TableCell><Chip label={t(entry.status === "ready" ? "request_ready" : entry.status)} size="small" /></TableCell><TableCell>{entry.activeLineCount}</TableCell><TableCell align="right"><Button onClick={() => onOpen(entry.id)} size="small">{t("open")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid></SectionCard>;
+  return <SectionCard title={t("myRequests")}><DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("requestNumber")}</TableCell><TableCell>{t("branch")}</TableCell><TableCell>{t("status")}</TableCell><TableCell>{t("cart")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{history.data.map((entry) => <TableRow key={entry.id}><TableCell>{entry.requestNumber}</TableCell><TableCell>{branchName(entry.branch, language)}</TableCell><TableCell><Chip label={t(entry.status === "ready" ? "request_ready" : entry.status)} size="small" /></TableCell><TableCell>{entry.activeLineCount}</TableCell><TableCell align="right"><Button onClick={() => onOpen(entry.id)} size="small">{t("open")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid></SectionCard>;
 }

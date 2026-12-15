@@ -24,7 +24,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "prompt",
-      includeAssets: ["manifest-ar.webmanifest"],
+      includeAssets: ["manifest-ar.webmanifest", "al-malqa.jpg"],
       manifest: {
         id: "/",
         name: brandTitle("en"),

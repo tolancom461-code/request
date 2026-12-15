@@ -19,10 +19,10 @@ const collectionQuery = z.object({
 });
 const statusSchema = z.object({ status: recordStatus });
 const nonEmptyPatch = <T extends z.ZodRawShape>(shape: T) => z.object(shape).partial().refine((value) => Object.keys(value).length > 0, "At least one field is required.");
-const branchSchema = z.object({ code: z.string().trim().min(1).max(50), nameAr: z.string().trim().min(1).max(200), nameEn: z.string().trim().min(1).max(200) });
+const branchSchema = z.object({ code: z.string().trim().min(1).max(50), nameAr: z.string().trim().min(1).max(200), nameEn: z.string().trim().min(1).max(200), nameUr: z.string().trim().min(1).max(200).nullable().optional() });
 const supplierSchema = z.object({ supplierCode: z.string().trim().min(1).max(80), supplierName: z.string().trim().min(1).max(200), taxNumber: z.string().trim().min(1).max(100).nullable().optional() });
 const unitSchema = z.object({ code: z.string().trim().min(1).max(40), nameAr: z.string().trim().min(1).max(100), nameEn: z.string().trim().min(1).max(100).nullable().optional() });
-const categorySchema = z.object({ code: z.string().trim().min(1).max(50), nameAr: z.string().trim().min(1).max(200), nameEn: z.string().trim().min(1).max(200).nullable().optional() });
+const categorySchema = z.object({ code: z.string().trim().min(1).max(50), nameAr: z.string().trim().min(1).max(200), nameEn: z.string().trim().min(1).max(200).nullable().optional(), nameUr: z.string().trim().min(1).max(200).nullable().optional() });
 const optionalEmail = z.preprocess((value) => value === "" ? null : value, z.string().trim().email().max(320).nullable().optional());
 const userSchema = z.object({ username: z.string().trim().min(3).max(100), email: optionalEmail, status: recordStatus.optional() });
 const createUserSchema = userSchema.extend({ password: z.string().min(12).max(256), roleIds: z.array(idSchema).min(1).max(20), branchIds: z.array(idSchema).max(500) });
@@ -41,6 +41,15 @@ export class AdminController {
 
   @Get("branches") branches(@Query() query: unknown) { return this.admin.listBranches(this.query(query)); }
   @Post("branches") createBranch(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createBranch(branchSchema.parse(body), this.actor(request)); }
+  @Get("branches/:id/pos") branchPos(@Param("id") id: string) { return this.admin.getBranchPos(this.id(id)); }
+  @Patch("branches/:id/pos") saveBranchPos(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) {
+    const input = z.object({
+      revision: z.number().int().min(0),
+      categoryOrder: z.array(idSchema).max(500),
+      logoDataUrl: z.string().max(350000).nullable(),
+    }).strict().parse(body);
+    return this.admin.saveBranchPos(this.id(id), input, this.actor(request));
+  }
   @Get("branches/:id") branch(@Param("id") id: string) { return this.admin.getBranch(this.id(id)); }
   @Patch("branches/:id") updateBranch(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateBranch(this.id(id), nonEmptyPatch(branchSchema.shape).parse(body), this.actor(request)); }
   @Post("branches/:id/status") branchStatus(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.setBranchStatus(this.id(id), statusSchema.parse(body), this.actor(request)); }

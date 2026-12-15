@@ -39,12 +39,14 @@ async function cleanup() {
     await prisma.requestItem.deleteMany({ where: { requestId: entry.id } });
     await prisma.requestRecord.delete({ where: { id: entry.id } });
   }
+  await prisma.auditLog.deleteMany({ where: { entityId: branchId, entityType: "branch" } });
   const owner = await prisma.user.findUnique({ where: { id: ownerId } });
   if (owner) {
     await prisma.userBranchScope.deleteMany({ where: { userId: ownerId } });
     await prisma.userRole.deleteMany({ where: { userId: ownerId } });
     await prisma.user.delete({ where: { id: ownerId } });
   }
+  await prisma.auditLog.deleteMany({ where: { actorUserId: { in: (await prisma.user.findMany({where:{ username: "p5-pos-" + suffix }})).map(u => u.id) } } });
   const users = await prisma.user.findMany({ where: { email: { contains: suffix } } });
   for (const user of users) {
     await prisma.userBranchScope.deleteMany({ where: { userId: user.id } });
@@ -65,7 +67,7 @@ beforeAll(async () => {
   await prisma.$connect();
   suffix = crypto.randomUUID().slice(0, 8);
   const role = await prisma.role.findUniqueOrThrow({ where: { code: "branch_employee" } });
-  const branch = await prisma.branch.create({ data: { code: `P5-BR-${suffix}`, nameAr: "فرع طلب", nameEn: "Requisition Branch" } });
+  const branch = await prisma.branch.create({ data: { code: `P5-BR-${suffix}`, nameAr: "فرع طلب", nameEn: "Requisition Branch", nameUr: "درخواست برانچ" } });
   const other = await prisma.branch.create({ data: { code: `P5-OTHER-${suffix}`, nameAr: "فرع آخر", nameEn: "Other Branch" } });
   branchId = branch.id;
   otherBranchId = other.id;
@@ -105,6 +107,8 @@ describe("Phase 5 branch requisition workflow", () => {
   it("TC-P5-01 enforces authentication, permission, branch scope, requestable catalog and supplier secrecy", async () => {
     expect((await request(app.getHttpServer()).get(url(`/requisition/branches/${branchId}/categories`))).status).toBe(401);
     expect((await request(app.getHttpServer()).get(url(`/requisition/branches/${branchId}/categories`)).set("Cookie", otherCookie)).status).toBe(403);
+    const branches = await request(app.getHttpServer()).get(url("/requisition/branches")).set("Cookie", ownerCookie);
+    expect(branches.body).toMatchObject([{ id: branchId, nameUr: "درخواست برانچ" }]);
     const categories = await request(app.getHttpServer()).get(url(`/requisition/branches/${branchId}/categories`)).set("Cookie", ownerCookie);
     expect(categories.status).toBe(200);
     expect(categories.body[0].id).toBe(categoryId);
@@ -199,5 +203,59 @@ describe("Phase 5 branch requisition workflow", () => {
     expect(resubmitted.status).toBe(201);
     expect(resubmitted.body.status).toBe(RequestStatus.pending_approval);
     expect(resubmitted.body.submittedAt).toBe(initialSubmittedAt);
+  });
+
+  it("limits POS configuration to admins, preserves branch order, counts only available items and rejects stale changes", async () => {
+    const admin = await prisma.user.create({ data: { username: "p5-pos-" + suffix, email: "p5-pos-" + suffix + "@example.test", passwordHash: await argon2.hash(password) } });
+    const role = await prisma.role.findUniqueOrThrow({ where: { code: "system_admin" } });
+    await prisma.userRole.create({ data: { userId: admin.id, roleId: role.id } });
+    const session = await login(admin.username);
+    const server = app.getHttpServer();
+    const path = url("/admin/branches/" + branchId + "/pos");
+    const base = url("/requisition/branches/" + branchId);
+    const view = () => request(server).get(base + "/categories?view=pos").set("Cookie", ownerCookie);
+    const save = (body: object) => request(server).patch(path).set(mutate(session.cookie, session.csrf)).send(body);
+    expect((await request(server).get(path).set("Cookie", ownerCookie)).status).toBe(403);
+    expect((await request(server).get(base + "/categories?view=pos").set("Cookie", otherCookie)).status).toBe(403);
+    expect((await view()).body).toMatchObject({ categories: [{ id: categoryId, itemCount: 1 }], popularCount: 0, logoDataUrl: null });
+    const second = await prisma.category.create({ data: { code: "P5-CAT-" + suffix + "-2", nameAr: "مشروبات", nameUr: "مشروبات" } });
+    const source = await prisma.itemUnit.findUniqueOrThrow({ where: { id: itemUnitId }, include: { item: true } });
+    const item = await prisma.item.create({ data: { categoryId: second.id, sku: "P5-SKU-" + suffix + "-2", nameAr: "ماء", defaultSupplierId: source.item.defaultSupplierId } });
+    await prisma.branchItem.create({ data: { branchId, itemId: item.id } });
+    expect((await view()).body.categories).toHaveLength(1);
+    await prisma.itemUnit.create({ data: { itemId: item.id, unitId: source.unitId, conversionFactorToBase: 1, isBaseUnit: true, activeBaseItemId: item.id } });
+    const body = { revision: 0, categoryOrder: [second.id, categoryId], logoDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
+    expect((await request(server).patch(path).set(mutate(ownerCookie, ownerCsrf)).send(body)).status).toBe(403);
+    expect((await save({ ...body, logoDataUrl: "data:image/svg+xml;base64,Zm9v" })).status).toBe(400);
+    expect((await save({ ...body, categoryOrder: [categoryId, categoryId] })).status).toBe(409);
+    expect((await save({ ...body, categoryOrder: [categoryId, crypto.randomUUID()] })).status).toBe(409);
+    expect((await save(body)).status).toBe(200);
+    expect((await save(body)).status).toBe(409);
+    expect((await view()).body).toMatchObject({ logoDataUrl: body.logoDataUrl, categories: [
+      { id: second.id, itemCount: 1, nameUr: "مشروبات" }, { id: categoryId, itemCount: 1 },
+    ] });
+    const other = await request(server).get(url("/requisition/branches/" + otherBranchId + "/categories?view=pos")).set("Cookie", otherCookie);
+    expect(other.body).toMatchObject({ categories: [], logoDataUrl: null, popularCount: 0 });
+    expect((await save({ ...body, revision: 1, logoDataUrl: null })).status).toBe(200);
+    expect((await view()).body.logoDataUrl).toBeNull();
+  });
+
+  it("includes only recent approved and still requestable products in branch popularity", async () => {
+    const server = app.getHttpServer();
+    const base = url("/requisition/branches/" + branchId);
+    const popular = () => request(server).get(base + "/items?popular=1").set("Cookie", ownerCookie);
+    const draft = await request(server).post(url("/requisitions")).set(mutate(ownerCookie, ownerCsrf))
+      .send({ branchId, firstLine: { branchItemId, itemUnitId, requestedQuantity: "2" } });
+    expect(draft.status).toBe(201);
+    const where = { id: draft.body.id };
+    expect((await popular()).body.total).toBe(0);
+    await prisma.requestRecord.update({ where, data: { status: "approved", submittedAt: new Date(Date.now() - 91 * 86400000) } });
+    expect((await popular()).body.total).toBe(0);
+    await prisma.requestRecord.update({ where, data: { submittedAt: new Date() } });
+    expect((await popular()).body.data).toMatchObject([{ branchItemId }]);
+    const view = await request(server).get(base + "/categories?view=pos").set("Cookie", ownerCookie);
+    expect(view.body.popularCount).toBe(1);
+    await prisma.branchItem.update({ where: { id: branchItemId }, data: { status: "inactive" } });
+    expect((await popular()).body.total).toBe(0);
   });
 });

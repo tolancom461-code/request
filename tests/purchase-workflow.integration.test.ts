@@ -185,3 +185,39 @@ it("splits the approved quantity, issues one document per supplier, and uses act
     ],
   });
 });
+
+it("prices imported purchases in the requested unit, merges ROM and freezes the comparison on issue", async () => {
+  const number = "PD-" + suffix;
+  const vendor = await prisma.supplier.create({ data: { supplierCode: "D-" + suffix, supplierName: "Vendor " + suffix } });
+  await prisma.itemSupplier.create({ data: { itemId, supplierId: vendor.id } });
+  const party = await prisma.historicalEntity.create({ data: { kind: "supplier", sourceKey: randomUUID(), name: vendor.supplierName } });
+  for (const [i, status] of ["أمر شراء","مقفل","طلب عرض سعر","ملغي"].entries()) {
+    await prisma.historicalDocument.create({data:{
+      kind: "purchase", number: number + i, supplierId: party.id, sourceStatus: status, contentHash: randomUUID(),
+      documentDate: new Date("2026-01-0" + (i+1)),
+      lines: { create: { position: 1, sourceRow: i + 1, sourceName: "حليب", sourceCode: "MILK-" + suffix,
+        sourceUnit: (i === 0 ? "BOX-" : "PC-") + suffix, quantity: i === 0 ? 1 : 2,
+        unitCost: [60,14,70,99][i], taxLabel: "ضريبة مشتريات غير شاملة", issues: [], sourceData: {} } },
+    }});
+  }
+  const request = await order(2, "box");
+  const view = async () => (await app.inject({ url: request.url, headers: warehouse })).json();
+  const cost = async () => (await view()).lines[0].suppliers.find((s: { id: string }) => s.id === vendor.id);
+  expect(await cost()).toMatchObject({ lastCost: "84", averageCost: "66", historicalCount: 2, lastDocument: number + 1 });
+  const opening = await post("/api/v1/admin/item-setup/items/" + itemId + "/purchase-history/opening", {
+    purchases: [{operationId:randomUUID(), supplierId:vendor.id, itemUnitId:pieceId, quantity:"2", unitCost:"14", purchasedOn:"2026-01-02", invoiceReference:number+1}],
+  },admin);
+  expect(opening.statusCode).toBe(201);
+  expect(await cost()).toMatchObject({lastCost:"84", averageCost:"66",historicalCount:1});
+  const save = await post(request.url + "/plan", {expectedRevision:0,basis:"average",allocations:[{requestItemId:request.lineId,supplierId:vendor.id,quantity:"2"}]});
+  expect(save.json().allocations[0].estimatedUnitCost).toBe("66");
+  const issued = await post(request.url + "/issue", {expectedRevision:1});
+  const allocation = issued.json().allocations[0];
+  expect(allocation.estimatedUnitCost).toBe("66");
+  const receipt = await post(request.url + "/receipts", {operationId:randomUUID(),allocationId:allocation.id,quantity:"1",unitCost:"80",purchasedOn:"2026-01-03",invoiceReference:"INV-" + suffix});
+  expect(receipt.statusCode).toBe(201);
+  expect(await cost()).toMatchObject({ lastCost:"80",averageCost:"72", historicalCount:1 });
+  expect((await view()).allocations[0].estimatedUnitCost).toBe("66");
+  expect(await prisma.openingPurchase.count({where:{itemId,supplierId:vendor.id}})).toBe(1);
+  expect(await prisma.purchaseReceipt.count({where:{itemId,supplierId:vendor.id}})).toBe(1);
+});

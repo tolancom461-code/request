@@ -38,6 +38,7 @@ type PurchaseHistory = {
   comparisonScope?: "all-time-operational";
   unitCode: string;
   suppliers: Array<{
+    reference?: { cost: string; source: string };
     id: string;
     code: string;
     name: string;
@@ -234,6 +235,11 @@ export function ItemPurchaseHistory({
                 </Button>
               </Box>
             )}
+            {history.suppliers.map(supplier => supplier.reference && (!supplierId || supplierId === supplier.id) && (
+              <Typography key={supplier.id} variant="body2">
+                {supplier.name} · {t("purchasing.referencePrice", { cost: supplier.reference.cost, unit: history.unitCode, source: supplier.reference.source })}
+              </Typography>
+            ))}
             {Boolean(history.unitCode) && history.suppliers.some(supplier => supplier.lastCost != null || supplier.averageCost != null) && (
               <>
                 {history.comparisonScope === "all-time-operational" && <Typography variant="subtitle2">{t("setup.operationalPriceSummary")}</Typography>}
