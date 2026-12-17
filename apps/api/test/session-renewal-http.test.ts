@@ -31,8 +31,10 @@ const prisma = {
   }],
   serverSession: {
     findMany: async ({ where }: { where: { userId: string } }) => [...rows.values()].filter(row => row.userId === where.userId),
-    deleteMany: async ({ where }: { where: { userId: string } }) => {
-      for (const row of rows.values()) if (row.userId === where.userId) rows.delete(row.id);
+    deleteMany: async ({ where }: { where: { userId: string } | { id: string } }) => {
+      const before = rows.size;
+      for (const row of rows.values()) if ("id" in where ? row.id === where.id : row.userId === where.userId) rows.delete(row.id);
+      return { count: before - rows.size };
     },
     create: async ({ data }: { data: Stored }) => { rows.set(data.id, data); return data; },
     findUnique: async ({ where }: { where: { id: string } }) => rows.get(where.id) ?? null,
@@ -236,11 +238,21 @@ describe("Session renewal through protected HTTP requests", () => {
     expect(await sessions.get(idle.id)).toBeNull();
   });
 
+  it("does not acknowledge logout when session storage fails", async () => {
+    const session = await sessions.create("admin");
+    vi.spyOn(prisma.serverSession, "deleteMany").mockRejectedValueOnce(new Error("storage unavailable"));
+    const response = await app.inject({ method: "POST", url: "/session-probe/logout", headers: { cookie: `session=${session.id}`, origin: "http://localhost:5173", "x-csrf-token": session.csrfToken } });
+    expect(response.statusCode).toBe(500);
+    expect(rows.has(session.id)).toBe(true);
+  });
+
   it("clears the cookie on logout after the guard has renewed it", async () => {
+    const other = await sessions.create("admin");
     const session = await sessions.create("admin");
     const response = await app.inject({ method: "POST", url: "/session-probe/logout", headers: { cookie: `session=${session.id}`, origin: "http://localhost:5173", "x-csrf-token": session.csrfToken } });
     expect(response.statusCode).toBe(201);
     expect(response.cookies.filter(value => value.name === "session").at(-1)?.value).toBe("");
     expect(await sessions.get(session.id)).toBeNull();
+    expect(rows.has(other.id)).toBe(true);
   });
 });

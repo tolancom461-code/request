@@ -39,6 +39,44 @@ describe("Phase 10 rendered shell harness", () => {
     }));
   });
 
+  test.each([401, 503, 200])("retries logout with a fresh token instead of reopening the dashboard after HTTP %i without confirmation", async status => {
+    const { App } = await import("./App");
+    const user = userEvent.setup();
+    const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+    let tokens = 0;
+    const posts: RequestInit[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/auth/csrf")) return json({ csrfToken: "test-" + ++tokens });
+      if (String(input).endsWith("/auth/logout")) {
+        posts.push(init!);
+        return posts.length === 1 ? json({ message: "CSRF validation failed." }, status) : json({ success: true });
+      }
+      return normalFetch(input, init);
+    });
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(i18n.t("logoutRetryHint"));
+    expect(screen.queryByRole("button", { name: "Account" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("button", { name: "Sign in" });
+    expect(posts).toMatchObject(["test-1", "test-2"].map(token => ({ method: "POST", headers: { "x-csrf-token": token } })));
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/auth/me"))).toHaveLength(1);
+  });
+
+  test("already expired sessions go directly to login during logout", async () => {
+    const { App } = await import("./App");
+    const user = userEvent.setup();
+    const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => String(input).endsWith("/auth/csrf")
+      ? json({ message: "Authentication is required." }, 401) : normalFetch(input, init));
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    await screen.findByRole("button", { name: "Sign in" });
+    expect(screen.queryByText(i18n.t("logoutFailed"))).toBeNull();
+  });
+
   test("blocks empty login submission with a localized validation message", async () => {
     const { LoginScreen } = await import("./App");
     const submit = vi.fn(async () => undefined);

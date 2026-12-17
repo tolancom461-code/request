@@ -148,7 +148,8 @@ export class SessionService implements OnModuleDestroy {
       await this.connect();
       await this.redis.del(sessionKey(id));
     } else {
-      await this.prisma.serverSession.delete({ where: { id } }).catch(() => undefined);
+      // A concurrent logout is safe, but a storage failure must never look like success.
+      await this.prisma.serverSession.deleteMany({ where: { id } });
     }
   }
 

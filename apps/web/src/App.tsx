@@ -73,7 +73,7 @@ function RouteLoading() {
 }
 
 type ApiState = "checking" | "ready" | "unavailable";
-type AuthState = "checking" | "anonymous" | "authenticated" | "error";
+type AuthState = "checking" | "anonymous" | "authenticated" | "error" | "signingOut" | "logoutFailed";
 type SessionUser = { id: string; username: string; email: string | null; permissions?: string[] };
 
 const drawerWidth = 292;
@@ -158,7 +158,7 @@ export function LoginScreen({ error, busy, onSubmit }: { error: string | null; b
   );
 }
 
-function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: SessionUser; sessionError: string | null; onRetry: () => void; onLogout: () => Promise<void> }) {
+function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () => Promise<void> }) {
   const { i18n, t } = useTranslation();
   const theme = useTheme();
   const compact = useMediaQuery(theme.breakpoints.down("lg"), { noSsr: true });
@@ -292,7 +292,6 @@ function ApplicationShell({ user, sessionError, onRetry, onLogout }: { user: Ses
   );
 
   function renderWorkspace() {
-    if (sessionError) return <SectionCard><ErrorState action={<Button onClick={onRetry} startIcon={<RefreshOutlinedIcon />} variant="outlined">{t("retry")}</Button>} message={sessionError} title={t("sessionError")} /></SectionCard>;
     if (!activeRoute || !path) return <SectionCard><ErrorState message={t("noWorkspaceAccessDescription")} title={t("noWorkspaceAccess")} /></SectionCard>;
     const navigate = (next: string) => { window.location.hash = next; };
     switch (activeRoute.view) {
@@ -327,13 +326,11 @@ export function App() {
   const [state, setState] = useState<AuthState>("checking");
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loginError, setLoginError] = useState<"invalidCredentials" | "loginThrottled" | "unavailable" | "sessionExpired" | "accountDisabled" | null>(null);
-  const [sessionError, setSessionError] = useState<"sessionError" | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const loadSession = useCallback(async () => {
     clearPages();
     setState("checking");
-    setSessionError(null);
     try {
       const response = await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin" });
       if (response.status === 401 || response.status === 403) {
@@ -349,7 +346,6 @@ export function App() {
       setState("authenticated");
     } catch {
       setState("error");
-      setSessionError("sessionError");
     }
   }, []);
 
@@ -364,7 +360,6 @@ export function App() {
     const expired = (event: Event) => {
       clearPages();
       setUser(null);
-      setSessionError(null);
       const disabled = (event as CustomEvent).detail?.disabled;
       setLoginError(previous => disabled || previous === "accountDisabled" ? "accountDisabled" : "sessionExpired");
       setState("anonymous");
@@ -415,7 +410,6 @@ export function App() {
     try {
       const result = await getJson<{ user: SessionUser }>("/api/v1/auth/login", { body: JSON.stringify({ username, password }), headers: { "Content-Type": "application/json" }, method: "POST" });
       if (Array.isArray(result?.user?.permissions)) {
-        setSessionError(null);
         setUser(result.user);
         clearPages();
         setState("authenticated");
@@ -431,19 +425,37 @@ export function App() {
   };
 
   const logout = async () => {
+    setState("signingOut");
+    setUser(null);
+    clearPages();
     try {
       const csrf = await getJson<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" });
-      await getJson<{ success: true }>("/api/v1/auth/logout", { headers: { "x-csrf-token": csrf.csrfToken }, method: "POST" });
-      clearPages();
-      setUser(null);
+      if (!csrf?.csrfToken) throw new Error("Missing CSRF token");
+      const result = await getJson<{ success: true }>("/api/v1/auth/logout", { headers: { "x-csrf-token": csrf.csrfToken }, method: "POST" });
+      if (result?.success !== true) throw new Error("Unconfirmed logout");
       setState("anonymous");
     } catch {
-      setSessionError("sessionError");
+      // An authentication failure may already have ended the session.
+      setState(current => current === "signingOut" ? "logoutFailed" : current);
     }
   };
 
   if (state === "checking") return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><LoadingState message={t("loadingDescription")} title={t("loadingTitle")} /></Box></Box>;
   if (state === "anonymous") return <LoginScreen busy={submitting} error={loginError ? t(loginError) : null} onSubmit={submitLogin} />;
-  if (state === "error" || !user) return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><SectionCard><ErrorState action={<Button onClick={() => void loadSession()} variant="contained">{t("retry")}</Button>} message={t(sessionError ?? "sessionError")} title={t("sessionError")} /></SectionCard></Box></Box>;
-  return <ApplicationShell onLogout={logout} onRetry={() => void loadSession()} sessionError={sessionError ? t(sessionError) : null} user={user} />;
+  if (state === "authenticated" && user) return <ApplicationShell onLogout={logout} user={user} />;
+  const failedLogout = state === "logoutFailed";
+  return (
+    <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}>
+      <Box sx={{ maxWidth: 520, width: "100%" }}>
+        {state === "signingOut" ? <Typography role="status">{t("signingOut")}</Typography> :
+          <SectionCard>
+            <ErrorState
+              title={t(failedLogout ? "logoutFailed" : "sessionError")}
+              message={t(failedLogout ? "logoutRetryHint" : "sessionRetryHint")}
+              action={<Button onClick={() => void (failedLogout ? logout() : loadSession())} variant="contained">{t("retry")}</Button>}
+            />
+          </SectionCard>}
+      </Box>
+    </Box>
+  );
 }
