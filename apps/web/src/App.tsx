@@ -76,7 +76,6 @@ type ApiState = "checking" | "ready" | "unavailable";
 type AuthState = "checking" | "anonymous" | "authenticated" | "error" | "signingOut" | "logoutFailed";
 type SessionUser = { id: string; username: string; email: string | null; permissions?: string[]; roles?: string[] };
 
-const drawerWidth = 292;
 const workspaceIcons = {
   dashboard: DashboardOutlinedIcon,
   requisitions: ShoppingCartOutlinedIcon,
@@ -175,6 +174,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const { allowedRoutes, activeRoute, path } = resolveWorkspaceAccess(requestedPath, permissions);
   const branchOnly = user.roles?.includes("branch_employee") && allowedRoutes.length === 1 && activeRoute?.view === "requisitions";
   const sidebarTools = branchOnly && !compact;
+  const drawerWidth = sidebarTools ? 228 : 292;
   const title = t(activeRoute?.key ?? "workspace");
   const serviceOnline = online && apiState !== "unavailable";
 
@@ -236,13 +236,13 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
 
   const accountTools = <>
     <Phase8NotificationButton online={serviceOnline} />
-    <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>
-    <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34 }}>{user.username.slice(0, 1).toUpperCase()}</Avatar></IconButton>
+    {!sidebarTools && <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>}
+    <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34, fontSize: sidebarTools ? 14 : undefined }}>{user.username.slice(0, sidebarTools ? 3 : 1).toUpperCase()}</Avatar></IconButton>
   </>;
   const connection = <StatusChip online={serviceOnline} label={serviceOnline ? t("onlineStatus") : t("offlineStatus")} />;
   const drawer = (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      <Toolbar sx={{ gap: 1.25 }}>
+      <Toolbar sx={{ gap: 1.25, ...(sidebarTools && { px: { lg: 1.75 }, py: 1.5 }) }}>
         <Avatar sx={{ bgcolor: "primary.main", fontSize: 12, fontWeight: 800, flexShrink: 0 }}>{brand.englishShortName}</Avatar>
         <Box sx={{ minWidth: 0, py: 1 }}><Typography component="p" sx={{ fontWeight: 800 }}>{t("brandShortName")}</Typography><Typography color="text.secondary" variant="caption" sx={{ display: "block", lineHeight: 1.6 }}>{t("title")}</Typography></Box>
       </Toolbar>
@@ -251,7 +251,6 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
         <div ref={setBranchSlot} />
         <Box sx={{ display: "grid", justifyItems: "center", gap: 1, py: 1.5 }}>
           {connection}
-          {sidebarTools && <Box sx={{ display: "flex", gap: 1.5, alignItems: "center" }}>{accountTools}</Box>}
         </Box>
         <Divider />
       </>}
@@ -262,6 +261,19 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
           {renderNavigation(true)}
         </>}
       </List>
+      {sidebarTools && <Box sx={{ mt: "auto", p: 2 }}>
+        <Divider />
+        <Box role="group" aria-label={t("language")} sx={{ display: "flex", my: 1.5, p: .5, bgcolor: "background.default", borderRadius: 2 }}>
+          {(["ar", "en", "ur"] as const).map(code => (
+            <Button key={code} lang={code} aria-pressed={locale === code}
+              sx={{ flex: 1, minWidth: 0, fontSize: 12, px: .5, bgcolor: locale === code ? "background.paper" : undefined }}
+              onClick={() => void i18n.changeLanguage(code)}>
+              {{ ar: "العربية", en: "EN", ur: "اردو" }[code]}
+            </Button>
+          ))}
+        </Box>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>{accountTools}</Box>
+      </Box>}
     </Box>
   );
 
@@ -299,7 +311,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
       <Box sx={{ flexGrow: 1, marginLeft: { lg: `${drawerWidth}px` }, minWidth: 0 }}>
       <PageContainer>
         {!sidebarTools && <Toolbar />}
-        <Box id="dashboard" sx={{ maxWidth: 1220, mx: "auto" }}>
+        <Box id="dashboard" sx={{ maxWidth: activeRoute?.view === "requisitions" ? "none" : 1220, mx: "auto" }}>
           {activeRoute && activeRoute.key !== "requisitions" && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
           {!online && <OfflineNotice message={t("offlineBanner")} />}
           <Suspense fallback={<RouteLoading />}>

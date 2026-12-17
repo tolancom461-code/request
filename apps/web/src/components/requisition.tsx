@@ -4,7 +4,8 @@ import SearchIcon from "@mui/icons-material/Search";
 import AddIcon from "@mui/icons-material/Add";
 import { PAGE_SIZE, PageNav, PageProgress, invalidatePages, useSearchTerm, usePage, usePageData } from "../data-pages";
 import { DataGrid } from "./data-grid";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import useMediaQuery from "@mui/material/useMediaQuery";
 import { createPortal } from "react-dom";
 import { resolveLocale } from "../theme";
 import { useTranslation } from "react-i18next";
@@ -17,6 +18,7 @@ import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
 import { BusyButton, EmptyState, LoadingState, SectionCard } from "./foundation";
 
 import { useCartSync, type Branch, type CatalogItem, type CatalogPage, type ItemUnit, type RequestLine, type RequestDetail, type ApiError } from "./cart-sync";
+const POS_PAGE_SIZE = 18;
 type RequestList = { page: number; pageSize: number; total: number; data: Array<{ id: string; requestNumber: string; branch: Branch; status: RequestDetail["status"]; submittedAt: string | null; activeLineCount: number; rowVersion: number }> };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -89,7 +91,7 @@ export function RequisitionPage({ online, sidebarTarget, actor }: { actor?: stri
 
   const term = useSearchTerm(search);
   const locale = resolveLocale(i18n.language);
-  const params = new URLSearchParams({ pageSize: String(PAGE_SIZE), locale });
+  const params = new URLSearchParams({ pageSize: String(POS_PAGE_SIZE), locale });
   if (term) params.set("search", term);
   if (categoryId === "popular") params.set("popular", "1");
   const categoryPath = categoryId === "all" || categoryId === "popular" ? "" : "/categories/" + categoryId;
@@ -100,7 +102,7 @@ export function RequisitionPage({ online, sidebarTarget, actor }: { actor?: stri
   const items = catalog.data;
   useEffect(() => {
     if (items && catalogPage > 1 && !items.data.length) {
-      setCatalogPage(Math.max(1, Math.ceil(items.total / PAGE_SIZE)));
+      setCatalogPage(Math.max(1, Math.ceil(items.total / POS_PAGE_SIZE)));
     }
   }, [items, catalogPage]);
 
@@ -250,100 +252,119 @@ export function RequisitionPage({ online, sidebarTarget, actor }: { actor?: stri
     } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); }
     finally { setDiscardOpen(false); setBusy(false); }
   };
-  const grouped = categoryId === "all" && !term;
+  const mobile = useMediaQuery("(max-width:760px)", { noSsr: true });
+  const laptop = useMediaQuery("(min-width:1200px) and (max-height:940px)", { noSsr: true });
+  const content = useRef<HTMLDivElement>(null);
+  const scrollToCatalog = () => content.current?.scrollIntoView?.({ block: "start" });
+  const filters = activeTab === "catalog" && branchId && pos && (
+    <PosCategories key={branchId} mobile={mobile} categories={categories} popularCount={popularCount}
+      value={categoryId} onSelect={id => {
+        setSearch("");
+        setCategoryId(id);
+        setCatalogPage(1);
+        scrollToCatalog();
+      }} />
+  );
+  const categoryNames = new Map(categories.map(c => [c.id, localized(c, i18n.language)]));
+  const groups = categoryId === "all" && !term
+    ? [...new Set(items?.data.map(item => item.categoryId))].filter(id => categoryNames.has(id))
+    : [];
 
   return (
     <Box className={sidebarTarget !== undefined ? "pos-branch-workspace" : undefined}>
       {sidebarTarget === undefined ? activeTab === "catalog" && banner :
         sidebarTarget && createPortal(<div className="pos-sidebar-brand">{banner}</div>, sidebarTarget)}
-      <div className="pos-tools">
-        <Typography component="h1" sx={{ fontWeight: 900 }} variant="h6">{t("requisitions")}</Typography>
-        <Button disabled={busy || blocked} onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />}>
-          {activeTab === "catalog" ? t("myRequests") : t("catalog")}
-        </Button>
-        {!cartOpen && indicator}
-        <Badge badgeContent={activeLines.length} color="secondary">
-          <Button disabled={!request || busy} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="contained">{t("cart")}</Button>
-        </Badge>
-      </div>
-      {!cartOpen && !selection && !editingLine && syncError}
-      {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}
-      {error && !cartOpen && !selection && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-      {(historyList.error || catalog.error || branchList.error || categoryList.error) && <Alert severity="error">{t("requisitionLoadFailed")}</Alert>}
-      {activeTab === "history" ? <>
-        <TextField fullWidth sx={{mt:1,mb:2}} label={t("search")} value={historySearch} onChange={e=>setHistorySearch(e.target.value)} />
-        <RequestHistory history={history} language={i18n.language} loading={historyList.loading} onOpen={openHistory} t={t} /><PageNav total={history?.total ?? 0} page={historyPage} onChange={setHistoryPage} /></> : <>
-        <Box sx={{ display: "grid", gap: 1.5, pt: 1, gridTemplateColumns: { sm: singleBranch ? "1fr" : "minmax(0, 2fr) minmax(0, 3fr)" } }}>
-            {!singleBranch && (
-              <FormControl>
-                <InputLabel id="requisition-branch">{t("branch")}</InputLabel>
-                <Select
-                  label={t("branch")}
-                  labelId="requisition-branch"
-                  disabled={busy || !online || blocked}
-                  onChange={(event) => changeBranch(event.target.value)}
-                  value={branchId}
-                >
-                  <MenuItem value="">{t("selectBranch")}</MenuItem>
-                  {branches.map((branch) => (
-                    <MenuItem key={branch.id} value={branch.id}>
-                      {branch.code} · {branchName(branch, i18n.language)}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            )}
-            <TextField
-              disabled={!branchId || !online} label={t("searchCatalog")} type="text"
-              slotProps={{ input: { endAdornment: <InputAdornment position="end"><SearchIcon /></InputAdornment> }, htmlInput: { maxLength: 160 } }}
-              onChange={event => { setCategoryId("all"); setSearch(event.target.value); }}
-              value={search}
-            />
-        </Box>
-        {branchList.loading ? <PageProgress /> : !branchId ? (
-          <SectionCard><EmptyState title={t("selectBranch")} message={t("selectBranchHint")} /></SectionCard>
-        ) : <>
-          {categoryList.loading ? <PageProgress /> : pos && <PosCategories key={branchId}
-            categories={categories} popularCount={popularCount} value={categoryId}
-            onSelect={id => { setSearch(""); setCategoryId(id); }} />}
-          <div className="pos-results">
-            <Typography component="h2" sx={{ fontWeight: 800 }}>
-              {term ? t("posMatches") : categoryId === "popular" ? t("posPopular") :
-                categoryId === "all" ? t("items") : categories.filter(c => c.id === categoryId).map(c => localized(c, i18n.language))}
-            </Typography>
-            {items && <Typography color="text.secondary" variant="body2">{t("records", { count: items.total })}</Typography>}
+      <div className="pos-layout">
+        {!mobile && filters}
+        <div className="pos-content" ref={content}>
+          <div className="pos-tools">
+            <Typography component="h1" sx={{ fontWeight: 900 }} variant="h6">{t("requisitions")}</Typography>
+            <Button variant="outlined" disabled={busy || blocked} onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />}>
+              {activeTab === "catalog" ? t("myRequests") : t("catalog")}
+            </Button>
+            {!cartOpen && indicator}
+            <Badge badgeContent={activeLines.length} color="secondary">
+              <Button disabled={!request || busy} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="contained">{t("cart")}</Button>
+            </Badge>
           </div>
-          {!pos ? null : catalog.loading ? <PageProgress /> : !items?.data.length ? (
-            !catalog.error && online && <SectionCard><EmptyState title={t("catalogEmpty")} message={t("catalogEmptyHint")} /></SectionCard>
-          ) : <>
-            <div className="pos-grid">
-              {items.data.map((item, index) => {
-                const inCart = cartIds.has(item.branchItemId);
-                const section = grouped && items.data[index - 1]?.categoryId !== item.categoryId
-                  ? categories.find(c => c.id === item.categoryId) : undefined;
-                return <Fragment key={item.branchItemId}>
-                {section && <h3 className="pos-group-title">{localized(section, i18n.language)}</h3>}
-                <Card variant="outlined" className="pos-card" data-selected={inCart}>
-                  <CardActionArea disabled={(!online && !item.units) || busy || hardFailure} onClick={() => void choose(item)} className="pos-product">
-                    <div className="pos-photo">
-                      <CatalogImage item={item} key={item.imageUrl} />
-                      {inCart && <span>{t("posInCart")}</span>}
-                    </div>
-                    <strong>{localized(item, i18n.language)}</strong>
-                    <span className="pos-sku" dir="ltr">{item.sku}</span>
-                    <span className="pos-unit">
-                      <span>{item.baseUnit && localized(item.baseUnit, i18n.language)}</span>
-                      <AddIcon aria-hidden="true" />
-                    </span>
-                  </CardActionArea>
-                </Card>
-                </Fragment>;
-              })}
-            </div>
-            <PageNav total={items.total} page={catalogPage} onChange={setCatalogPage} />
+          {!cartOpen && !selection && !editingLine && syncError}
+          {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}
+          {error && !cartOpen && !selection && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+          {(historyList.error || catalog.error || branchList.error || categoryList.error) && <Alert severity="error">{t("requisitionLoadFailed")}</Alert>}
+          {activeTab === "history" ? <>
+            <TextField fullWidth sx={{mt:1,mb:2}} label={t("search")} value={historySearch} onChange={e=>setHistorySearch(e.target.value)} />
+            <RequestHistory history={history} language={i18n.language} loading={historyList.loading} onOpen={openHistory} t={t} /><PageNav total={history?.total ?? 0} page={historyPage} onChange={setHistoryPage} /></> : <>
+            <Box sx={{ display: "grid", gap: 1.5, pt: 1, gridTemplateColumns: { sm: singleBranch ? "1fr" : "minmax(0, 2fr) minmax(0, 3fr)" } }}>
+                {!singleBranch && (
+                  <FormControl size={laptop ? "small" : "medium"}>
+                    <InputLabel id="requisition-branch">{t("branch")}</InputLabel>
+                    <Select
+                      label={t("branch")}
+                      labelId="requisition-branch"
+                      disabled={busy || !online || blocked}
+                      onChange={(event) => changeBranch(event.target.value)}
+                      value={branchId}
+                    >
+                      <MenuItem value="">{t("selectBranch")}</MenuItem>
+                      {branches.map((branch) => (
+                        <MenuItem key={branch.id} value={branch.id}>
+                          {branch.code} · {branchName(branch, i18n.language)}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                )}
+                <TextField size={laptop ? "small" : "medium"}
+                  disabled={!branchId || !online} label={t("searchCatalog")} type="text"
+                  slotProps={{ input: { endAdornment: <InputAdornment position="end"><SearchIcon /></InputAdornment> }, htmlInput: { maxLength: 160 } }}
+                  onChange={event => { setCategoryId("all"); setSearch(event.target.value); }}
+                  value={search}
+                />
+            </Box>
+            {branchList.loading ? <PageProgress /> : !branchId ? (
+              <SectionCard><EmptyState title={t("selectBranch")} message={t("selectBranchHint")} /></SectionCard>
+            ) : <>
+              {categoryList.loading ? <PageProgress /> : mobile && filters}
+              <div className="pos-results">
+                <div className="pos-headings">
+                  <Typography component="h2" sx={{ fontWeight: 800 }} className={groups.length ? "pos-sr-only" : undefined}>
+                    {term ? t("posMatches") : categoryId === "popular" ? t("posPopular") :
+                      categoryId === "all" ? t("items") : categoryNames.get(categoryId)}
+                  </Typography>
+                  {groups.map(id => <h3 key={id} className="pos-group-title">{categoryNames.get(id)}</h3>)}
+                </div>
+                {items && <Typography color="text.secondary" variant="body2">{t("records", { count: items.total })}</Typography>}
+              </div>
+              {!pos ? null : catalog.loading ? <PageProgress /> : !items?.data.length ? (
+                !catalog.error && online && <SectionCard><EmptyState title={t("catalogEmpty")} message={t("catalogEmptyHint")} /></SectionCard>
+              ) : <>
+                <div className="pos-grid">
+                  {items.data.map(item => {
+                    const inCart = cartIds.has(item.branchItemId);
+                    return <Card key={item.branchItemId} variant="outlined" className="pos-card" data-selected={inCart}>
+                      <CardActionArea disabled={(!online && !item.units) || busy || hardFailure} onClick={() => void choose(item)} className="pos-product">
+                        <div className="pos-photo">
+                          <CatalogImage item={item} key={item.imageUrl} />
+                          {inCart && <span>{t("posInCart")}</span>}
+                        </div>
+                        {groups.length > 1 && <span className="pos-item-category">{categoryNames.get(item.categoryId)}</span>}
+                        <strong>{localized(item, i18n.language)}</strong>
+                        <span className="pos-sku" dir="ltr">{item.sku}</span>
+                        <span className="pos-unit">
+                          <span>{item.baseUnit && localized(item.baseUnit, i18n.language)}</span>
+                          <AddIcon aria-hidden="true" />
+                        </span>
+                      </CardActionArea>
+                    </Card>;
+                  })}
+                </div>
+                <PageNav total={items.total} size={POS_PAGE_SIZE} page={catalogPage}
+                  onChange={next => { setCatalogPage(next); scrollToCatalog(); }} />
+              </>}
+            </>}
           </>}
-        </>}
-      </>}
+        </div>
+      </div>
       {selection && <QuantityDialog error={error} syncError={syncError} busy={busy || hardFailure} item={selection} language={i18n.language} onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
       {cartOpen && displayedRequest && <CartDialog error={error} blocked={blocked} syncNotice={<>{indicator}{syncError}</>} busy={busy || hardFailure} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={displayedRequest} t={t} />}
       {editingLine && <CartLineEditDialog error={correcting ? failure?.message ?? null : error} syncError={!correcting && syncError} busy={busy || (hardFailure && !correcting)} language={i18n.language} line={editingLine} onClose={() => { setError(null); setCorrecting(false); setEditingLine(null); }} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}

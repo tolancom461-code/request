@@ -37,149 +37,183 @@
 .pos-branch img { height: 64px; margin-bottom: 4px }
 .pos-branch img + strong { font-size: .85rem }
 .pos-sidebar-brand { padding: 16px 14px 0 }
-.pos-sidebar-brand .pos-banner { flex-direction: column }
-.pos-sidebar-brand .pos-banner > div { flex: none; margin: 0; padding: 18px 12px }
-.pos-sidebar-brand .pos-banner img { width: 100%; height: 76px }
-.pos-sidebar-brand .pos-branch {
-  border-inline-start: none;
-  border-block-start: 1px solid #dce7e2;
-  gap: 10px;
-  font-size: 1.1rem;
-}
-.pos-sidebar-brand .pos-branch img { height: 86px; margin: 0 }
+.pos-sidebar-brand .pos-banner { flex-direction: column; border: none; box-shadow: none; background: white }
+.pos-sidebar-brand .pos-banner::before { display: none }
+.pos-sidebar-brand .pos-banner > div { flex: none; margin: 0; padding: 10px 12px }
+.pos-sidebar-brand .pos-banner img { width: 100%; height: 70px }
+.pos-sidebar-brand .pos-branch { border-inline-start: none; gap: 8px; font-size: 1.1rem }
+.pos-sidebar-brand .pos-branch img { height: 70px; margin: 0 }
 .pos-sidebar-brand .pos-branch strong { font-size: 1rem }
-@media (min-width: 1200px) {
-  .pos-branch-workspace .pos-tools { top: var(--install-height, 0px); padding-block: 4px 10px }
+
+.pos-layout {
+  --pos-top: calc(64px + var(--install-height, 0px));
+  display: flex;
+  align-items: flex-start;
+  gap: clamp(12px, 1.4vw, 24px);
 }
-@media (max-width: 1199.95px) {
-  .pos-branch-workspace .pos-tools h1 { display: none }
-  .pos-branch-workspace .pos-tools { justify-content: space-between }
-}
-.pos-tools, .pos-results, .pos-unit {
+.pos-content { flex: 1; min-width: 0; scroll-margin-top: calc(var(--pos-top) + 12px) }
+.pos-tools, .pos-results, .pos-headings, .pos-unit {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 .pos-tools {
   position: sticky;
-  top: calc(64px + var(--install-height, 0px));
-  background: #f7faf9;
-  padding: 12px 6px;
+  top: var(--pos-top);
+  background: #f7faf8;
+  padding: 4px 4px 10px;
   z-index: 3;
   flex-wrap: wrap;
 }
-.pos-tools h1, .pos-results h2, .pos-unit span { margin-inline-end: auto }
-.pos-filters { margin-block: 6px 16px }
-.pos-category-header, .pos-category-header strong {
+.pos-tools h1, .pos-headings, .pos-unit span { margin-inline-end: auto }
+.pos-tools .MuiButton-outlined { background: white; border-color: #d7e5df }
+.pos-content .MuiOutlinedInput-root { background: white }
+@media (min-width: 1200px) {
+  .pos-branch-workspace .pos-layout { --pos-top: var(--install-height, 0px) }
+}
+@media (max-width: 1199.95px) {
+  .pos-branch-workspace .pos-tools h1 { display: none }
+  .pos-branch-workspace .pos-tools { justify-content: space-between }
+}
+
+.pos-filters {
+  position: sticky;
+  top: calc(var(--pos-top) + 12px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: clamp(202px, 17.4vw, 266px);
+  height: calc(100vh - var(--pos-top) - 36px);
+  height: calc(100dvh - var(--pos-top) - 36px);
+  background: white;
+  border: 1px solid #dfe9e5;
+  border-radius: 18px;
+  overflow: hidden;
+}
+.pos-category-header {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #edf1ef;
 }
-.pos-category-header { justify-content: space-between; margin-bottom: 4px }
-.pos-category-header strong { min-width: 0; overflow-wrap: anywhere }
-.pos-category-header button { min-height: 44px; flex: none; margin-inline-start: auto }
+.pos-category-header strong { margin-inline-end: auto }
+.pos-category-header button { background: #f4f8f6; color: #42665c }
+[dir="rtl"] .pos-category-header button svg { transform: scaleX(-1) }
 .pos-category-grid:not([hidden]) {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  grid-auto-rows: 1fr;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #ccdfd7 transparent;
 }
-.pos-category-grid button {
-  container-type: inline-size;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+.pos-category-grid button, button.pos-category-header {
+  display: flex;
   align-items: center;
-  gap: 3px 6px;
+  gap: 7px;
   min-width: 0;
-  min-height: 54px;
-  padding: 7px 9px;
+  min-height: clamp(45px, 6.2vh, 60px);
+  padding: 8px;
   cursor: pointer;
   background: white;
   color: #26463f;
-  border: 1px solid #dae7e2;
-  border-radius: 12px;
+  border: 0;
+  border-radius: 11px;
   font: inherit;
-  font-size: .875rem;
-  font-weight: 700;
+  font-size: clamp(.78rem, .93vw, .91rem);
+  font-weight: 600;
   text-align: start;
-  line-height: 1.55;
+  line-height: 1.65;
   overflow-wrap: anywhere;
-  scroll-margin-top: calc(150px + var(--install-height, 0px));
 }
-.pos-category-grid button:hover { border-color: #138569 }
-.pos-category-grid button:focus-visible { outline: 2px solid #097155; outline-offset: 2px }
-.pos-category-grid button[aria-pressed=true] { background: #086e57; border-color: #086e57; color: white }
-.pos-category-icon { font-size: 1.2rem; line-height: 1.2 }
+.pos-category-grid bdi { flex: 1 }
+.pos-category-grid button:hover { background: #eff7f3 }
+.pos-filters button:focus-visible { outline: 2px solid #097155; outline-offset: -2px }
+.pos-category-grid button[aria-pressed=true] { background: #08785d; color: white }
+.pos-category-icon { flex: none; width: 22px; text-align: center; font: 1.18rem/1.2 "Segoe UI Emoji", "Apple Color Emoji", sans-serif }
 .pos-category-count {
   flex: none;
-  white-space: nowrap;
   min-width: 23px;
   padding-inline: 5px;
-  font: 700 .78rem/23px Inter, sans-serif;
+  font: 600 .75rem/23px Inter, sans-serif;
   font-variant-numeric: tabular-nums;
   text-align: center;
-  border-radius: 8px;
-  background: #eaf5ee;
-  color: #135840;
+  border-radius: 7px;
+  background: #eff5f2;
+  color: #46665d;
 }
 .pos-category-grid button[aria-pressed=true] .pos-category-count { background: #ffffff29; color: white }
-[data-locale="ur"] .pos-category-grid button { line-height: 2.1 }
-/* The permanent drawer narrows the grid on smaller desktop screens. */
-@container (max-width: 143px) {
-  .pos-category-grid .pos-category-icon { grid-area: 1 / 1 }
-  .pos-category-grid .pos-category-count { grid-area: 1 / 3 }
-  .pos-category-grid bdi { grid-area: 2 / 1 / 3 / -1; text-align: center; font-size: .8125rem }
-}
-@media (max-width: 1099px) {
-  .pos-category-grid:not([hidden]) { grid-template-columns: repeat(4, minmax(0, 1fr)) }
-}
-@media (max-width: 699px) {
-  .pos-category-grid:not([hidden]) { gap: 6px }
-  .pos-category-grid button {
-    padding: 6px;
-    font-size: .8125rem;
-  }
-  .pos-category-header strong { font-size: .875rem; gap: 4px }
-  .pos-category-header button { font-size: .8125rem; padding-inline: 4px }
-  .pos-category-count { min-width: 21px; line-height: 21px }
-}
-@media (max-width: 599px) {
-  .pos-category-grid:not([hidden]) { grid-template-columns: repeat(3, minmax(0, 1fr)) }
-}
-@media (max-width: 379px) {
-  .pos-category-grid:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-}
-.pos-results { margin-block: 8px 12px }
-.pos-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill,minmax(min(100%,188px),1fr)) }
+.pos-filters[data-slim=true] { width: 70px }
+.pos-filters[data-slim=true] :is(.pos-category-header,.pos-category-grid button) { justify-content: center }
+.pos-filters[data-slim=true] .pos-category-grid :is(bdi,.pos-category-count) { display: none }
+[data-locale="ur"] .pos-category-grid button, [data-locale="ur"] .pos-product strong { line-height: 2.1 }
+
+.pos-results { margin-block: 16px 12px; flex-wrap: wrap }
+.pos-headings { flex-wrap: wrap; min-width: 0 }
+.pos-sr-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
 .pos-group-title {
-  grid-column: 1 / -1;
-  margin: 10px 0 0;
-  padding-inline-start: 10px;
+  margin: 0;
+  padding-inline-start: 9px;
   border-inline-start: 4px solid #087e63;
-  color: #0d5e50;
-  font-size: 1.05rem;
+  color: #123f37;
+  font-size: .98rem;
   font-weight: 700;
   overflow-wrap: anywhere;
 }
-.pos-group-title:first-child { margin-top: 0 }
-.pos-grid .pos-card { border-radius: 16px; box-shadow: 0 3px 10px #18372b08; border-color: #dfeae6; overflow: hidden }
+.pos-item-category { font-size: .71rem; color: #087459 }
+.pos-grid { display: grid; gap: clamp(8px, .8vw, 14px); grid-template-columns: repeat(6,minmax(0,1fr)) }
+.pos-grid .pos-card { border-radius: 15px; box-shadow: 0 2px 5px #18372b05; border-color: #dfeae6; overflow: hidden }
 .pos-grid .pos-card:hover, .pos-grid .pos-card[data-selected=true] { border-color: #128265 }
 .pos-grid .pos-product {
-  padding: 10px 12px 12px;
+  padding: clamp(7px, .7vw, 12px);
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   text-align: start;
-  gap: 5px;
+  gap: 3px;
   overflow-wrap: anywhere;
+  scroll-margin-block-start: calc(var(--pos-top) + 86px);
 }
-.pos-photo { height: clamp(128px,13vw,164px); position: relative; margin-bottom: 4px }
-.pos-photo > span { position: absolute; top: 0; inset-inline-start: 0; background: #086e57; color: white; border-radius: 9px; padding: 3px 8px; font-size: .77rem }
-.pos-product strong { font-size: 1rem; font-weight: 800; line-height: 1.5 }
-.pos-product .pos-sku { font-size: .76rem; color: #60736c; margin-bottom: 4px; align-self: flex-start }
-.pos-unit { margin-top: auto; color: #086e57; font-size: .87rem; font-weight: 700 }
-.pos-unit svg { width: 31px; height: 31px; background: #e9f6ef; border-radius: 10px; padding: 5px; flex: none }
+.pos-photo { height: clamp(78px, min(8vw, 11.5vh), 144px); position: relative; margin-bottom: 4px }
+.pos-photo > span { position: absolute; top: 0; inset-inline-start: 0; background: #086e57; color: white; border-radius: 9px; padding: 3px 6px; font-size: .72rem }
+.pos-product strong { font-size: clamp(.78rem, .96vw, 1rem); font-weight: 700; line-height: 1.6 }
+.pos-product .pos-sku { font: 500 .72rem/1.5 Inter, sans-serif; color: #62766e; align-self: flex-start; max-width: 100% }
+.pos-unit { margin-top: auto; color: #42665c; font-size: .77rem; font-weight: 600; gap: 3px }
+.pos-unit svg { width: 30px; height: 30px; background: #e9f6ef; color: #087459; border-radius: 10px; padding: 5px; flex: none }
+.pos-product:hover .pos-unit svg { background: #08785d; color: white }
+/* Keep the third row in reach on laptops, without clipping long product names. */
+@media (min-width: 1200px) and (max-height: 940px) {
+  .pos-layout { margin-top: -8px }
+  .pos-tools { padding-block: 0 4px }
+  .pos-results { margin-block: 9px }
+  .pos-grid { row-gap: 8px }
+  .pos-grid .pos-product { padding-block: 7px; gap: 2px }
+  .pos-photo {
+    height: clamp(64px, calc((100dvh - var(--install-height, 0px) - 531px) / 3), 105px);
+    margin-bottom: 2px;
+  }
+  .pos-unit svg { width: 27px; height: 27px; padding: 4px }
+}
+@media (max-width: 1199.95px) {
+  .pos-grid { grid-template-columns: repeat(4,minmax(0,1fr)) }
+}
+@media (max-width: 920px) {
+  .pos-grid { grid-template-columns: repeat(3,minmax(0,1fr)) }
+}
+@media (max-width: 760px) {
+  .pos-layout { display: block }
+  .pos-filters { position: static; width: 100%; height: auto; margin-top: 12px; border-radius: 14px }
+  button.pos-category-header { width: 100%; padding-inline: 13px; font-size: .84rem }
+  button.pos-category-header svg { margin-inline-start: auto }
+  .pos-category-grid:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); max-height: 48dvh; padding: 6px }
+  .pos-category-grid button { font-size: .75rem; gap: 4px; padding: 6px }
+  .pos-category-icon { width: 18px; font-size: 1rem }
+  .pos-category-count { min-width: 19px; padding-inline: 4px; font-size: .69rem }
+}
 .pos-order { list-style: none; padding: 0; margin: 6px 0 }
 .pos-order li { display: flex; gap: 6px; align-items: center; border-bottom: 1px solid #dce7e2; padding-block: 3px; cursor: grab }
 .pos-order li span:last-of-type { flex: 1; overflow-wrap: anywhere }
@@ -188,7 +222,8 @@
   .pos-banner > div { padding-inline: 7px; margin-block: 10px }
   .pos-banner img { height: 60px }
   .pos-branch img { height: 42px }
-  .pos-tools { top: calc(56px + var(--install-height, 0px)); padding-block: 10px; gap: 4px; justify-content: space-between }
+  .pos-layout { --pos-top: calc(56px + var(--install-height, 0px)) }
+  .pos-tools { padding-block: 10px; gap: 4px; justify-content: space-between }
   .pos-tools h1 { font-size: .96rem }
   .pos-tools button { font-size: .82rem; padding-inline: 9px }
   .pos-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px }

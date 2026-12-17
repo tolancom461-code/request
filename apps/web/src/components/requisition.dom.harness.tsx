@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
 import { cartKey, useCartSync } from "./cart-sync";
-import { PosSettingsDialog } from "./pos";
+import { PosCategories, PosSettingsDialog } from "./pos";
 import { RequisitionPage } from "./requisition";
 
 const branch = { id: "branch-dom", code: "BR-DOM", nameAr: "فرع الاختبار", nameEn: "DOM Branch", nameUr: "آزمائشی برانچ" };
@@ -45,6 +45,8 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(host.textContent).toContain("DOM Branch");
     expect(host.querySelectorAll(".pos-banner img")).toHaveLength(2);
     expect(container.querySelector(".pos-banner")).toBeNull();
+    expect(host.querySelector(".pos-filters")).toBeNull();
+    expect(container.querySelector(".pos-layout > .pos-filters + .pos-content")).toBeTruthy();
     unmount();
     expect(host.childElementCount).toBe(0);
   });
@@ -79,13 +81,16 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
     expect(grid.hidden).toBe(false);
     await user.click(toggle);
-    expect(grid.hidden).toBe(true);
+    expect(grid.hidden).toBe(false);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(nav.getAllByRole("button")).toHaveLength(1);
-    expect(nav.getByRole("strong").textContent).toContain(names[1] + "3");
+    expect(grid.closest("nav")?.dataset.slim).toBe("true");
+    expect(within(grid).getAllByRole("button")).toHaveLength(4);
+    expect(buttons[3]!.getAttribute("aria-label")).toBe(names[1] + " 3");
+    await user.click(buttons[2]!);
+    expect(buttons[2]!.getAttribute("aria-pressed")).toBe("true");
     await user.click(nav.getByRole("button", { name: i18n.t("posExpand") }));
     expect(grid.hidden).toBe(false);
-    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons[2]!.getAttribute("aria-pressed")).toBe("true");
     await user.type(screen.getByRole("textbox", { name: i18n.t("searchCatalog") }), "3");
     expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
     expect(buttons[3]!.getAttribute("aria-pressed")).toBe("false");
@@ -219,33 +224,55 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     }
   });
 
-  test("replaces 15 catalog cards per page and reuses the previous page", async () => {
+  test("mobile categories open above the catalog and close on selection", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(<PosCategories mobile categories={pos.categories} value="all" popularCount={0} onSelect={onSelect} />);
+    const toggle = screen.getByRole("button", { name: /All categories/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: /Drinks 3/ }));
+    expect(onSelect).toHaveBeenCalledWith("category-other");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("paginates 18 cards across categories without extra grid cells and keeps history at 15", async () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;
     const pages: number[] = [];
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (!String(input).includes("/items?")) return original(input, init);
-      const page = Number(new URL(String(input), "http://localhost").searchParams.get("page"));
+      const params = new URL(String(input), "http://localhost").searchParams;
+      expect(params.get("pageSize")).toBe("18");
+      const page = Number(params.get("page"));
       pages.push(page);
-      const data = Array.from({length: page === 1 ? 15 : 1}, (_, i) => ({
+      const data = Array.from({length: page === 1 ? 18 : 1}, (_, i) => ({
         sku: "SKU-" + page + "-" + i, branchItemId: page + "-" + i, nameEn: "Rice",
         categoryId: page === 1 && i < 10 ? "category-dom" : "category-other",
       }));
-      return json({ page, pageSize: 15, total: 16, data });
+      return json({ page, pageSize: 18, total: 19, data });
     });
     render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
-    await screen.findByText("SKU-1-14");
+    await screen.findByText("SKU-1-17");
+    expect(document.querySelectorAll(".pos-grid > .pos-card")).toHaveLength(18);
+    expect(document.querySelector(".pos-grid")?.children).toHaveLength(18);
+    expect(screen.getByText("1–18")).toBeTruthy();
     const headings = () => screen.getAllByRole("heading", { level: 3 }).map(h => h.textContent);
     expect(headings()).toEqual(["Ingredients", "Drinks"]);
     expect(pages).toEqual([1]);
     await user.click(screen.getByRole("button", { name: /page 2/i }));
     await screen.findByText("SKU-2-0");
+    expect(screen.getByText("19–19")).toBeTruthy();
     expect(headings()).toEqual(["Drinks"]);
     expect(screen.queryByText("SKU-1-0")).toBeNull();
     await user.click(screen.getByRole("button", { name: /page 1/i }));
     await screen.findByText("SKU-1-0");
     expect(headings()).toEqual(["Ingredients", "Drinks"]);
     expect(pages).toEqual([1, 2]);
+    await user.click(screen.getByRole("button", { name: i18n.t("myRequests") }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) =>
+      String(path).includes("/requisitions?page=1&pageSize=15"))).toBe(true));
+    expect(document.querySelector(".pos-filters")).toBeNull();
   });
 
   test("resumes a draft after viewing a submitted request instead of adding to history", async () => {

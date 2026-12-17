@@ -6,6 +6,8 @@ import ArrowDownward from "@mui/icons-material/ArrowDownward";
 import DragIndicator from "@mui/icons-material/DragIndicator";
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import ExpandLess from "@mui/icons-material/ExpandLess";
+import KeyboardDoubleArrowLeft from "@mui/icons-material/KeyboardDoubleArrowLeft";
+import KeyboardDoubleArrowRight from "@mui/icons-material/KeyboardDoubleArrowRight";
 import { PageProgress, usePageData } from "../data-pages";
 import "./pos.css";
 
@@ -33,11 +35,12 @@ export function PosBanner({ name, logo }: { name: string; logo?: string | null }
   </div>;
 }
 
-export function PosCategories({ categories, popularCount, value, onSelect }: {
+export function PosCategories({ categories, popularCount, value, onSelect, mobile }: {
+  mobile: boolean;
   categories: PosCategory[]; popularCount: number; value: string; onSelect: (id: string) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(!mobile);
   const gridId = useId();
   const entries = [
     { id: "all", name: t("allCategories"), icon: "▦", count: categories.reduce((sum, c) => sum + c.itemCount, 0) },
@@ -45,22 +48,25 @@ export function PosCategories({ categories, popularCount, value, onSelect }: {
     ...categories.map(c => ({ id: c.id, name: categoryName(c, i18n.language), icon: icon(c.code), count: c.itemCount })),
   ];
   const selected = entries.find(entry => entry.id === value) ?? entries[0]!;
-  return <nav className="pos-filters" aria-label={t("categories")}>
-    <div className="pos-category-header">
-      <strong>{expanded ? t("categories") : <>
-        <span aria-hidden="true">{selected.icon}</span>
-        <bdi>{selected.name}</bdi>
-        <span className="pos-category-count">{selected.count}</span>
-      </>}</strong>
-      <Button type="button" aria-controls={gridId} aria-expanded={expanded}
-        endIcon={expanded ? <ExpandLess /> : <ExpandMore />}
-        onClick={() => setExpanded(open => !open)}>
-        {t(expanded ? "posCollapse" : "posExpand")}
-      </Button>
-    </div>
-    <div id={gridId} className="pos-category-grid" hidden={!expanded}>
+  const toggle = t(expanded ? "posCollapse" : "posExpand");
+  return <nav className="pos-filters" aria-label={t("categories")} data-slim={!mobile && !expanded}>
+    {mobile ? <button className="pos-category-header" type="button" aria-controls={gridId}
+      aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
+      <span aria-hidden="true">{selected.icon}</span>
+      <bdi>{selected.name}</bdi>
+      <span className="pos-category-count">{selected.count}</span>
+      {expanded ? <ExpandLess /> : <ExpandMore />}
+    </button> : <div className="pos-category-header">
+      {expanded && <strong>{t("categories")}</strong>}
+      <IconButton size="small" aria-controls={gridId} aria-expanded={expanded} title={toggle}
+        aria-label={toggle} onClick={() => setExpanded(open => !open)}>
+        {expanded ? <KeyboardDoubleArrowLeft /> : <KeyboardDoubleArrowRight />}
+      </IconButton>
+    </div>}
+    <div id={gridId} className="pos-category-grid" hidden={mobile && !expanded}>
       {entries.map(entry => <button key={entry.id} type="button" aria-pressed={value === entry.id}
-        onClick={() => onSelect(entry.id)}>
+        aria-label={entry.name + " " + entry.count} title={entry.name + " · " + entry.count}
+        onClick={() => { if (mobile) setExpanded(false); onSelect(entry.id); }}>
         <span className="pos-category-icon" aria-hidden="true">{entry.icon}</span>
         <bdi>{entry.name}</bdi>
         <span className="pos-category-count">{entry.count}</span>
