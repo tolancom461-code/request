@@ -1,3 +1,4 @@
+import { supplierDisplayCode } from "../request-display";
 import { branchName, type BranchNames } from "../branch-name";
 import { usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, normalizeSearch } from "../data-pages";
 import { DataGrid } from "./data-grid";
@@ -123,6 +124,39 @@ function DashboardView({ dashboard, locale, t, statusRows }: { dashboard: Dashbo
   </Box>;
 }
 
+type SupplierTotals = {
+  supplierId?: string; name?: string; code?: string; requestedBaseQuantity?: string;
+  purchasedBaseQuantity?: string; snapshot?: string; totalBaseQuantity?: string;
+};
+
+function WarehouseSuppliers({ rows }: { rows: SupplierTotals[] }) {
+  const { t } = useTranslation();
+  const [page, setPage] = usePage(JSON.stringify(rows.map(row => row.supplierId ?? row.snapshot)));
+  if (!rows.length) return null;
+  return <Box sx={{ mt: 2 }}>
+    <Typography component="h3" variant="subtitle1">{t("report.column.suppliers")}</Typography>
+    <DataGrid><Table aria-label={t("report.column.suppliers")} size="small">
+      <TableHead><TableRow>
+        <TableCell>{t("supplier")}</TableCell>
+        <TableCell>{t("report.requestedBase")}</TableCell>
+        <TableCell>{t("report.purchasedBase")}</TableCell>
+      </TableRow></TableHead>
+      <TableBody>{rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(row =>
+        <TableRow key={row.supplierId ?? row.snapshot}>
+          <TableCell>{row.name ?? row.snapshot}
+            {row.code && <Typography component="div" variant="caption" title={row.code}>
+              <bdi>{supplierDisplayCode(row.code)}</bdi>
+            </Typography>}
+          </TableCell>
+          <TableCell>{row.requestedBaseQuantity ?? row.totalBaseQuantity ?? "—"}</TableCell>
+          <TableCell>{row.purchasedBaseQuantity ?? "—"}</TableCell>
+        </TableRow>
+      )}</TableBody>
+    </Table></DataGrid>
+    <PageNav page={page} total={rows.length} onChange={setPage} />
+  </Box>;
+}
+
 function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record<string, unknown>>; locale: string; t: (key: string, options?: Record<string, unknown>) => string }) {
   if (!data.length) return <Box sx={{ p: 3 }}><EmptyState message={t("report.emptyDescription")} title={t("report.empty")} /></Box>;
   const columns: Record<Exclude<TabKey, "dashboard">, string[]> = {
@@ -132,7 +166,7 @@ function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record
     suppliers: ["supplierSnapshot", "associatedRequestCount", "activeLineCount", "totalBaseQuantity", "currentStatusDistribution", "branches"],
     "status-lifecycle": ["currentStatusDistribution", "transitionEventCounts", "approvalCycleEventCount", "averageApprovalCycleMinutes", "averageWarehouseProcessingMinutes", "funnel"],
     approvals: ["decisionCounts", "byManager", "byBranch"],
-    warehouse: ["counts", "averageWarehouseCycleMinutes", "branches", "suppliers", "items"],
+    warehouse: ["counts", "averageWarehouseCycleMinutes", "branches", "items"],
   };
   const rows = tab === "requests" || tab === "branches" || tab === "items" || tab === "suppliers" ? data : [Array.isArray(data) ? (data[0] ?? {}) : data];
   const headings = columns[tab as Exclude<TabKey, "dashboard">];
@@ -147,7 +181,6 @@ function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record
       const detail = row.totalBaseQuantity ?? row.requestCount;
       return `${asString(row.code)} · ${asString(detail)}`;
     }).join(" · ");
-    if (key === "suppliers" && Array.isArray(value)) return value.map((entry) => `${asString((entry as { snapshot?: unknown }).snapshot)} · ${asString((entry as { totalBaseQuantity?: unknown }).totalBaseQuantity)}`).join(" · ");
     if (key === "items" && Array.isArray(value)) return value.map((entry) => `${asString((entry as { sku?: unknown }).sku)} · ${asString((entry as { totalBaseQuantity?: unknown }).totalBaseQuantity)}`).join(" · ");
     if (key === "byManager" && Array.isArray(value)) return value.map((entry) => {
       const row = entry as { actor?: { username?: string }; approved?: unknown; returned?: unknown; rejected?: unknown; averageApprovalCycleMinutes?: unknown };
@@ -166,5 +199,7 @@ function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record
     if (key === "currentStatus") return <Chip label={t(asString(value))} size="small" />;
     return asString(value);
   };
-  return <DataGrid sx={{ maxHeight: 620, pt: 2 }}><Table aria-label={t(`report.${tab}`)} size="small" stickyHeader><TableHead><TableRow>{headings.map((heading) => <TableCell key={heading}>{t(`report.column.${heading}`, { defaultValue: heading })}</TableCell>)}</TableRow></TableHead><TableBody>{rows.map((row, index) => <TableRow hover key={String(row.id ?? row.requestNumber ?? index)}>{headings.map((heading) => <TableCell key={heading} sx={{ maxWidth: 280, verticalAlign: "top" }}>{render(heading, row[heading])}</TableCell>)}</TableRow>)}</TableBody></Table></DataGrid>;
+  return <><DataGrid sx={{ maxHeight: 620, pt: 2 }}><Table aria-label={t(`report.${tab}`)} size="small" stickyHeader><TableHead><TableRow>{headings.map((heading) => <TableCell key={heading}>{t(`report.column.${heading}`, { defaultValue: heading })}</TableCell>)}</TableRow></TableHead><TableBody>{rows.map((row, index) => <TableRow hover key={String(row.id ?? row.requestNumber ?? index)}>{headings.map((heading) => <TableCell key={heading} sx={{ maxWidth: 280, verticalAlign: "top" }}>{render(heading, row[heading])}</TableCell>)}</TableRow>)}</TableBody></Table></DataGrid>
+    {tab === "warehouse" && Array.isArray(rows[0]?.suppliers) && <WarehouseSuppliers rows={rows[0].suppliers} />}
+  </>;
 }

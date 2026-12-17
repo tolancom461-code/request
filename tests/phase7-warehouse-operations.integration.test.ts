@@ -73,6 +73,12 @@ async function approveToWarehouse(pending: RequestDetail, excludeSecond = false)
   const approved = await request(app.getHttpServer()).post(url(`/manager/requests/${pending.id}/approve`)).set(mutationHeaders(managerLogin)).send({ expectedRowVersion: rowVersion });
   expect(approved.status).toBe(201);
   expect(approved.body).toMatchObject({ status: RequestStatus.sent_to_warehouse, warehouseAvailableAt: expect.any(String) });
+  const lastStatuses = (body: { statusHistory: Array<{ toStatus: string }> }) =>
+    body.statusHistory.slice(-2).map(event => event.toStatus);
+  expect(lastStatuses(approved.body)).toEqual(["approved", "sent_to_warehouse"]);
+  const warehouseDetail = await request(app.getHttpServer()).get(url(`/warehouse/requests/${pending.id}`)).set("Cookie", warehouseLogin.cookie);
+  expect(warehouseDetail.status).toBe(200);
+  expect(lastStatuses(warehouseDetail.body)).toEqual(["approved", "sent_to_warehouse"]);
   return approved.body as { id: string; requestNumber: string; rowVersion: number; warehouseAvailableAt: string; items: Array<{ id: string; lineStatus: string; supplierSnapshot: { id: string } }> };
 }
 

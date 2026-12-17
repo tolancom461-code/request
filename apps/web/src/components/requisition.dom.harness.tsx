@@ -134,6 +134,74 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(dialog.getByText(status === "returned" ? "Reason for return" : "Reason for rejection")).toBeTruthy();
   });
 
+  test("keeps the submission confirmation visible but clears the editable cart", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => String(input).endsWith("/request-dom/submit")
+      ? json({ ...initialRequest, status: "pending_approval", rowVersion: 8 }) : original(input, init));
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", {name: /Rice.*SKU-DOM/}));
+    await user.click(await screen.findByRole("button", {name: "Add to cart"}));
+    await user.click(await screen.findByRole("button", {name: /^Cart/}));
+    await user.click(await screen.findByRole("button", {name: "Submit for approval"}));
+    const confirmation = await screen.findByRole("dialog", {name: i18n.t("confirmSubmit")});
+    await user.click(within(confirmation).getByRole("button", {name: i18n.t("submit")}));
+    await screen.findByText("Pending approval");
+    await user.click(await screen.findByRole("button", {name: "Close"}));
+    expect(await screen.findByRole("button", {name: /^Cart/})).toHaveProperty("disabled", true);
+  });
+
+  test.each([true, false])("completed history never takes over the cart (has draft %s)", async hasDraft => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const prior = { ...initialRequest, id: "prior", requestNumber: "DONE-1", status: "completed", activeLineCount: 1 };
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/requisitions?")) return json({ data: [prior], total: 1 });
+      if (String(input).endsWith("/requisitions/prior")) return json(prior);
+      return original(input, init);
+    });
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    if (hasDraft) {
+      await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+      await user.click(await screen.findByRole("button", { name: "Add to cart" }));
+    }
+    await user.click(await screen.findByRole("button", { name: "My requests" }));
+    await user.click(await screen.findByRole("button", { name: "Open" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("DONE-1");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(await screen.findByRole("button", { name: "Catalog" }));
+    const cart = await screen.findByRole("button", { name: /^Cart/ });
+    expect(cart).toHaveProperty("disabled", !hasDraft);
+    if (hasDraft) {
+      await user.click(cart);
+      expect((await screen.findByRole("dialog")).textContent).toContain(initialRequest.requestNumber);
+    }
+  });
+
+  test("replaces 15 catalog cards per page and reuses the previous page", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const pages: number[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!String(input).includes("/items?")) return original(input, init);
+      const page = Number(new URL(String(input), "http://localhost").searchParams.get("page"));
+      pages.push(page);
+      const data = Array.from({length: page === 1 ? 15 : 1}, (_, i) => ({
+        sku: "SKU-" + page + "-" + i, branchItemId: page + "-" + i, nameEn: "Rice",
+      }));
+      return json({ page, pageSize: 15, total: 16, data });
+    });
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await screen.findByText("SKU-1-14");
+    expect(pages).toEqual([1]);
+    await user.click(screen.getByRole("button", { name: /page 2/i }));
+    await screen.findByText("SKU-2-0");
+    expect(screen.queryByText("SKU-1-0")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /page 1/i }));
+    await screen.findByText("SKU-1-0");
+    expect(pages).toEqual([1, 2]);
+  });
+
   test("resumes a draft after viewing a submitted request instead of adding to history", async () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;

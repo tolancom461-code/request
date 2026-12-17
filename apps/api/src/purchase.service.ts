@@ -190,7 +190,10 @@ export class PurchaseService {
       const suppliers = supplierChoices(line).map(({ id, supplierCode, supplierName }) => ({ id, code: supplierCode, name: supplierName, ...comparisonPrices(totals.get(costKey(line.itemIdSnapshot, id)), line.conversionFactorSnapshot) }));
       const defaultId = suppliers.find(supplier => supplier.id === line.supplierIdSnapshot)?.id
         ?? suppliers.find(supplier => supplier.id === defaultSupplierId)?.id ?? null;
-      return { id: line.id, sku, nameAr, nameEn, nameUr, unitCode: line.itemUnitSnapshot.unit.code, quantity: line.requestedQuantity.toFixed(), defaultSupplierId: defaultId, suppliers };
+      const unit = line.itemUnitSnapshot.unit;
+      return { id: line.id, sku, nameAr, nameEn, nameUr,
+        unitCode: unit.code, unitNameAr: unit.nameAr, unitNameEn: unit.nameEn,
+        quantity: line.requestedQuantity.toFixed(), defaultSupplierId: defaultId, suppliers };
     });
     const linesById = new Map(viewLines.map(line => [line.id, line]));
     return {

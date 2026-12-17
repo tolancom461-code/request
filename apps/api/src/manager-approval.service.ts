@@ -1,3 +1,4 @@
+import { compareRequestEvents } from "./request-history.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, ApprovalDecision, Prisma, RequestStatus } from "@prisma/client";
 import { Decimal } from "@prisma/client/runtime/library";
@@ -104,7 +105,7 @@ export class ManagerApprovalService {
         exclusion: line.lineStatus === "excluded" ? { removedByUserId: line.removedByUserId, removedAt: line.removedAt, removalReason: line.removalReason } : null,
       })),
       approvals: request.approvals.map((approval) => ({ id: approval.id, decision: approval.decision, comment: approval.comment, decidedAt: approval.decidedAt, actor: approval.actor })),
-      statusHistory: request.statusHistory.map((history) => ({ id: history.id, actorType: history.actorType, actor: history.actorUser, fromStatus: history.fromStatus, toStatus: history.toStatus, reason: history.reason, occurredAt: history.occurredAt })),
+      statusHistory: request.statusHistory.sort(compareRequestEvents).map((history) => ({ id: history.id, actorType: history.actorType, actor: history.actorUser, fromStatus: history.fromStatus, toStatus: history.toStatus, reason: history.reason, occurredAt: history.occurredAt })),
     };
   }
 

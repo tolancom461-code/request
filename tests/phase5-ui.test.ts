@@ -49,15 +49,15 @@ describe("Phase 5 requisition UI contract", () => {
     expect((i18n.match(/chooseQuantityUnit:/g) ?? []).length).toBeGreaterThanOrEqual(3);
   });
 
-  it("supports touch-first catalog cards, incremental pages, all categories, and automatic single-branch selection", async () => {
+  it("supports touch-first catalog cards, numbered pages, all categories, and automatic single-branch selection", async () => {
     const ui = await read("apps/web/src/components/requisition.tsx");
     for (const contract of [
       'data.length === 1 ? data[0]!.id',
       'categoryId === "all"',
-      "useCatalog<CatalogPage>",
-      "catalog.fetchNextPage",
+      "usePageData<CatalogPage>",
       "pageSize: String(PAGE_SIZE)",
-      't("next")',
+      "page={catalogPage}",
+      "onChange={setCatalogPage}",
       "CatalogImage",
       "item.imageUrl",
       "item.baseUnit",

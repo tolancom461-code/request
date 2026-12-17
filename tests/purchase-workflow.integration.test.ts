@@ -68,7 +68,7 @@ async function order(quantity: number, size: "piece" | "box", status: RequestSta
       conversionFactorSnapshot: size === "piece" ? 1 : 6, baseQuantitySnapshot: quantity * (size === "piece" ? 1 : 6),
     } },
   }, include: { items: true } });
-  return { url: `/api/v1/warehouse/requests/${record.id}/purchasing`, lineId: record.items[0].id };
+  return { id: record.id, url: `/api/v1/warehouse/requests/${record.id}/purchasing`, lineId: record.items[0].id };
 }
 
 const post = (url: string, payload: object, headers = warehouse) => app.inject({ method: "POST", url, headers, payload });
@@ -132,9 +132,20 @@ it("protects purchases by status, permission, and branch scope", async () => {
 
 it("splits the approved quantity, issues one document per supplier, and uses actual purchases for future comparisons", async () => {
   const first = await order(4, "box");
+  await prisma.requestStatusHistory.create({ data: {
+    requestId: first.id, actorType: "system", fromStatus: "approved", toStatus: "sent_to_warehouse", occurredAt: new Date(),
+  } });
+  const reportUrl = "/api/v1/reports/warehouse?branchId=" + branchId;
+  const totals = async () => {
+    const response = await app.inject({ url: reportUrl, headers: warehouse });
+    expect(response.statusCode).toBe(200);
+    return response.json().suppliers;
+  };
+  expect((await app.inject({ url: reportUrl, headers: outsider })).statusCode).toBe(403);
   const get = () => app.inject({ url: first.url, headers: warehouse });
   const detail = await get();
   expect(detail.statusCode).toBe(200);
+  expect(detail.json().lines[0].unitNameAr).toBe("BOX");
   expect(detail.json().lines[0]).toMatchObject({ quantity: "4", defaultSupplierId: supplierA, suppliers: expect.arrayContaining([
     expect.objectContaining({ id: supplierA, lastCost: "42", averageCost: "40.5" }),
     expect.objectContaining({ id: supplierB, lastCost: "66", averageCost: "66" }),
@@ -153,16 +164,28 @@ it("splits the approved quantity, issues one document per supplier, and uses act
   expect(issued.json().sheets.map((sheet: { number: string }) => sheet.number).sort()).toEqual([`Pur-${documentYear(new Date())}-0001`, `Pur-${documentYear(new Date())}-0002`]);
   expect((await post(`${first.url}/issue`, { expectedRevision: 2 })).json().sheets).toEqual(issued.json().sheets);
   const issuedA = issued.json().allocations.find((row: { supplierId: string }) => row.supplierId === supplierA);
+  expect(await totals()).toEqual([expect.objectContaining({
+    supplierId: supplierA, requestedBaseQuantity: "24", purchasedBaseQuantity: "0",
+  })]);
   const receipt = { allocationId: issuedA.id, operationId: randomUUID(), quantity: "1", unitCost: "48", purchasedOn: "2026-11-23", invoiceReference: "INV-01" };
   const actual = await post(`${first.url}/receipts`, receipt);
   expect(actual.statusCode).toBe(201);
   expect(actual.json().purchases).toHaveLength(1);
   expect((await post(`${first.url}/receipts`, receipt)).json().purchases).toHaveLength(1);
+  expect(await totals()).toEqual([expect.objectContaining({ supplierId: supplierA, purchasedBaseQuantity: "6" })]);
   expect((await post(`${first.url}/receipts`, { ...receipt, unitCost: "50" })).statusCode).toBe(409);
   const concurrent = await Promise.all([1, 2].map(() => post(`${first.url}/receipts`, {
     ...receipt, operationId: randomUUID(), quantity: "2", unitCost: "60", purchasedOn: "2026-11-24", invoiceReference: "INV-02",
   })));
   expect(concurrent.map(response => response.statusCode).sort()).toEqual([201, 409]);
+  const issuedB = issued.json().allocations.find((row: { supplierId: string }) => row.supplierId === supplierB);
+  expect((await post(first.url + "/receipts", {
+    ...receipt, allocationId: issuedB.id, operationId: randomUUID(), invoiceReference: "INV-B",
+  })).statusCode).toBe(201);
+  expect(await totals()).toEqual([
+    expect.objectContaining({ supplierId: supplierA, requestedBaseQuantity: "24", purchasedBaseQuantity: "18" }),
+    expect.objectContaining({ supplierId: supplierB, requestedBaseQuantity: "0", purchasedBaseQuantity: "6" }),
+  ]);
   expect((await get()).json().allocations).toContainEqual(expect.objectContaining({ id: issuedA.id, purchasedQuantity: "3", actualCost: "168", estimatedUnitCost: "42" }));
 
   const next = await order(2, "piece");

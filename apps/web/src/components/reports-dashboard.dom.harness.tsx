@@ -15,6 +15,18 @@ beforeEach(async () => {
 });
 
 describe("Report loading behavior", () => {
+  test("distinguishes requested and purchased base quantities by supplier", async () => {
+    vi.stubGlobal("fetch", vi.fn(async path => String(path).includes("/reports/filters")
+      ? response({ branches: [], statuses: [] })
+      : response({ suppliers: [
+        { supplierId: "A", name: "Mabkhout", requestedBaseQuantity: "3", purchasedBaseQuantity: "1" },
+        { supplierId: "B", name: "Imtiaz", requestedBaseQuantity: "0", purchasedBaseQuantity: "2" },
+      ] })));
+    renderPage("#/reports/warehouse");
+    const row = await screen.findByRole("row", { name: /Mabkhout 3 1/ });
+    expect(row.closest("table")?.textContent).toContain("Purchased");
+    expect(screen.getByRole("row", { name: /Imtiaz 0 2/ })).toBeTruthy();
+  });
   test("waits for Apply instead of reloading after every filter keystroke", async () => {
     const user = userEvent.setup();
     renderPage();

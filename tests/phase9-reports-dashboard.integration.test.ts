@@ -177,6 +177,18 @@ describe("Phase 9 reports and dashboards", () => {
     const warehouseReport = await request(app.getHttpServer()).get(url("/reports/warehouse")).set("Cookie", manager.cookie);
     expect(warehouseReport.status).toBe(200);
     expect(warehouseReport.body.counts.completedEvents).toBeGreaterThanOrEqual(1);
+    for (const filter of ["status=draft", "search=unmatched-" + randomUUID()]) {
+      const filtered = async (path: string) => {
+        const response = await request(app.getHttpServer()).get(url("/reports/" + path + "?" + filter)).set("Cookie", manager.cookie);
+        expect(response.status).toBe(200);
+        return response.body;
+      };
+      expect((await filtered("warehouse")).counts.completedEvents).toBe(0);
+      expect((await filtered("approvals")).decisionCounts.approved).toBe(0);
+      const lifecycle = await filtered("status-lifecycle");
+      expect(lifecycle.transitionEventCounts.completed).toBe(0);
+      expect(lifecycle.currentStatusDistribution.completed).toBe(0);
+    }
   });
 
   it("TC-P9-04 exports only authorized scoped rows with CSV escaping and no mutable payloads", async () => {

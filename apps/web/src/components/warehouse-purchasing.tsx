@@ -1,3 +1,4 @@
+import { supplierDisplayCode } from "../request-display";
 import { HelpButton } from "./foundation";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -17,7 +18,7 @@ type Supplier = { id: string; code: string; name: string; lastCost: string | nul
   reference?: { cost: string; source: string };
   excluded?: { unit: number; tax: number; invalid: number };
 };
-type Line = { id: string; sku: string; nameAr: string; nameEn: string | null; nameUr: string | null; unitCode: string; quantity: string; defaultSupplierId: string | null; suppliers: Supplier[] };
+type Line = { id: string; sku: string; nameAr: string; nameEn: string | null; nameUr: string | null; unitCode: string; unitNameAr?: string; unitNameEn?: string | null; quantity: string; defaultSupplierId: string | null; suppliers: Supplier[] };
 type Allocation = { id: string; requestItemId: string; supplierId: string; quantity: string; estimatedUnitCost: string | null; purchasedQuantity: string; actualCost: string };
 type Sheet = { id: string; number: string; supplierId: string; supplierCode: string; supplierName: string; issuedAt: string; allocationIds: string[] };
 type Purchase = { id: string; allocationId: string; quantity: string; unitCost: string; purchasedOn: string; invoiceReference: string | null };
@@ -130,19 +131,25 @@ function Money({ amount }: { amount: string | null }) {
   return amount === null ? t("purchasing.noHistory") : <><bdi dir="ltr">{amount}</bdi> {t("purchasing.currency")}</>;
 }
 
+function unitLabel(line: Line, language: string) {
+  if (language.startsWith("ur") && /^حب[ةه]$/.test(line.unitNameAr?.trim() ?? "")) return "عدد";
+  const name = language.startsWith("ar") ? line.unitNameAr : line.unitNameEn;
+  return name?.trim() || line.unitNameAr?.trim() || line.unitCode;
+}
+
 function SupplierSheetDocument({ sheet, requestNumber, rows }: { sheet: Sheet; requestNumber: string; rows: Array<{ line: Line; allocation: Allocation }> }) {
   const { i18n, t } = useTranslation();
   return <article className="warehouse-supplier-document" aria-label={t("purchasing.sheet")}>
     <h2>{t("purchasing.sheet")} · <bdi>{sheet.number}</bdi></h2>
     <dl>
-      <dt>{t("supplier")}</dt><dd><bdi>{sheet.supplierCode}</bdi> · <bdi>{sheet.supplierName}</bdi></dd>
+      <dt>{t("supplier")}</dt><dd><bdi title={sheet.supplierCode}>{supplierDisplayCode(sheet.supplierCode)}</bdi> · <bdi>{sheet.supplierName}</bdi></dd>
       <dt>{t("requestNumber")}</dt><dd><bdi>{requestNumber}</bdi></dd>
       <dt>{t("purchasing.issuedAt")}</dt><dd>{dateLabel(sheet.issuedAt, i18n.language)}</dd>
     </dl>
     <table>
       <thead><tr><th scope="col">{t("sku")}</th><th scope="col">{t("item")}</th><th scope="col">{t("unit")}</th><th scope="col">{t("quantity")}</th></tr></thead>
       <tbody>{rows.map(({ allocation, line }) => <tr key={allocation.id}>
-        <td><bdi>{line.sku}</bdi></td><td>{itemName(line, i18n.language)}</td><td><bdi>{line.unitCode}</bdi></td><td><bdi>{allocation.quantity}</bdi></td>
+        <td><bdi>{line.sku}</bdi></td><td>{itemName(line, i18n.language)}</td><td><bdi>{unitLabel(line, i18n.language)}</bdi></td><td><bdi>{allocation.quantity}</bdi></td>
       </tr>)}</tbody>
     </table>
   </article>;
@@ -308,7 +315,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
               {name} · <bdi>{line.sku}</bdi>
             </Typography>
             <Typography variant="body2" color={overAllocated ? "error" : "text.secondary"} sx={{ mb: 1 }}>
-              {t("purchasing.allocationState", { allocated: formatQuantity(total), required: line.quantity, unit: line.unitCode })}
+              {t("purchasing.allocationState", { allocated: formatQuantity(total), required: line.quantity, unit: unitLabel(line, i18n.language) })}
             </Typography>
             {!issued && comparison.saving !== null && <Typography color="success.main" variant="body2" sx={{ mb: 1 }}>
               {t("purchasing.saving")} <Money amount={riyals(comparison.saving)} />
@@ -320,7 +327,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
                   <TableCell>{t("supplier")}</TableCell>
                   <TableCell>{t("purchasing.last")}</TableCell>
                   <TableCell>{t("purchasing.average")}</TableCell>
-                  <TableCell>{t("purchasing.fullQuantity", { quantity: line.quantity, unit: line.unitCode })}</TableCell>
+                  <TableCell>{t("purchasing.fullQuantity", { quantity: line.quantity, unit: unitLabel(line, i18n.language) })}</TableCell>
                   {!issued && <TableCell>{t("purchasing.allocatedQuantity")}</TableCell>}
                   {editable && <TableCell>{t("actions")}</TableCell>}
                 </TableRow></TableHead>
@@ -335,10 +342,10 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
                   ].filter(Boolean);
                   return <TableRow key={supplier.id}>
                     <TableCell component="th" scope="row">
-                      <bdi>{supplier.code}</bdi> · <bdi>{supplier.name}</bdi>
+                      <bdi title={supplier.code}>{supplierDisplayCode(supplier.code)}</bdi> · <bdi>{supplier.name}</bdi>
                       {supplier.id === line.defaultSupplierId && <Chip label={t("purchasing.defaultSupplier")} size="small" sx={{ marginInlineStart: 1 }} />}
                       {supplier.reference && <Typography component="div" variant="body2" color="text.secondary">
-                        {t("purchasing.referencePrice", { cost: supplier.reference.cost, unit: line.unitCode, source: supplier.reference.source })}
+                        {t("purchasing.referencePrice", { cost: supplier.reference.cost, unit: unitLabel(line, i18n.language), source: supplier.reference.source })}
                       </Typography>}
                       {Boolean(supplier.historicalCount) && <Typography component="div" variant="caption" color="text.secondary">
                         {t("purchasing.importedLines", { count: supplier.historicalCount })}
@@ -354,7 +361,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
                     <TableCell data-label={t("purchasing.average")} sx={{ fontWeight: basis === "average" ? 800 : 400 }}>
                       {supplier.averageCost === null && reasons.length ? t("purchasing.notComparable") : <Money amount={supplier.averageCost} />}
                     </TableCell>
-                    <TableCell data-label={t("purchasing.fullQuantity", { quantity: line.quantity, unit: line.unitCode })}>
+                    <TableCell data-label={t("purchasing.fullQuantity", { quantity: line.quantity, unit: unitLabel(line, i18n.language) })}>
                       {estimate !== undefined ? <Money amount={riyals(estimate)} /> : "—"}
                       {lowest && <Box><Chip size="small" color="success" variant="outlined" label={t("purchasing.lowest")} /></Box>}
                     </TableCell>
@@ -404,7 +411,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
             </TableRow></TableHead>
             <TableBody>{sheetRows(sheet).map(({ line, allocation }) => <TableRow key={allocation.id}>
               <TableCell component="th" scope="row">{itemName(line, i18n.language)} · <bdi>{line.sku}</bdi></TableCell>
-              <TableCell><bdi>{line.unitCode}</bdi></TableCell><TableCell><bdi>{allocation.quantity}</bdi></TableCell>
+              <TableCell><bdi>{unitLabel(line, i18n.language)}</bdi></TableCell><TableCell><bdi>{allocation.quantity}</bdi></TableCell>
               <TableCell><Money amount={allocation.estimatedUnitCost} /></TableCell><TableCell><bdi>{allocation.purchasedQuantity}</bdi></TableCell>
               <TableCell><bdi>{formatQuantity(remainingQuantity(allocation))}</bdi></TableCell><TableCell><Money amount={allocation.actualCost} /></TableCell>
               {canRecord && <TableCell>{remainingQuantity(allocation) > 0n && <Button
@@ -431,7 +438,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
                 <TableCell>{dateLabel(purchase.purchasedOn, i18n.language)}</TableCell>
                 <TableCell>{sheet ? <><bdi>{sheet.number}</bdi> · <bdi>{sheet.supplierName}</bdi></> : "—"}</TableCell>
                 <TableCell>{line ? itemName(line, i18n.language) : "—"}</TableCell>
-                <TableCell><bdi>{purchase.quantity}</bdi> <bdi>{line?.unitCode}</bdi></TableCell>
+                <TableCell><bdi>{purchase.quantity}</bdi> <bdi>{line ? unitLabel(line, i18n.language) : "—"}</bdi></TableCell>
                 <TableCell><Money amount={purchase.unitCost} /></TableCell><TableCell>{purchase.invoiceReference ?? "—"}</TableCell>
               </TableRow>;
             })}</TableBody>
@@ -450,7 +457,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
         <DialogContent>
           <Stack sx={{ gap: 2, pt: 1 }}>
             <Typography>{itemName(receipt.line, i18n.language)} · <bdi>{receipt.supplier}</bdi></Typography>
-            <Typography variant="body2" color="text.secondary">{t("purchasing.remainingQuantity")} · <bdi>{formatQuantity(remainingQuantity(receipt.allocation))} {receipt.line.unitCode}</bdi></Typography>
+            <Typography variant="body2" color="text.secondary">{t("purchasing.remainingQuantity")} · <bdi>{formatQuantity(remainingQuantity(receipt.allocation))} {unitLabel(receipt.line, i18n.language)}</bdi></Typography>
             {receiptError && <Alert severity="error">{receiptError}</Alert>}
             <TextField disabled={Boolean(pending) || receipt.uncertain} label={t("quantity")} onChange={(event) => changeReceipt("quantity", event.target.value)} required slotProps={{ htmlInput: { inputMode: "decimal", dir: "ltr" } }} value={receipt.quantity} />
             <TextField disabled={Boolean(pending) || receipt.uncertain} label={`${t("purchasing.purchasePrice")} (${t("purchasing.currency")})`} onChange={(event) => changeReceipt("unitCost", event.target.value)} required slotProps={{ htmlInput: { inputMode: "decimal", dir: "ltr" } }} value={receipt.unitCost} />

@@ -53,8 +53,15 @@ export class ReportsService {
 
   private requestWhere(scope: Scope, input: ReportInput): Prisma.RequestRecordWhereInput {
     return {
-      ...this.scopedBranchFilter(scope, input.branchId),
+      ...this.requestFilters(scope, input),
       submittedAt: { not: null, gte: input.from, lte: input.to },
+    };
+  }
+
+  // Decisions and handoffs use the event date, not the request submission date.
+  private requestFilters(scope: Scope, input: ReportInput): Prisma.RequestRecordWhereInput {
+    return {
+      ...this.scopedBranchFilter(scope, input.branchId),
       ...(input.statuses?.length ? { status: { in: input.statuses } } : {}),
       ...(input.search ? {
         OR: [
@@ -76,7 +83,7 @@ export class ReportsService {
   private historyPeriodWhere(scope: Scope, input: ReportInput): Prisma.RequestStatusHistoryWhereInput {
     return {
       occurredAt: { gte: input.from, lte: input.to },
-      request: this.scopedBranchFilter(scope, input.branchId),
+      request: this.requestFilters(scope, input),
     };
   }
 
@@ -260,7 +267,7 @@ export class ReportsService {
   async statusLifecycle(userId: string, input: ReportInput) {
     this.assertPeriod(input);
     const scope = await this.scopeFor(userId, input.branchId);
-    const currentWhere: Prisma.RequestRecordWhereInput = { ...this.scopedBranchFilter(scope, input.branchId), submittedAt: { not: null, gte: input.from, lte: input.to } };
+    const currentWhere = this.requestWhere(scope, input);
     const historyWhere = this.historyPeriodWhere(scope, input);
     const [current, transitions] = await this.prisma.$transaction([
       this.prisma.requestRecord.groupBy({ by: ["status"], where: currentWhere, orderBy: { status: "asc" }, _count: { _all: true } }),
@@ -280,7 +287,7 @@ export class ReportsService {
     this.assertPeriod(input);
     const scope = await this.scopeFor(userId, input.branchId);
     const rows = await this.prisma.requestApproval.findMany({
-      where: { decidedAt: { gte: input.from, lte: input.to }, request: this.scopedBranchFilter(scope, input.branchId) },
+      where: { decidedAt: { gte: input.from, lte: input.to }, request: this.requestFilters(scope, input) },
       include: {
         actor: { select: { id: true, username: true } },
         request: {
@@ -314,16 +321,70 @@ export class ReportsService {
     const reached = await this.prisma.requestStatusHistory.findMany({ where: { ...this.historyPeriodWhere(scope, input), toStatus: RequestStatus.sent_to_warehouse }, select: { requestId: true } });
     const requestIds = [...new Set(reached.map((entry) => entry.requestId))];
     if (!requestIds.length) return { period: { from: input.from, to: input.to, basis: "sent_to_warehouse transition occurredAt" }, counts: { sentToWarehouse: 0, preparingEvents: 0, readyEvents: 0, dispatchedEvents: 0, completedEvents: 0 }, averageWarehouseCycleMinutes: null, branches: [], suppliers: [], items: [] };
-    const rows = await this.prisma.requestRecord.findMany({ where: { id: { in: requestIds }, ...this.scopedBranchFilter(scope, input.branchId) }, include: { branch: { select: { code: true } }, items: { where: { lineStatus: RequestLineStatus.active }, include: { itemSnapshot: { select: { sku: true, nameAr: true, nameEn: true, nameUr: true } } } }, statusHistory: { select: { toStatus: true, occurredAt: true }, orderBy: { occurredAt: "asc" } } } });
+    const rows = await this.prisma.requestRecord.findMany({
+      where: { id: { in: requestIds }, ...this.scopedBranchFilter(scope, input.branchId) },
+      select: {
+        branch: { select: { code: true } },
+        items: {
+          where: { lineStatus: RequestLineStatus.active },
+          select: {
+            itemIdSnapshot: true, baseQuantitySnapshot: true,
+            supplierIdSnapshot: true, supplierCodeSnapshot: true, supplierNameSnapshot: true,
+            itemSnapshot: { select: { sku: true, nameAr: true, nameEn: true, nameUr: true } },
+            purchaseAllocations: { select: {
+              sheet: { select: { supplierCode: true, supplierName: true } },
+              receipts: { select: { supplierId: true, baseQuantity: true,
+                supplier: { select: { supplierCode: true, supplierName: true } } } },
+            } },
+          },
+        },
+        statusHistory: { select: { toStatus: true, occurredAt: true }, orderBy: { occurredAt: "asc" } },
+      },
+    });
     const eventCounts = { sentToWarehouse: 0, preparingEvents: 0, readyEvents: 0, dispatchedEvents: 0, completedEvents: 0 };
-    const cycles: number[] = []; const branchTotals = new Map<string, number>(); const supplierTotals = new Map<string, Decimal>(); const itemTotals = new Map<string, { sku: string; nameAr: string; nameEn: string; nameUr: string; base: Decimal }>();
+    const supplierTotals = new Map<string, {
+      supplierId: string; code: string; name: string; requested: Decimal; purchased: Decimal;
+    }>();
+    const supplierRow = (supplierId: string, code: string, name: string) => {
+      let entry = supplierTotals.get(supplierId);
+      if (!entry) {
+        entry = { supplierId, code, name, requested: new Decimal(0), purchased: new Decimal(0) };
+        supplierTotals.set(supplierId, entry);
+      }
+      return entry;
+    };
+    const cycles: number[] = []; const branchTotals = new Map<string, number>(); const itemTotals = new Map<string, { sku: string; nameAr: string; nameEn: string; nameUr: string; base: Decimal }>();
     for (const row of rows) {
       branchTotals.set(row.branch.code, (branchTotals.get(row.branch.code) ?? 0) + 1);
       const timing = this.lifecycleDurations(row.statusHistory); if (timing.warehouseMinutes !== null) cycles.push(timing.warehouseMinutes);
       for (const event of row.statusHistory) { if (event.toStatus === RequestStatus.sent_to_warehouse) eventCounts.sentToWarehouse += 1; if (event.toStatus === RequestStatus.preparing) eventCounts.preparingEvents += 1; if (event.toStatus === RequestStatus.ready) eventCounts.readyEvents += 1; if (event.toStatus === RequestStatus.dispatched) eventCounts.dispatchedEvents += 1; if (event.toStatus === RequestStatus.completed) eventCounts.completedEvents += 1; }
-      for (const line of row.items) { supplierTotals.set(`${line.supplierCodeSnapshot}|${line.supplierNameSnapshot}`, (supplierTotals.get(`${line.supplierCodeSnapshot}|${line.supplierNameSnapshot}`) ?? new Decimal(0)).plus(line.baseQuantitySnapshot)); const item = itemTotals.get(line.itemIdSnapshot) ?? { sku: line.itemSnapshot.sku, nameAr: line.itemSnapshot.nameAr, nameEn: line.itemSnapshot.nameEn ?? line.itemSnapshot.nameAr, nameUr: line.itemSnapshot.nameUr ?? line.itemSnapshot.nameAr, base: new Decimal(0) }; item.base = item.base.plus(line.baseQuantitySnapshot); itemTotals.set(line.itemIdSnapshot, item); }
+      for (const line of row.items) {
+        const original = supplierRow(line.supplierIdSnapshot, line.supplierCodeSnapshot, line.supplierNameSnapshot);
+        original.requested = original.requested.plus(line.baseQuantitySnapshot);
+        // The period selects warehouse handoffs. Count only receipts against these lines,
+        // never a planned allocation, historical invoice, or opening balance.
+        for (const allocation of line.purchaseAllocations) {
+          for (const receipt of allocation.receipts) {
+            const seller = allocation.sheet ?? receipt.supplier;
+            const actual = supplierRow(receipt.supplierId, seller.supplierCode, seller.supplierName);
+            actual.purchased = actual.purchased.plus(receipt.baseQuantity);
+          }
+        }
+        const item = itemTotals.get(line.itemIdSnapshot) ?? {
+          sku: line.itemSnapshot.sku, nameAr: line.itemSnapshot.nameAr,
+          nameEn: line.itemSnapshot.nameEn ?? line.itemSnapshot.nameAr,
+          nameUr: line.itemSnapshot.nameUr ?? line.itemSnapshot.nameAr, base: new Decimal(0),
+        };
+        item.base = item.base.plus(line.baseQuantitySnapshot);
+        itemTotals.set(line.itemIdSnapshot, item);
+      }
     }
-    return { period: { from: input.from, to: input.to, basis: "sent_to_warehouse transition occurredAt" }, counts: eventCounts, averageWarehouseCycleMinutes: average(cycles), branches: [...branchTotals.entries()].map(([code, requestCount]) => ({ code, requestCount })), suppliers: [...supplierTotals.entries()].map(([label, totalBaseQuantity]) => ({ snapshot: label, totalBaseQuantity: decimal(totalBaseQuantity) })), items: [...itemTotals.values()].map((item) => ({ ...item, totalBaseQuantity: decimal(item.base), base: undefined })) };
+    const suppliers = [...supplierTotals.values()].map(({ supplierId, code, name, requested, purchased }) => ({
+      supplierId, code, name, requestedBaseQuantity: decimal(requested), purchasedBaseQuantity: decimal(purchased),
+      // Older clients use these fields for the requested quantity.
+      snapshot: code + "|" + name, totalBaseQuantity: decimal(requested),
+    })).sort((a, b) => a.name.localeCompare(b.name, "ar") || a.code.localeCompare(b.code));
+    return { period: { from: input.from, to: input.to, basis: "sent_to_warehouse transition occurredAt" }, counts: eventCounts, averageWarehouseCycleMinutes: average(cycles), branches: [...branchTotals.entries()].map(([code, requestCount]) => ({ code, requestCount })), suppliers, items: [...itemTotals.values()].map((item) => ({ ...item, totalBaseQuantity: decimal(item.base), base: undefined })) };
   }
 
   async exportRows(userId: string, report: ExportReport, input: ReportInput) {

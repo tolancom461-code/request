@@ -58,6 +58,31 @@ describe("Warehouse purchasing", () => {
     expect(table.queryByText("Lowest available cost")).toBeNull();
   });
 
+  test.each([
+    ["ar", "تحويل تلقائي بعد الاعتماد", "حبة"],
+    ["en", "Automatic transfer after approval", "Piece"],
+    ["ur", "منظوری کے بعد خودکار منتقلی", "عدد"],
+  ] as const)("localizes the handoff and the printed piece unit in %s", async (locale, reason, unit) => {
+    await i18n.changeLanguage(locale);
+    const user = userEvent.setup();
+    const history = [{ id: "h", actorType: "system", fromStatus: "approved", toStatus: "sent_to_warehouse",
+      occurredAt: "2026-12-15T08:00:00Z", reason: "manager_approval_auto_handoff" }];
+    const code = "HIST-SUP-abcdef012345678901234567";
+    vi.stubGlobal("fetch", vi.fn(async path => path === endpoint ? json({...request, statusHistory: history}) :
+      json({...issued, lines: [{...line, unitCode: "PC", unitNameAr: "حبة", unitNameEn: "Piece"}],
+        sheets: [{...sheets[0], supplierCode: code}, sheets[1]]})));
+    mount();
+    await screen.findByText(reason);
+    await user.click((await screen.findAllByRole("button", {name: i18n.t("purchasing.printPreview")}))[0]!);
+    const sheet = await screen.findByRole("dialog");
+    expect(sheet.textContent).toContain(unit);
+    const print = document.querySelector("#warehouse-supplier-print");
+    expect(print?.textContent).toContain(unit);
+    expect(print?.textContent).toContain("SUP-01234567");
+    expect(sheet.textContent).toContain("Mabkhout");
+    expect(sheet.textContent).not.toContain("HIST-SUP-");
+  });
+
   test("shows the full quantity cost and supplier savings without treating excluded history as zero", async () => {
     const user = userEvent.setup();
     const suppliers = [

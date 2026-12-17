@@ -1,3 +1,4 @@
+import { compareRequestEvents } from "./request-history.js";
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, Prisma, RequestLineStatus, RequestStatus } from "@prisma/client";
 import { Decimal } from "@prisma/client/runtime/library";
@@ -120,7 +121,7 @@ export class WarehouseOperationsService {
         lineStatus: line.lineStatus,
         exclusion: line.lineStatus === RequestLineStatus.excluded ? { removedByUserId: line.removedByUserId, removedAt: line.removedAt, removalReason: line.removalReason } : null,
       })),
-      statusHistory: request.statusHistory.map((history) => ({ id: history.id, actorType: history.actorType, actor: history.actorUser, fromStatus: history.fromStatus, toStatus: history.toStatus, reason: history.reason, occurredAt: history.occurredAt })),
+      statusHistory: request.statusHistory.sort(compareRequestEvents).map((history) => ({ id: history.id, actorType: history.actorType, actor: history.actorUser, fromStatus: history.fromStatus, toStatus: history.toStatus, reason: history.reason, occurredAt: history.occurredAt })),
     };
   }
 

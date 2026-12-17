@@ -2,8 +2,7 @@ import { branchName, type BranchNames } from "../branch-name";
 import { PosBanner, PosCategories, type BranchPos } from "./pos";
 import SearchIcon from "@mui/icons-material/Search";
 import AddIcon from "@mui/icons-material/Add";
-import { useRef } from "react";
-import { useCatalog, PAGE_SIZE, PageNav, PageProgress, invalidatePages, useSearchTerm, usePage, usePageData } from "../data-pages";
+import { PAGE_SIZE, PageNav, PageProgress, invalidatePages, useSearchTerm, usePage, usePageData } from "../data-pages";
 import { DataGrid } from "./data-grid";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,7 +20,7 @@ type CatalogItem = { branchItemId: string; sku: string; barcode: string | null; 
 type CatalogPage = { page: number; pageSize: number; total: number; data: CatalogItem[] };
 type ItemUnit = { id: string; code: string; nameAr: string; nameEn: string; isBaseUnit: boolean };
 type RequestLine = { id: string; branchItemId: string; itemId: string; itemUnitId: string; item: { nameAr: string; nameEn: string; nameUr: string }; sku: string; unit: { code: string; nameAr: string; nameEn: string }; requestedQuantity: string; lineStatus: "active" | "excluded"; addedAfterFirstSubmission: boolean };
-type RequestDetail = { id: string; decisionReason?: string | null; requestNumber: string; branch: Branch; status: "draft" | "returned" | "pending_approval" | "ready" | "approved" | "rejected" | "cancelled"; rowVersion: number; submittedAt: string | null; items: RequestLine[] };
+type RequestDetail = { id: string; decisionReason?: string | null; requestNumber: string; branch: Branch; status: "draft" | "returned" | "pending_approval" | "ready" | "approved" | "rejected" | "cancelled" | "sent_to_warehouse" | "preparing" | "dispatched" | "completed"; rowVersion: number; submittedAt: string | null; items: RequestLine[] };
 type RequestList = { page: number; pageSize: number; total: number; data: Array<{ id: string; requestNumber: string; branch: Branch; status: RequestDetail["status"]; submittedAt: string | null; activeLineCount: number; rowVersion: number }> };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -54,6 +53,7 @@ export function RequisitionPage({ online }: { online: boolean }) {
   const [branchId, setBranchId] = useState("");
   const [categoryId, setCategoryId] = useState("all");
   const [search, setSearch] = useState("");
+  const [preview, setPreview] = useState<RequestDetail | null>(null);
   const [request, setRequest] = useState<RequestDetail | null>(null);  const [activeTab, setActiveTab] = useState<"catalog" | "history">("catalog"); const [selection, setSelection] = useState<CatalogItem | null>(null); const [units, setUnits] = useState<ItemUnit[]>([]); const [unitId, setUnitId] = useState(""); const [quantity, setQuantity] = useState("1"); const [cartOpen, setCartOpen] = useState(false); const [confirmOpen, setConfirmOpen] = useState(false); const [editingLine, setEditingLine] = useState<RequestLine | null>(null); const [editUnits, setEditUnits] = useState<ItemUnit[]>([]); const [editUnitId, setEditUnitId] = useState(""); const [editQuantity, setEditQuantity] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null);
 
   const branchList = usePageData<Branch[]>("master", online ? "/api/v1/requisition/branches" : null);
@@ -78,18 +78,16 @@ export function RequisitionPage({ online }: { online: boolean }) {
   if (term) params.set("search", term);
   if (categoryId === "popular") params.set("popular", "1");
   const categoryPath = categoryId === "all" || categoryId === "popular" ? "" : "/categories/" + categoryId;
-  const catalog = useCatalog<CatalogPage>(online && branchId && activeTab === "catalog"
+  const [catalogPage, setCatalogPage] = usePage(JSON.stringify([branchId, categoryId, term]));
+  params.set("page", String(catalogPage));
+  const catalog = usePageData<CatalogPage>("catalog", online && branchId && activeTab === "catalog"
     ? "/api/v1/requisition/branches/" + branchId + categoryPath + "/items?" + params : null);
-  const items = catalog.data && { total: catalog.data.pages[0]?.total ?? 0, data: catalog.data.pages.flatMap(row => row.data) };
-  const nextButton = useRef<HTMLButtonElement>(null);
+  const items = catalog.data;
   useEffect(() => {
-    if (!nextButton.current || !catalog.hasNextPage || catalog.isFetching || catalog.error || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries[0]?.isIntersecting) void catalog.fetchNextPage({ cancelRefetch: false });
-    });
-    observer.observe(nextButton.current);
-    return () => observer.disconnect();
-  }, [catalog.hasNextPage, catalog.isFetching, catalog.error, catalog.fetchNextPage, items?.data.length]);
+    if (items && catalogPage > 1 && !items.data.length) {
+      setCatalogPage(Math.max(1, Math.ceil(items.total / PAGE_SIZE)));
+    }
+  }, [items, catalogPage]);
 
   const changeBranch = (next: string) => {
     setBranchId(next);
@@ -104,13 +102,23 @@ export function RequisitionPage({ online }: { online: boolean }) {
     ? `/api/v1/requisitions?page=${historyPage}&pageSize=${PAGE_SIZE}${historyTerm ? "&search="+encodeURIComponent(historyTerm) : ""}` : null);
   const history = historyList.data ?? null;
   const openHistory = async (id: string) => {
+    if (busy || !online) return;
+    setBusy(true);
+    setError(null);
     try {
       const detail = await api<RequestDetail>(`/api/v1/requisitions/${id}`);
-      if (isEditable(detail) && detail.branch.id !== branchId) changeBranch(detail.branch.id);
-      setRequest(detail);
+      if (isEditable(detail)) {
+        if (detail.branch.id !== branchId) changeBranch(detail.branch.id);
+        setRequest(detail);
+      } else {
+        setPreview(detail);
+        if (request?.id === detail.id) setRequest(null);
+      }
       setCartOpen(true);
     } catch (caught) {
       setError(message(caught, t("requisitionLoadFailed")));
+    } finally {
+      setBusy(false);
     }
   };
   const choose = async (item: CatalogItem) => {
@@ -164,7 +172,23 @@ export function RequisitionPage({ online }: { online: boolean }) {
   const removeLine = async (line: RequestLine) => { if (!request || !online) return; setBusy(true); setError(null); try { setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${line.id}?expectedRowVersion=${request.rowVersion}`, "DELETE")); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
   const beginEditLine = async (line: RequestLine) => { if (!request || !online) return; setBusy(true); setError(null); try { const available = await api<ItemUnit[]>(`/api/v1/requisition/branch-items/${line.branchItemId}/units`); setEditUnits(available); setEditUnitId(line.itemUnitId); setEditQuantity(line.requestedQuantity); setEditingLine(line); } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); } finally { setBusy(false); } };
   const saveLineEdit = async () => { if (!request || !editingLine || !editUnitId || !online) return; setBusy(true); setError(null); try { const result = await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${editingLine.id}`, "PATCH", { branchItemId: editingLine.branchItemId, itemUnitId: editUnitId, requestedQuantity: editQuantity, expectedRowVersion: request.rowVersion }); setRequest(result); setEditingLine(null); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
-  const submit = async () => { if (!request || !online) return; setBusy(true); setError(null); try { const endpoint = request.status === "returned" ? "resubmit" : "submit"; setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/${endpoint}`, "POST", { expectedRowVersion: request.rowVersion })); setConfirmOpen(false);  } catch (caught) { setError(message(caught, t("requisitionSubmitFailed"))); setConfirmOpen(false); } finally { setBusy(false); } };
+  const submit = async () => {
+    if (!request || !isEditable(request) || !online || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const endpoint = request.status === "returned" ? "resubmit" : "submit";
+      const submitted = await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/${endpoint}`, "POST", { expectedRowVersion: request.rowVersion });
+      setPreview(submitted);
+      setRequest(null);
+    } catch (caught) {
+      setError(message(caught, t("requisitionSubmitFailed")));
+    } finally {
+      setConfirmOpen(false);
+      setBusy(false);
+    }
+  };
+  const displayedRequest = preview ?? request;
   const activeLines = request?.items.filter((line) => line.lineStatus === "active") ?? [];
   const cartIds = new Set(request && isEditable(request) && request.branch.id === branchId ? activeLines.map(line => line.branchItemId) : []);
   const singleBranch = branches.length === 1;
@@ -228,7 +252,7 @@ export function RequisitionPage({ online }: { online: boolean }) {
             </Typography>
             {items && <Typography color="text.secondary" variant="body2">{t("records", { count: items.total })}</Typography>}
           </div>
-          {catalog.isLoading ? <PageProgress /> : !items?.data.length ? (
+          {catalog.loading ? <PageProgress /> : !items?.data.length ? (
             !catalog.error && online && <SectionCard><EmptyState title={t("catalogEmpty")} message={t("catalogEmptyHint")} /></SectionCard>
           ) : <>
             <div className="pos-grid">
@@ -250,15 +274,23 @@ export function RequisitionPage({ online }: { online: boolean }) {
                 </Card>;
               })}
             </div>
-            {catalog.isFetchingNextPage && <PageProgress />}
-            {catalog.hasNextPage && <Button fullWidth ref={nextButton} disabled={catalog.isFetching} onClick={() => void catalog.fetchNextPage()}>{t("next")}</Button>}
+            <PageNav total={items.total} page={catalogPage} onChange={setCatalogPage} />
           </>}
         </>}
       </>}
       {selection && <QuantityDialog error={error} busy={busy} item={selection} language={i18n.language} onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
-      {cartOpen && request && <CartDialog error={error} busy={busy} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={request} t={t} />}
+      {cartOpen && displayedRequest && <CartDialog error={error} busy={busy} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={displayedRequest} t={t} />}
       {editingLine && <CartLineEditDialog error={error} busy={busy} language={i18n.language} line={editingLine} onClose={() => { setError(null); setEditingLine(null); }} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}
-      {confirmOpen && <Dialog fullWidth maxWidth="xs" onClose={() => setConfirmOpen(false)} open><DialogTitle>{t(request?.status === "returned" ? "confirmResubmit" : "confirmSubmit")}</DialogTitle><DialogContent><Typography>{t("submitNotice")}</Typography></DialogContent><DialogActions><Button onClick={() => setConfirmOpen(false)}>{t("cancel")}</Button><BusyButton busy={busy} onClick={() => void submit()} variant="contained">{t(request?.status === "returned" ? "resubmit" : "submit")}</BusyButton></DialogActions></Dialog>}
+      {confirmOpen && <Dialog fullWidth maxWidth="xs" onClose={busy ? undefined : () => setConfirmOpen(false)} open>
+        <DialogTitle>{t(request?.status === "returned" ? "confirmResubmit" : "confirmSubmit")}</DialogTitle>
+        <DialogContent><Typography>{t("submitNotice")}</Typography></DialogContent>
+        <DialogActions>
+          <Button disabled={busy} onClick={() => setConfirmOpen(false)}>{t("cancel")}</Button>
+          <BusyButton busy={busy} onClick={() => void submit()} variant="contained">
+            {t(request?.status === "returned" ? "resubmit" : "submit")}
+          </BusyButton>
+        </DialogActions>
+      </Dialog>}
     </Box>
   );
 }
@@ -300,7 +332,7 @@ function CartLineEditDialog({ error, line, units, unitId, setUnitId, quantity, s
 
 function CartDialog({ error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
   const active = request.items.filter((line) => line.lineStatus === "active"); const editable = isEditable(request); const statusKey = request.status === "ready" ? "request_ready" : request.status;
-  return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t("cartReview")} · {request.requestNumber}</DialogTitle><DialogContent>
+  return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t(editable ? "cartReview" : "requestNumber")} · {request.requestNumber}</DialogTitle><DialogContent>
     {request.decisionReason && (request.status === "returned" || request.status === "rejected") && (
       <Alert severity={request.status === "returned" ? "warning" : "error"} sx={{ mb: 2, overflowWrap: "anywhere" }}>
         <strong>{t(request.status === "returned" ? "returnReason" : "rejectionReason")}</strong>
