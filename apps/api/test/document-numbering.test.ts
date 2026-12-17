@@ -1,5 +1,20 @@
-import { describe, expect, it } from "vitest";
-import { documentYear, formatDocumentNumber } from "../src/document-numbering.service.js";
+import { describe, expect, it, vi } from "vitest";
+import { Prisma } from "@prisma/client";
+import { DocumentNumberingService, documentYear, formatDocumentNumber } from "../src/document-numbering.service.js";
+
+it("retries a rolled back MySQL deadlock but does not retry unrelated raw errors", async () => {
+  const rawError = (code: string) => new Prisma.PrismaClientKnownRequestError("query failed", {
+    code: "P2010", clientVersion: "test", meta: { code },
+  });
+  const transaction = vi.fn().mockRejectedValueOnce(rawError("1213")).mockResolvedValueOnce("saved");
+  const service = new DocumentNumberingService({ $transaction: transaction } as never);
+  await expect(service.transaction(async () => "saved")).resolves.toBe("saved");
+  expect(transaction).toHaveBeenCalledTimes(2);
+  const invalid = rawError("1064");
+  transaction.mockRejectedValueOnce(invalid);
+  await expect(service.transaction(async () => "saved")).rejects.toBe(invalid);
+  expect(transaction).toHaveBeenCalledTimes(3);
+});
 
 describe("Document number format", () => {
   it("uses at least four digits without wrapping at 9999", () => {

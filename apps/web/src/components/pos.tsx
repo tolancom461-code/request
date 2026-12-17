@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Typography } from "@mui/material";
 import ArrowUpward from "@mui/icons-material/ArrowUpward";
@@ -37,31 +37,36 @@ export function PosCategories({ categories, popularCount, value, onSelect }: {
   categories: PosCategory[]; popularCount: number; value: string; onSelect: (id: string) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
-  const strip = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!expanded && value === "all" && strip.current) strip.current.scrollLeft = 0;
-  }, [value, expanded]);
+  const [expanded, setExpanded] = useState(true);
+  const gridId = useId();
   const entries = [
     { id: "all", name: t("allCategories"), icon: "▦", count: categories.reduce((sum, c) => sum + c.itemCount, 0) },
     ...(popularCount ? [{ id: "popular", name: t("posPopular"), icon: "⭐", count: popularCount }] : []),
     ...categories.map(c => ({ id: c.id, name: categoryName(c, i18n.language), icon: icon(c.code), count: c.itemCount })),
   ];
-  return <div className="pos-filters">
-    <nav ref={strip} aria-label={t("categories")} className={expanded ? "pos-strip expanded" : "pos-strip"}>
+  const selected = entries.find(entry => entry.id === value) ?? entries[0]!;
+  return <nav className="pos-filters" aria-label={t("categories")}>
+    <div className="pos-category-header">
+      <strong>{expanded ? t("categories") : <>
+        <span aria-hidden="true">{selected.icon}</span>
+        <bdi>{selected.name}</bdi>
+        <span className="pos-category-count">{selected.count}</span>
+      </>}</strong>
+      <Button type="button" aria-controls={gridId} aria-expanded={expanded}
+        endIcon={expanded ? <ExpandLess /> : <ExpandMore />}
+        onClick={() => setExpanded(open => !open)}>
+        {t(expanded ? "posCollapse" : "posExpand")}
+      </Button>
+    </div>
+    <div id={gridId} className="pos-category-grid" hidden={!expanded}>
       {entries.map(entry => <button key={entry.id} type="button" aria-pressed={value === entry.id}
-        onClick={event => {
-          const button = event.currentTarget;
-          onSelect(entry.id);
-          setExpanded(false);
-          requestAnimationFrame(() => button.scrollIntoView?.({ inline: "nearest", block: "nearest" }));
-        }}>
-        <span aria-hidden="true">{entry.icon}</span>{entry.name}<b>{entry.count}</b>
+        onClick={() => onSelect(entry.id)}>
+        <span className="pos-category-icon" aria-hidden="true">{entry.icon}</span>
+        <bdi>{entry.name}</bdi>
+        <span className="pos-category-count">{entry.count}</span>
       </button>)}
-    </nav>
-    <IconButton aria-label={t(expanded ? "posCollapse" : "posExpand")} aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{expanded ? <ExpandLess /> : <ExpandMore />}</IconButton>
-  </div>;
+    </div>
+  </nav>;
 }
 
 async function prepareLogo(file: File) {

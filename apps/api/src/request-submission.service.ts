@@ -10,10 +10,13 @@ type Transaction = Prisma.TransactionClient;
 export class RequestSubmissionService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService, @Inject(RequestLinePreparationService) private readonly lines: RequestLinePreparationService, @Optional() @Inject(NotificationService) private readonly notifications?: NotificationService) {}
 
-  private async transition(tx: Transaction, input: { requestId: string; actorUserId: string; expectedStatus: RequestStatus; action: string; preserveSubmittedAt: boolean }) {
+  private async transition(tx: Transaction, input: { requestId: string; actorUserId: string; expectedStatus: RequestStatus; expectedRowVersion?: number; action: string; preserveSubmittedAt: boolean }) {
     const request = await tx.requestRecord.findUnique({ where: { id: input.requestId } });
     if (!request || request.status !== input.expectedStatus || (input.preserveSubmittedAt && !request.submittedAt) || (!input.preserveSubmittedAt && request.submittedAt)) {
       throw new BadRequestException("Request is not eligible for this submission transition.");
+    }
+    if (input.expectedRowVersion !== undefined && input.expectedRowVersion !== request.rowVersion) {
+      throw new ConflictException("Request changed before submission.");
     }
     const snapshotChanges = await this.lines.refreshAuthoritativeSnapshots(tx, input.requestId);
     const occurredAt = new Date();
@@ -28,16 +31,16 @@ export class RequestSubmissionService {
     return tx.requestRecord.findUniqueOrThrow({ where: { id: request.id } });
   }
 
-  async submitFirstTime(requestId: string, actorUserId: string) {
+  async submitFirstTime(requestId: string, actorUserId: string, expectedRowVersion?: number) {
     return this.prisma.$transaction(
-      (tx) => this.transition(tx, { requestId, actorUserId, expectedStatus: RequestStatus.draft, action: "first_submitted", preserveSubmittedAt: false }),
+      (tx) => this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.draft, action: "first_submitted", preserveSubmittedAt: false }),
       { maxWait: 10_000, timeout: 60_000 },
     );
   }
 
-  async resubmitReturned(requestId: string, actorUserId: string) {
+  async resubmitReturned(requestId: string, actorUserId: string, expectedRowVersion?: number) {
     return this.prisma.$transaction(
-      (tx) => this.transition(tx, { requestId, actorUserId, expectedStatus: RequestStatus.returned, action: "returned_request_resubmitted", preserveSubmittedAt: true }),
+      (tx) => this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.returned, action: "returned_request_resubmitted", preserveSubmittedAt: true }),
       { maxWait: 10_000, timeout: 60_000 },
     );
   }

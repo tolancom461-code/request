@@ -1,8 +1,9 @@
 import { I18nextProvider } from "react-i18next";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, renderHook, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
+import { cartKey, useCartSync } from "./cart-sync";
 import { PosSettingsDialog } from "./pos";
 import { RequisitionPage } from "./requisition";
 
@@ -37,6 +38,17 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     }));
   });
 
+  test("moves both logos and branch name into the drawer without duplicating them", async () => {
+    const host = document.createElement("aside");
+    const { container, unmount } = render(<I18nextProvider i18n={i18n}><RequisitionPage online sidebarTarget={host} /></I18nextProvider>);
+    await waitFor(() => expect(host.querySelector(".pos-branch img")?.getAttribute("src")).toBe(pos.logoDataUrl));
+    expect(host.textContent).toContain("DOM Branch");
+    expect(host.querySelectorAll(".pos-banner img")).toHaveLength(2);
+    expect(container.querySelector(".pos-banner")).toBeNull();
+    unmount();
+    expect(host.childElementCount).toBe(0);
+  });
+
   test("displays the branch and scoped counts, and searches across categories after browsing", async () => {
     const user = userEvent.setup();
     render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
@@ -48,6 +60,35 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("/categories/category-dom/items?"))).toBe(true));
     await user.type(screen.getByRole("textbox", { name: "Search SKU or name" }), "٣");
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("branch-dom/items?") && String(path).includes("search=3"))).toBe(true));
+  });
+
+  test.each(["ar", "en", "ur"] as const)("keeps the branch order and active category through collapse and search in %s", async locale => {
+    await i18n.changeLanguage(locale);
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    const nav = within(await screen.findByRole("navigation", { name: i18n.t("categories") }));
+    const toggle = nav.getByRole("button", { name: i18n.t("posCollapse") });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const grid = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    const names = pos.categories.map(c => locale === "ar" ? c.nameAr : locale === "ur" ? c.nameUr : c.nameEn);
+    const buttons = within(grid).getAllByRole("button");
+    expect(buttons.map(button => button.querySelector("bdi")?.textContent)).toEqual([
+      i18n.t("allCategories"), i18n.t("posPopular"), ...names,
+    ]);
+    await user.click(buttons[3]!);
+    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
+    expect(grid.hidden).toBe(false);
+    await user.click(toggle);
+    expect(grid.hidden).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(nav.getAllByRole("button")).toHaveLength(1);
+    expect(nav.getByRole("strong").textContent).toContain(names[1] + "3");
+    await user.click(nav.getByRole("button", { name: i18n.t("posExpand") }));
+    expect(grid.hidden).toBe(false);
+    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
+    await user.type(screen.getByRole("textbox", { name: i18n.t("searchCatalog") }), "3");
+    expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("false");
   });
 
   test.each([["ar", branch.nameAr], ["en", branch.nameEn], ["ur", branch.nameUr]])("shows the assigned branch in %s", async (locale, label) => {
@@ -188,17 +229,22 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       pages.push(page);
       const data = Array.from({length: page === 1 ? 15 : 1}, (_, i) => ({
         sku: "SKU-" + page + "-" + i, branchItemId: page + "-" + i, nameEn: "Rice",
+        categoryId: page === 1 && i < 10 ? "category-dom" : "category-other",
       }));
       return json({ page, pageSize: 15, total: 16, data });
     });
     render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
     await screen.findByText("SKU-1-14");
+    const headings = () => screen.getAllByRole("heading", { level: 3 }).map(h => h.textContent);
+    expect(headings()).toEqual(["Ingredients", "Drinks"]);
     expect(pages).toEqual([1]);
     await user.click(screen.getByRole("button", { name: /page 2/i }));
     await screen.findByText("SKU-2-0");
+    expect(headings()).toEqual(["Drinks"]);
     expect(screen.queryByText("SKU-1-0")).toBeNull();
     await user.click(screen.getByRole("button", { name: /page 1/i }));
     await screen.findByText("SKU-1-0");
+    expect(headings()).toEqual(["Ingredients", "Drinks"]);
     expect(pages).toEqual([1, 2]);
   });
 
@@ -241,7 +287,109 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(headers.has("content-type")).toBe(false);
   });
 
-  test("keeps a failed quantity save visible inside the dialog and permits correction", async () => {
+  test("opens from embedded units and accepts edit and removal while the first response is delayed", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let release!: (r: Response) => void;
+    const held = new Promise<Response>(r => { release = r; });
+    const writes: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith("/units")) throw new Error("unexpected units lookup");
+      if (path.includes("/items?")) {
+        const catalog = await (await original(input, init)).json();
+        catalog.data[0].units = [{ ...initialRequest.items[0]!.unit, id: "unit-piece", isBaseUnit: true }];
+        return json(catalog);
+      }
+      if (init?.method) {
+        writes.push(init.method);
+        if (init.method === "POST") return held;
+        return json({ id: initialRequest.id, changedLineId: "line-dom", rowVersion: init.method === "PATCH" ? 8 : 9 });
+      }
+      return original(input, init);
+    });
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online actor="worker-1" /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    expect(screen.getByRole("spinbutton")).toBe(document.activeElement);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add to cart" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Cart/ }));
+    expect(screen.getByRole("button", { name: "Submit for approval" })).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "Edit Rice" }));
+    const field = screen.getByRole("spinbutton");
+    await user.clear(field);
+    await user.type(field, "7");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("7")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    expect(within(screen.getByRole("dialog")).queryByText("Rice")).toBeNull();
+    expect(writes).toEqual(["POST"]);
+    release(json({ ...initialRequest, firstLineSaved: true }));
+    await screen.findByText("Saved");
+    expect(writes).toEqual(["POST", "PATCH", "DELETE"]);
+    const calls = vi.mocked(fetch).mock.calls;
+    expect(calls.filter(([path]) => String(path).endsWith("/csrf"))).toHaveLength(1);
+    expect(calls.some(([path]) => String(path).endsWith("/units"))).toBe(false);
+    expect(calls.some(([path]) => String(path).endsWith("/line-dom?expectedRowVersion=8"))).toBe(true);
+    expect(localStorage.getItem(cartKey("worker-1", branch.id))).toBeNull();
+  });
+
+  test("restores pending operations for their actor only and reuses the operation key after a lost reply", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const keys: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "POST") {
+        keys.push(new Headers(init.headers).get("x-cart-operation")!);
+        if (keys.length === 1) throw new TypeError("lost response");
+      }
+      return original(input, init);
+    });
+    const page = (actor: string) => render(<I18nextProvider i18n={i18n}><RequisitionPage online actor={actor} /></I18nextProvider>);
+    const first = page("worker-A");
+    await user.click(await screen.findByRole("button", {name: /Rice.*SKU-DOM/}));
+    await user.click(await screen.findByRole("button", {name: "Add to cart"}));
+    await screen.findByText("Save failed");
+    first.unmount();
+    const other = page("worker-B");
+    await screen.findByText("DOM Branch");
+    expect(screen.getByRole("button", { name: "Cart" })).toHaveProperty("disabled", true);
+    other.unmount();
+    page("worker-A");
+    await screen.findByText("Saved");
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(localStorage.getItem(cartKey("worker-A", branch.id))).toBeNull();
+  });
+
+  test("queues 50 successive offline changes, serializes versions on reconnect and stops at a conflict", async () => {
+    const line = initialRequest.items[0]!;
+    const versions: number[] = [];
+    const send = vi.fn(async (_path: string, _method: string, body: unknown) => {
+      const version = (body as { expectedRowVersion: number }).expectedRowVersion;
+      versions.push(version);
+      if (versions.length === 50) throw Object.assign(new Error("changed"), { status: 409 });
+      return { id: initialRequest.id, changedLineId: line.id, rowVersion: version + 1 };
+    });
+    const { result, rerender } = renderHook((online: boolean) => useCartSync("stress", online, send), { initialProps: false });
+    act(() => {
+      result.current.restore(branch, initialRequest);
+      for (let i = 1; i <= 50; i++) result.current.enqueue(branch, "edit", { ...line, requestedQuantity: String(i) });
+    });
+    expect(result.current.request?.items[0]?.requestedQuantity).toBe("50");
+    expect(send).not.toHaveBeenCalled();
+    rerender(true);
+    await waitFor(() => expect(result.current.failure?.status).toBe(409));
+    expect(versions).toEqual(Array.from({ length: 50 }, (_, i) => i + 7));
+    expect(result.current.pending).toBe(1);
+    await act(async () => result.current.discard(async () => initialRequest));
+    expect(result.current.pending).toBe(0);
+    expect(result.current.request?.items[0]?.requestedQuantity).toBe("1");
+  });
+
+  test("shows a rejected save after closing the dialog and permits correction", async () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) =>
@@ -253,8 +401,15 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     await user.click(dialog.getByRole("button", { name: /Add to cart/i }));
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
       init?.method === "POST" && String(url).endsWith("/requisitions"))).toBe(true));
-    expect(dialog.queryByRole("alert")?.textContent).toContain("Quantity outside range");
-    expect(dialog.getByRole("spinbutton")).toHaveProperty("value", "1");
+    expect((await screen.findByRole("alert")).textContent).toContain("Quantity outside range");
+    await user.click(screen.getByRole("button", { name: "Edit Rice" }));
+    const field = await screen.findByRole("spinbutton");
+    expect(field).toHaveProperty("value", "1");
+    await user.clear(field);
+    await user.type(field, "2");
+    vi.mocked(fetch).mockImplementation(original);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Saved");
   });
 
   test("disables cart mutation actions when the client is offline", async () => {

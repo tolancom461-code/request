@@ -1,4 +1,5 @@
-import { popularLinks, readBranchPos, requestableItem, visibleLinks } from "./branch-pos.js";
+import { cartReceipt } from "./cart-receipt.js";
+import { catalogPageIds, popularLinks, readBranchPos, requestableItem, visibleLinks } from "./branch-pos.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma, RecordStatus, RequestStatus } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
@@ -70,23 +71,26 @@ export class RequisitionService {
     return includePos ? { ...pos, popularCount: popular.length } : pos.categories;
   }
 
-  async catalogItems(userId: string, branchId: string, categoryId: string | undefined, input: ListInput) {
+  async catalogItems(userId: string, branchId: string, categoryId: string | undefined, input: ListInput & { locale?: "ar" | "en" | "ur" }) {
     await this.assertBranch(userId, branchId);
     const where = this.catalogWhere(branchId, categoryId, input.search);
     const popular = input.popular ? await popularLinks(this.prisma, branchId) : null;
     if (popular) where.id = { in: popular };
     const offset = (input.page - 1) * input.pageSize;
-    const [total, pageRows] = await this.prisma.$transaction([
-      this.prisma.branchItem.count({ where }),
-      this.prisma.branchItem.findMany({
-        where, orderBy: [{ item: { sku: "asc" } }, { id: "asc" }],
-        skip: popular ? 0 : offset, take: popular ? 15 : input.pageSize,
+    const { total, ordered } = await this.prisma.$transaction(async tx => {
+      const total = await tx.branchItem.count({ where });
+      if (offset >= total) return { total, ordered: [] };
+      const ids = popular ?? (input.search ? null :
+        await catalogPageIds(tx, branchId, categoryId, input.locale ?? "ar", offset, input.pageSize));
+      const rows = await tx.branchItem.findMany({
+        where: ids ? { ...where, id: { in: ids } } : where,
+        orderBy: [{ item: { sku: "asc" } }, { id: "asc" }],
+        skip: ids ? 0 : offset, take: ids ? ids.length : input.pageSize,
         include: { item: { include: { itemUnits: { where: { status: "active" }, include: { unit: true } } } } },
-      }),
-    ]);
-    const ordered = popular
-      ? pageRows.sort((a, b) => popular.indexOf(a.id) - popular.indexOf(b.id)).slice(offset, offset + input.pageSize)
-      : pageRows;
+      });
+      if (ids) rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+      return { total, ordered: popular ? rows.slice(offset, offset + input.pageSize) : rows };
+    });
     const data = await Promise.all(ordered.map(async (row) => {
       const baseUnit = row.item.itemUnits.find((entry) => entry.isBaseUnit) ?? row.item.itemUnits[0];
       return {
@@ -96,6 +100,10 @@ export class RequisitionService {
         imageAvailable: Boolean(row.item.imageObjectKey),
         imageUrl: row.item.imageObjectKey ? await this.storage.signedItemImageUrl(row.item.imageObjectKey) : null,
         categoryId: row.item.categoryId,
+        units: row.item.itemUnits.map(entry => ({
+          id: entry.id, code: entry.unit.code, nameAr: entry.unit.nameAr,
+          nameEn: entry.unit.nameEn ?? entry.unit.nameAr, isBaseUnit: entry.isBaseUnit,
+        })),
         baseUnit: baseUnit ? {
           code: baseUnit.unit.code,
           nameAr: baseUnit.unit.nameAr,
@@ -115,100 +123,119 @@ export class RequisitionService {
     return row.item.itemUnits.map((entry) => ({ id: entry.id, code: entry.unit.code, nameAr: entry.unit.nameAr, nameEn: entry.unit.nameEn ?? entry.unit.nameAr, isBaseUnit: entry.isBaseUnit }));
   }
 
-  async createDraft(userId: string, branchId: string, firstLine?: Omit<CartInput, "expectedRowVersion">) {
+  async createDraft(userId: string, branchId: string, firstLine?: Omit<CartInput, "expectedRowVersion">, operationId?: string) {
     await this.assertBranch(userId, branchId);
-    const { requestId, firstLineSaved } = await this.numbering.transaction(async tx => {
+    const receipt = operationId && firstLine ? cartReceipt(userId, operationId, { branchId, firstLine }) : null;
+    const result = await this.numbering.transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
-      const existing = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM requests
+      const previous = await receipt?.read(tx);
+      if (previous) return previous;
+      const existing = await tx.$queryRaw<Array<{ id: string; row_version: number }>>`SELECT id, row_version FROM requests
         WHERE branch_id = ${branchId} AND created_by_user_id = ${userId} AND status = 'draft'
         ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`;
-      // A resumed cart must still use optimistic locking on its existing lines.
-      if (existing[0]) return { requestId: existing[0].id, firstLineSaved: false };
+      // Resume first. Never overwrite another device's line without its version.
+      if (existing[0]) {
+        const resumed = { requestId: existing[0].id, rowVersion: Number(existing[0].row_version), firstLineSaved: false, lineId: null };
+        await receipt?.save(tx, resumed);
+        return resumed;
+      }
       const requestNumber = await this.numbering.next(tx, "requisition");
       const request = await tx.requestRecord.create({ data: { requestNumber, branchId, createdByUserId: userId, status: RequestStatus.draft } });
       await tx.auditLog.create({ data: { actorType: "user", actorUserId: userId, entityType: "request", entityId: request.id, action: "draft_created", afterData: { branchId } } });
-      if (firstLine) {
-        await this.lines.upsertDraftLineInTransaction(tx, { ...firstLine, actorUserId: userId, requestId: request.id });
-      }
-      return { requestId: request.id, firstLineSaved: Boolean(firstLine) };
+      const first = firstLine && await this.lines.upsertDraftLineInTransaction(tx, { ...firstLine, actorUserId: userId, requestId: request.id });
+      const created = { requestId: request.id, rowVersion: request.rowVersion, lineId: first?.line.id ?? null, firstLineSaved: Boolean(first) };
+      await receipt?.save(tx, created);
+      return created;
     });
-    // A locking read can observe a newer draft than TiDB's transaction snapshot.
-    // Read its details after commit, also releasing the numbering lock sooner.
-    const detail = await this.prisma.$transaction(tx => this.detailInTransaction(tx, requestId), { maxWait: 10_000, timeout: 60_000 });
-    return firstLine ? { ...detail, firstLineSaved } : detail;
+    // Read after commit so a resumed draft is not hidden by a TiDB snapshot.
+    const detail = await this.prisma.$transaction(tx => this.detailInTransaction(tx, result.requestId), { maxWait: 10_000, timeout: 60_000 });
+    if (receipt && (detail.status !== "draft" || detail.rowVersion !== result.rowVersion)) {
+      throw new ConflictException("Draft changed while resuming.");
+    }
+    return firstLine ? { ...detail, firstLineSaved: result.firstLineSaved } : detail;
   }
 
-  private async lockRequest(tx: Tx, requestId: string, expectedRowVersion?: number) {
-    await tx.$executeRaw`SELECT id FROM requests WHERE id = ${requestId} FOR UPDATE`;
-    const request = await tx.requestRecord.findUniqueOrThrow({ where: { id: requestId } });
-    if (expectedRowVersion !== undefined && request.rowVersion !== expectedRowVersion) throw new ConflictException("Draft changed concurrently; reload it before editing.");
-    return request;
-  }
-
-  private async bumpDraftVersion(tx: Tx, requestId: string, expectedRowVersion?: number) {
-    const request = await this.lockRequest(tx, requestId, expectedRowVersion);
-    await this.bumpLockedRequestVersion(tx, request);
-  }
-
-  private async bumpLockedRequestVersion(tx: Tx, request: { id: string; rowVersion: number }) {
-    const updated = await tx.requestRecord.updateMany({ where: { id: request.id, rowVersion: request.rowVersion }, data: { rowVersion: { increment: 1 } } });
-    if (updated.count !== 1) throw new ConflictException("Draft changed concurrently; reload it before editing.");
-  }
-
-  async addOrUpdateLine(userId: string, requestId: string, input: CartInput) {
-    const request = await this.assertOwnedRequest(userId, requestId);
-    if (request.status !== RequestStatus.draft) throw new BadRequestException("Only a draft may be edited here.");
-    return this.prisma.$transaction(async (tx) => {
-      await this.bumpDraftVersion(tx, requestId, input.expectedRowVersion);
-      const result = await this.lines.upsertDraftLineInTransaction(tx, { requestId, actorUserId: userId, branchItemId: input.branchItemId, itemUnitId: input.itemUnitId, requestedQuantity: input.requestedQuantity });
-      return { ...(await this.detailInTransaction(tx, requestId)), lastMutation: result.created ? "created" : "updated" };
+  private async mutateLine(userId: string, requestId: string, operationId: string | undefined,
+    command: { kind: "add" | "returned"; input: CartInput } |
+      { kind: "edit"; lineId: string; input: CartInput } |
+      { kind: "remove"; lineId: string; expectedRowVersion?: number }) {
+    const expected = command.kind === "remove" ? command.expectedRowVersion : command.input.expectedRowVersion;
+    if (operationId && expected === undefined) throw new BadRequestException("Missing cart version.");
+    const receipt = operationId ? cartReceipt(userId, operationId, { requestId, command }) : null;
+    return this.prisma.$transaction(async tx => {
+      const [request] = await tx.$queryRaw<Array<{ branchId: string; rowVersion: number; status: RequestStatus; submittedAt: Date | null }>>`
+        SELECT branch_id AS branchId, row_version AS rowVersion, status, submitted_at AS submittedAt
+        FROM requests WHERE id = ${requestId} AND created_by_user_id = ${userId} FOR UPDATE`;
+      if (!request) throw new NotFoundException("Request was not found.");
+      await this.branchScopes.assertAllowed(userId, request.branchId);
+      const previous = await receipt?.read(tx);
+      if (previous) return { id: requestId, rowVersion: previous.rowVersion, changedLineId: previous.lineId };
+      const version = Number(request.rowVersion);
+      if (expected !== undefined && version !== expected) throw new ConflictException("Draft changed concurrently; reload it before editing.");
+      const returned = request.status === "returned" && !!request.submittedAt;
+      if ((!returned && request.status !== "draft") || (command.kind === "add" && returned) || (command.kind === "returned" && !returned)) {
+        throw new BadRequestException("Request lines are read-only in the current status.");
+      }
+      const context = { requestId, actorUserId: userId };
+      let lineId: string;
+      let lastMutation: string | undefined;
+      if (command.kind === "remove") {
+        lineId = command.lineId;
+        await this.lines.excludeLineInTransaction(tx, { ...context, requestItemId: lineId });
+      } else if (command.kind === "edit") {
+        lineId = command.lineId;
+        const change = { ...context, ...command.input, requestItemId: lineId };
+        if (returned) await this.lines.changeReturnedLineInTransaction(tx, change);
+        else await this.lines.updateDraftLineInTransaction(tx, change);
+      } else if (returned) {
+        const existing = await tx.requestItem.findMany({
+          where: { requestId, branchItemIdSnapshot: command.input.branchItemId, lineStatus: "active" }, select: { id: true },
+        });
+        if (existing.length > 1) throw new ConflictException("Returned request has duplicate active item lines.");
+        const change = { ...context, ...command.input };
+        const line = existing[0]
+          ? await this.lines.changeReturnedLineInTransaction(tx, { ...change, requestItemId: existing[0].id })
+          : await this.lines.addReturnedLineInTransaction(tx, change);
+        lineId = line.id;
+      } else {
+        const result = await this.lines.upsertDraftLineInTransaction(tx, { ...context, ...command.input });
+        lineId = result.line.id;
+        lastMutation = result.created ? "created" : "updated";
+      }
+      const updated = await tx.requestRecord.updateMany({
+        where: { id: requestId, rowVersion: version, status: request.status }, data: { rowVersion: { increment: 1 } },
+      });
+      if (updated.count !== 1) throw new ConflictException("Draft changed concurrently; reload it before editing.");
+      if (receipt) {
+        await receipt.save(tx, { requestId, rowVersion: version + 1, lineId, firstLineSaved: false });
+        return { id: requestId, rowVersion: version + 1, changedLineId: lineId };
+      }
+      // Keep the full response for older clients.
+      return { ...await this.detailInTransaction(tx, requestId), lastMutation };
     }, { maxWait: 10_000, timeout: 60_000 });
   }
 
-  async editLine(userId: string, requestId: string, requestItemId: string, input: CartInput) {
-    await this.assertOwnedRequest(userId, requestId);
-    return this.prisma.$transaction(async (tx) => {
-      const locked = await this.lockRequest(tx, requestId, input.expectedRowVersion);
-      if (locked.status === RequestStatus.draft) {
-        await this.lines.updateDraftLineInTransaction(tx, { requestId, requestItemId, actorUserId: userId, branchItemId: input.branchItemId, itemUnitId: input.itemUnitId, requestedQuantity: input.requestedQuantity });
-      } else if (locked.status === RequestStatus.returned && locked.submittedAt) {
-        await this.lines.changeReturnedLineInTransaction(tx, { requestId, requestItemId, actorUserId: userId, branchItemId: input.branchItemId, itemUnitId: input.itemUnitId, requestedQuantity: input.requestedQuantity });
-      } else throw new BadRequestException("Request lines are read-only in the current status.");
-      await this.bumpLockedRequestVersion(tx, locked);
-      return this.detailInTransaction(tx, requestId);
-    }, { maxWait: 10_000, timeout: 60_000 });
+  addOrUpdateLine(userId: string, requestId: string, input: CartInput, operationId?: string) {
+    return this.mutateLine(userId, requestId, operationId, { kind: "add", input });
   }
 
-  async removeLine(userId: string, requestId: string, requestItemId: string, expectedRowVersion?: number) {
-    const request = await this.assertOwnedRequest(userId, requestId);
-    if (request.status !== RequestStatus.draft && request.status !== RequestStatus.returned) throw new BadRequestException("Request lines are read-only in the current status.");
-    return this.prisma.$transaction(async (tx) => {
-      await this.bumpDraftVersion(tx, requestId, expectedRowVersion);
-      await this.lines.excludeLineInTransaction(tx, { requestId, requestItemId, actorUserId: userId });
-      return this.detailInTransaction(tx, requestId);
-    }, { maxWait: 10_000, timeout: 60_000 });
+  editLine(userId: string, requestId: string, requestItemId: string, input: CartInput, operationId?: string) {
+    return this.mutateLine(userId, requestId, operationId, { kind: "edit", lineId: requestItemId, input });
   }
 
-  async addReturnedLine(userId: string, requestId: string, input: CartInput) {
-    await this.assertOwnedRequest(userId, requestId);
-    return this.prisma.$transaction(async (tx) => {
-      const locked = await this.lockRequest(tx, requestId, input.expectedRowVersion);
-      if (locked.status !== RequestStatus.returned || !locked.submittedAt) throw new BadRequestException("Only a returned request may add a new line.");
-      const existing = await tx.requestItem.findMany({ where: { requestId, branchItemIdSnapshot: input.branchItemId, lineStatus: "active" } });
-      if (existing.length > 1) throw new ConflictException("Returned request has duplicate active item lines.");
-      if (existing[0]) {
-        await this.lines.changeReturnedLineInTransaction(tx, { requestId, requestItemId: existing[0].id, actorUserId: userId, branchItemId: input.branchItemId, itemUnitId: input.itemUnitId, requestedQuantity: input.requestedQuantity });
-      } else await this.lines.addReturnedLineInTransaction(tx, { requestId, actorUserId: userId, branchItemId: input.branchItemId, itemUnitId: input.itemUnitId, requestedQuantity: input.requestedQuantity });
-      await this.bumpLockedRequestVersion(tx, locked);
-      return this.detailInTransaction(tx, requestId);
-    }, { maxWait: 10_000, timeout: 60_000 });
+  removeLine(userId: string, requestId: string, requestItemId: string, expectedRowVersion?: number, operationId?: string) {
+    return this.mutateLine(userId, requestId, operationId, { kind: "remove", lineId: requestItemId, expectedRowVersion });
+  }
+
+  addReturnedLine(userId: string, requestId: string, input: CartInput, operationId?: string) {
+    return this.mutateLine(userId, requestId, operationId, { kind: "returned", input });
   }
 
   async submitDraft(userId: string, requestId: string, expectedRowVersion?: number) {
     const request = await this.assertOwnedRequest(userId, requestId);
     if (request.status !== RequestStatus.draft) throw new BadRequestException("Only a draft may be submitted.");
     if (expectedRowVersion !== undefined && request.rowVersion !== expectedRowVersion) throw new ConflictException("Draft changed concurrently; reload it before submitting.");
-    return this.submissions.submitFirstTime(requestId, userId);
+    return this.submissions.submitFirstTime(requestId, userId, expectedRowVersion);
   }
 
   async submit(userId: string, requestId: string, expectedRowVersion?: number) {
@@ -220,7 +247,7 @@ export class RequisitionService {
     const request = await this.assertOwnedRequest(userId, requestId);
     if (request.status !== RequestStatus.returned) throw new BadRequestException("Only a returned request may be resubmitted.");
     if (expectedRowVersion !== undefined && request.rowVersion !== expectedRowVersion) throw new ConflictException("Request changed concurrently; reload it before resubmitting.");
-    await this.submissions.resubmitReturned(requestId, userId);
+    await this.submissions.resubmitReturned(requestId, userId, expectedRowVersion);
     return this.requestDetail(userId, requestId);
   }
 

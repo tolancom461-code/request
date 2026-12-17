@@ -19,10 +19,10 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" }, status });
 }
 
-function setGrants(grants: string[]) {
+function setGrants(grants: string[], roles: string[] = []) {
   const normalFetch = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith("/api/v1/auth/me")
-    ? Promise.resolve(json({ user: { id: "u-dom", username: "dom-user", email: null, permissions: grants } }))
+    ? Promise.resolve(json({ user: { id: "u-dom", username: "dom-user", email: null, permissions: grants, roles } }))
     : normalFetch(input, init));
 }
 
@@ -37,6 +37,23 @@ describe("Phase 10 rendered shell harness", () => {
       if (path.includes("/api/v1/notifications")) return json({ items: [], total: 0 });
       return json({ csrfToken: "csrf-dom" });
     }));
+  });
+
+  test.each([
+    { roles: ["branch_employee"], grants: ["branch.read", "request.submit"], sidebar: true },
+    { roles: ["branch_employee", "system_admin"], grants: permissions, sidebar: false },
+    { roles: ["custom"], grants: ["branch.read", "request.submit"], sidebar: false },
+  ])("places desktop tools in the sidebar only for dedicated branch accounts ($roles)", async ({ roles, grants, sidebar }) => {
+    const { App } = await import("./App");
+    setGrants(grants, roles);
+    window.location.hash = "#/requisitions";
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    await screen.findByTestId("requisition-page");
+    expect(Boolean(screen.queryByRole("banner"))).toBe(!sidebar);
+    const account = screen.getByRole("button", { name: "Account" });
+    expect(Boolean(account.closest(".MuiDrawer-paper"))).toBe(sidebar);
+    await userEvent.setup().click(account);
+    expect(await screen.findByRole("menuitem", { name: "Sign out" })).toBeTruthy();
   });
 
   test.each([401, 503, 200])("retries logout with a fresh token instead of reopening the dashboard after HTTP %i without confirmation", async status => {

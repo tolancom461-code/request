@@ -25,9 +25,12 @@ export class DocumentNumberingService {
       try {
         return await this.prisma.$transaction(work, { maxWait: 30_000, timeout: 60_000, isolationLevel });
       } catch (error) {
-        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2034") throw error;
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError)) throw error;
+        // Raw SELECT/INSERT deadlocks surface as P2010 with the MySQL error number.
+        const deadlock = error.code === "P2010" && String(error.meta?.code) === "1213";
+        if (!deadlock && error.code !== "P2034") throw error;
         if (attempt === 5) throw new ConflictException("Document numbering is busy; retry saving.");
-        await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)));
+        await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1) + Math.random() * 60));
       }
     }
     throw new ConflictException("Document numbering is busy; retry saving.");

@@ -11,33 +11,28 @@ type SnapshotInput = { branchItemId: string; itemUnitId: string; requestedQuanti
 export class RequestLinePreparationService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService, @Inject(ItemSupplierService) private readonly suppliers: ItemSupplierService = new ItemSupplierService(prisma)) {}
 
-  private async resolveSnapshot(tx: Transaction, requestId: string, input: SnapshotInput) {
+  private async resolveSnapshot(tx: Transaction, requestId: string, input: SnapshotInput, knownBranchId?: string) {
     const requestedQuantity = new Decimal(input.requestedQuantity);
     if (!requestedQuantity.isFinite() || requestedQuantity.lte(0) || requestedQuantity.gte("1e12") || requestedQuantity.decimalPlaces() > 6) {
       throw new BadRequestException("Enter a positive quantity with up to 12 whole digits and 6 decimal places.");
     }
-    const request = await tx.requestRecord.findUniqueOrThrow({ where: { id: requestId } });
-    const branchItem = await tx.branchItem.findFirst({
-      where: { id: input.branchItemId, branchId: request.branchId, status: "active" },
-      include: { item: true, branch: true },
-    });
-    if (!branchItem || branchItem.branch.status !== "active" || branchItem.item.status !== "active" || branchItem.item.deletedAt) throw new BadRequestException("The selected item is not active for the request branch.");
+    const branchId = knownBranchId ?? (await tx.requestRecord.findUniqueOrThrow({
+      where: { id: requestId }, select: { branchId: true },
+    })).branchId;
+    const supplierSelection = await this.suppliers.resolveForBranchItem(tx, input.branchItemId, branchId);
+    if (!supplierSelection) throw new BadRequestException("Item or supplier is not active for this branch.");
     const itemUnit = await tx.itemUnit.findFirst({
-      where: { id: input.itemUnitId, itemId: branchItem.itemId, status: "active" },
+      where: { id: input.itemUnitId, itemId: supplierSelection.itemId, status: "active" },
     });
     if (!itemUnit) throw new BadRequestException("The selected unit is not active for this item.");
     const baseQuantitySnapshot = requestedQuantity.mul(itemUnit.conversionFactorToBase).toDecimalPlaces(6);
     if (baseQuantitySnapshot.lte(0) || baseQuantitySnapshot.gte("1e12")) {
       throw new BadRequestException("Quantity in the base unit is outside the supported range.");
     }
-    const supplierSelection = await this.suppliers.resolveForBranchItem(tx, branchItem.id);
-    if (!supplierSelection) {
-      throw new BadRequestException("No active supplier is configured for this item.");
-    }
     return {
       requestedQuantity,
-      branchItemIdSnapshot: branchItem.id,
-      itemIdSnapshot: branchItem.itemId,
+      branchItemIdSnapshot: input.branchItemId,
+      itemIdSnapshot: supplierSelection.itemId,
       itemUnitIdSnapshot: itemUnit.id,
       supplierIdSnapshot: supplierSelection.supplierId,
       supplierCodeSnapshot: supplierSelection.supplier.supplierCode,
@@ -56,7 +51,7 @@ export class RequestLinePreparationService {
     if (request.status !== RequestStatus.draft || request.submittedAt) throw new BadRequestException("Only a first-submission draft may be edited.");
     const existing = await tx.requestItem.findMany({ where: { requestId: input.requestId, branchItemIdSnapshot: input.branchItemId, lineStatus: "active" } });
     if (existing.length > 1) throw new ConflictException("Draft contains duplicate active lines for the same item.");
-    const snapshot = await this.resolveSnapshot(tx, input.requestId, input);
+    const snapshot = await this.resolveSnapshot(tx, input.requestId, input, request.branchId);
     if (existing[0]) {
       const updated = await tx.requestItem.update({ where: { id: existing[0].id }, data: snapshot });
       await tx.auditLog.create({ data: { actorType: "user", actorUserId: input.actorUserId, entityType: "request_item", entityId: updated.id, action: "draft_line_updated", beforeData: { requestedQuantity: existing[0].requestedQuantity.toString(), itemUnitId: existing[0].itemUnitIdSnapshot }, afterData: { requestedQuantity: updated.requestedQuantity.toString(), itemUnitId: updated.itemUnitIdSnapshot } } });
@@ -72,7 +67,7 @@ export class RequestLinePreparationService {
     if (request.status !== RequestStatus.draft || request.submittedAt) throw new BadRequestException("Only a first-submission draft may be edited.");
     const line = await tx.requestItem.findFirst({ where: { id: input.requestItemId, requestId: input.requestId, lineStatus: "active" } });
     if (!line) throw new BadRequestException("Active request line was not found.");
-    const snapshot = await this.resolveSnapshot(tx, input.requestId, input);
+    const snapshot = await this.resolveSnapshot(tx, input.requestId, input, request.branchId);
     const updated = await tx.requestItem.update({ where: { id: line.id }, data: snapshot });
     await tx.auditLog.create({ data: { actorType: "user", actorUserId: input.actorUserId, entityType: "request_item", entityId: line.id, action: "draft_line_updated", beforeData: { requestedQuantity: line.requestedQuantity.toString(), itemUnitId: line.itemUnitIdSnapshot }, afterData: { requestedQuantity: updated.requestedQuantity.toString(), itemUnitId: updated.itemUnitIdSnapshot } } });
     return updated;
@@ -96,7 +91,7 @@ export class RequestLinePreparationService {
         throw new BadRequestException("A draft line may be added only before first submission.");
       }
       // Draft values are provisional; authoritative values are refreshed at submission.
-      const snapshot = await this.resolveSnapshot(tx, input.requestId, input);
+      const snapshot = await this.resolveSnapshot(tx, input.requestId, input, request.branchId);
       return tx.requestItem.create({ data: { requestId: input.requestId, ...snapshot } });
     });
   }
@@ -279,8 +274,8 @@ export class RequestLinePreparationService {
   }
 
   async addReturnedLineInTransaction(tx: Transaction, input: SnapshotInput & { requestId: string; actorUserId: string }) {
-    await this.requireReturnedRequest(tx, input.requestId);
-    const snapshot = await this.resolveSnapshot(tx, input.requestId, input);
+    const request = await this.requireReturnedRequest(tx, input.requestId);
+    const snapshot = await this.resolveSnapshot(tx, input.requestId, input, request.branchId);
     const created = await tx.requestItem.create({ data: { requestId: input.requestId, ...snapshot, addedAfterFirstSubmission: true, addedByUserId: input.actorUserId, addedAt: new Date() } });
     await tx.auditLog.create({ data: { actorType: "user", actorUserId: input.actorUserId, entityType: "request_item", entityId: created.id, action: "returned_line_added", afterData: { addedAfterFirstSubmission: true, requestedQuantity: snapshot.requestedQuantity.toString() } } });
     return created;

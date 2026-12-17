@@ -36,7 +36,26 @@
 }
 .pos-branch img { height: 64px; margin-bottom: 4px }
 .pos-branch img + strong { font-size: .85rem }
-.pos-tools, .pos-filters, .pos-results, .pos-unit {
+.pos-sidebar-brand { padding: 16px 14px 0 }
+.pos-sidebar-brand .pos-banner { flex-direction: column }
+.pos-sidebar-brand .pos-banner > div { flex: none; margin: 0; padding: 18px 12px }
+.pos-sidebar-brand .pos-banner img { width: 100%; height: 76px }
+.pos-sidebar-brand .pos-branch {
+  border-inline-start: none;
+  border-block-start: 1px solid #dce7e2;
+  gap: 10px;
+  font-size: 1.1rem;
+}
+.pos-sidebar-brand .pos-branch img { height: 86px; margin: 0 }
+.pos-sidebar-brand .pos-branch strong { font-size: 1rem }
+@media (min-width: 1200px) {
+  .pos-branch-workspace .pos-tools { top: var(--install-height, 0px); padding-block: 4px 10px }
+}
+@media (max-width: 1199.95px) {
+  .pos-branch-workspace .pos-tools h1 { display: none }
+  .pos-branch-workspace .pos-tools { justify-content: space-between }
+}
+.pos-tools, .pos-results, .pos-unit {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -50,37 +69,99 @@
   flex-wrap: wrap;
 }
 .pos-tools h1, .pos-results h2, .pos-unit span { margin-inline-end: auto }
-.pos-filters { align-items: flex-start; margin-top: 14px; gap: 4px }
-.pos-filters > button { margin-top: 3px }
-.pos-strip { display: flex; gap: 8px; padding: 3px 2px 7px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: #c8dcd4 transparent; flex: 1; min-width: 0 }
-.pos-strip.expanded { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,185px),1fr)) }
-.pos-strip.expanded button { justify-content: flex-start; text-align: start }
-.pos-strip.expanded b { margin-inline-start: auto; text-align: center }
-.pos-strip button {
-  display: inline-flex;
+.pos-filters { margin-block: 6px 16px }
+.pos-category-header, .pos-category-header strong {
+  display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 8px;
+}
+.pos-category-header { justify-content: space-between; margin-bottom: 4px }
+.pos-category-header strong { min-width: 0; overflow-wrap: anywhere }
+.pos-category-header button { min-height: 44px; flex: none; margin-inline-start: auto }
+.pos-category-grid:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 8px;
+}
+.pos-category-grid button {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 6px;
+  min-width: 0;
+  min-height: 54px;
+  padding: 7px 9px;
   cursor: pointer;
   background: white;
   color: #26463f;
   border: 1px solid #dae7e2;
   border-radius: 12px;
   font: inherit;
-  font-size: .9rem;
+  font-size: .875rem;
   font-weight: 700;
-  min-height: 44px;
-  padding: 6px 12px;
-  gap: 8px;
-  flex: none;
-  max-width: 100%;
+  text-align: start;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  scroll-margin-top: calc(150px + var(--install-height, 0px));
 }
-.pos-strip button:hover { border-color: #138569 }
-.pos-strip button:focus-visible { outline: 2px solid #097155 }
-.pos-strip button[aria-pressed=true] { background: #086e57; border-color: #086e57; color: white }
-.pos-strip span { font-size: 1.2rem }
-.pos-strip b { min-width: 23px; padding-inline: 5px; font-size: .78rem; line-height: 23px; border-radius: 9px; background: #eaf5ee; color: #135840 }
+.pos-category-grid button:hover { border-color: #138569 }
+.pos-category-grid button:focus-visible { outline: 2px solid #097155; outline-offset: 2px }
+.pos-category-grid button[aria-pressed=true] { background: #086e57; border-color: #086e57; color: white }
+.pos-category-icon { font-size: 1.2rem; line-height: 1.2 }
+.pos-category-count {
+  flex: none;
+  white-space: nowrap;
+  min-width: 23px;
+  padding-inline: 5px;
+  font: 700 .78rem/23px Inter, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  border-radius: 8px;
+  background: #eaf5ee;
+  color: #135840;
+}
+.pos-category-grid button[aria-pressed=true] .pos-category-count { background: #ffffff29; color: white }
+[data-locale="ur"] .pos-category-grid button { line-height: 2.1 }
+/* The permanent drawer narrows the grid on smaller desktop screens. */
+@container (max-width: 143px) {
+  .pos-category-grid .pos-category-icon { grid-area: 1 / 1 }
+  .pos-category-grid .pos-category-count { grid-area: 1 / 3 }
+  .pos-category-grid bdi { grid-area: 2 / 1 / 3 / -1; text-align: center; font-size: .8125rem }
+}
+@media (max-width: 1099px) {
+  .pos-category-grid:not([hidden]) { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+}
+@media (max-width: 699px) {
+  .pos-category-grid:not([hidden]) { gap: 6px }
+  .pos-category-grid button {
+    padding: 6px;
+    font-size: .8125rem;
+  }
+  .pos-category-header strong { font-size: .875rem; gap: 4px }
+  .pos-category-header button { font-size: .8125rem; padding-inline: 4px }
+  .pos-category-count { min-width: 21px; line-height: 21px }
+}
+@media (max-width: 599px) {
+  .pos-category-grid:not([hidden]) { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+}
+@media (max-width: 379px) {
+  .pos-category-grid:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
 .pos-results { margin-block: 8px 12px }
 .pos-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill,minmax(min(100%,188px),1fr)) }
+.pos-group-title {
+  grid-column: 1 / -1;
+  margin: 10px 0 0;
+  padding-inline-start: 10px;
+  border-inline-start: 4px solid #087e63;
+  color: #0d5e50;
+  font-size: 1.05rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.pos-group-title:first-child { margin-top: 0 }
 .pos-grid .pos-card { border-radius: 16px; box-shadow: 0 3px 10px #18372b08; border-color: #dfeae6; overflow: hidden }
 .pos-grid .pos-card:hover, .pos-grid .pos-card[data-selected=true] { border-color: #128265 }
 .pos-grid .pos-product {
@@ -110,9 +191,6 @@
   .pos-tools { top: calc(56px + var(--install-height, 0px)); padding-block: 10px; gap: 4px; justify-content: space-between }
   .pos-tools h1 { font-size: .96rem }
   .pos-tools button { font-size: .82rem; padding-inline: 9px }
-  .pos-strip.expanded { grid-template-columns: repeat(2,minmax(0,1fr)) }
-  .pos-strip.expanded button { flex-wrap: wrap; font-size: .8rem; padding: 6px; gap: 4px; justify-content: center; text-align: center }
-  .pos-strip.expanded b { margin-inline-start: 0 }
   .pos-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px }
   .pos-grid .pos-product { padding: 8px }
   .pos-photo { height: clamp(100px,30vw,145px) }

@@ -1,5 +1,5 @@
 import { BadRequestException } from "@nestjs/common";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient;
 export type PosInput = { revision: number; categoryOrder: string[]; logoDataUrl: string | null };
@@ -32,6 +32,34 @@ export async function readBranchPos(tx: Tx, branchId: string) {
   const categories = rows.sort((a, b) => rank(a.id) - rank(b.id))
     .map(({ _count, ...row }) => ({ ...row, nameEn: row.nameEn || row.nameAr, itemCount: _count.items }));
   return { revision: settings?.revision ?? 0, logoDataUrl: settings?.logoDataUrl ?? null, categories };
+}
+
+// Order before LIMIT so a category continues across pages. Only page IDs are
+// fetched here. RequisitionService hydrates those links with its normal scope.
+export async function catalogPageIds(tx: Tx, branchId: string, categoryId: string | undefined,
+  locale: "ar" | "en" | "ur", offset: number, limit: number) {
+  const order = categoryId ? [] : (await tx.branchPosSettings.findUnique({
+    where: { branchId }, select: { categoryOrder: true },
+  }))?.categoryOrder;
+  const ids = Array.isArray(order) ? order.filter((id): id is string => typeof id === "string") : [];
+  const priority = ids.length ? Prisma.sql`CASE c.id
+    ${Prisma.join(ids.map((id, rank) => Prisma.sql`WHEN ${id} THEN ${rank}`), " ")}
+    ELSE ${ids.length} END,` : Prisma.empty;
+  const name = locale === "en" ? Prisma.sql`COALESCE(i.name_en, i.name_ar)`
+    : locale === "ur" ? Prisma.sql`COALESCE(i.name_ur, i.name_ar)` : Prisma.sql`i.name_ar`;
+  // Mirror visibleLinks and requestableItem. EXISTS avoids counting multiple units twice.
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT bi.id FROM branch_items bi
+    JOIN branches b ON b.id = bi.branch_id AND b.status = 'active'
+    JOIN items i ON i.id = bi.item_id AND i.status = 'active' AND i.deleted_at IS NULL
+    JOIN categories c ON c.id = i.category_id AND c.status = 'active' AND c.deleted_at IS NULL
+    JOIN suppliers s ON s.id = i.default_supplier_id AND s.status = 'active' AND s.deleted_at IS NULL
+    WHERE bi.branch_id = ${branchId} AND bi.status = 'active' AND bi.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM item_units u WHERE u.item_id = i.id AND u.status = 'active')
+      ${categoryId ? Prisma.sql`AND c.id = ${categoryId}` : Prisma.empty}
+    ORDER BY ${priority} c.code, c.id, ${name}, i.sku, bi.id
+    LIMIT ${limit} OFFSET ${offset}`;
+  return rows.map(row => row.id);
 }
 
 // Count a product once per approved request even when it appears in several units.

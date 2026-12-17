@@ -1,10 +1,12 @@
-import { branchName, type BranchNames } from "../branch-name";
+import { branchName } from "../branch-name";
 import { PosBanner, PosCategories, type BranchPos } from "./pos";
 import SearchIcon from "@mui/icons-material/Search";
 import AddIcon from "@mui/icons-material/Add";
 import { PAGE_SIZE, PageNav, PageProgress, invalidatePages, useSearchTerm, usePage, usePageData } from "../data-pages";
 import { DataGrid } from "./data-grid";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { resolveLocale } from "../theme";
 import { useTranslation } from "react-i18next";
 import { notifyApiAccess } from "../session-events";
 import { Alert, Badge, Box, Button, Card, CardActionArea, InputAdornment, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, InputLabel, MenuItem, Paper, Select, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from "@mui/material";
@@ -14,13 +16,7 @@ import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
 import { BusyButton, EmptyState, LoadingState, SectionCard } from "./foundation";
 
-type ApiError = Error & { status?: number };
-type Branch = BranchNames & { id: string; code: string };
-type CatalogItem = { branchItemId: string; sku: string; barcode: string | null; imageAvailable: boolean; imageUrl: string | null; categoryId: string; nameAr: string; nameEn: string; nameUr: string; baseUnit: { code: string; nameAr: string; nameEn: string } | null };
-type CatalogPage = { page: number; pageSize: number; total: number; data: CatalogItem[] };
-type ItemUnit = { id: string; code: string; nameAr: string; nameEn: string; isBaseUnit: boolean };
-type RequestLine = { id: string; branchItemId: string; itemId: string; itemUnitId: string; item: { nameAr: string; nameEn: string; nameUr: string }; sku: string; unit: { code: string; nameAr: string; nameEn: string }; requestedQuantity: string; lineStatus: "active" | "excluded"; addedAfterFirstSubmission: boolean };
-type RequestDetail = { id: string; decisionReason?: string | null; requestNumber: string; branch: Branch; status: "draft" | "returned" | "pending_approval" | "ready" | "approved" | "rejected" | "cancelled" | "sent_to_warehouse" | "preparing" | "dispatched" | "completed"; rowVersion: number; submittedAt: string | null; items: RequestLine[] };
+import { useCartSync, type Branch, type CatalogItem, type CatalogPage, type ItemUnit, type RequestLine, type RequestDetail, type ApiError } from "./cart-sync";
 type RequestList = { page: number; pageSize: number; total: number; data: Array<{ id: string; requestNumber: string; branch: Branch; status: RequestDetail["status"]; submittedAt: string | null; activeLineCount: number; rowVersion: number }> };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -28,17 +24,10 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const payload = await response.json().catch(() => null) as { message?: string } | T | null;
   notifyApiAccess(response.status, payload, init?.method);
   if (!response.ok) { const error = new Error(typeof payload === "object" && payload && "message" in payload ? String(payload.message) : `HTTP ${response.status}`) as ApiError; error.status = response.status; throw error; }
-  if (init?.method && init.method !== "GET") void invalidatePages("requests", "queue", "reports");
+  if (init?.method && init.method !== "GET") void invalidatePages("requests", ...(/\/(?:submit|resubmit)$/.test(path) ? ["queue", "reports"] as const : []));
   return payload as T;
 }
-async function csrf() { return api<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" }); }
-async function mutation<T>(path: string, method: "POST" | "PATCH" | "DELETE", body?: unknown): Promise<T> {
-  const token = await csrf();
-  const headers: Record<string, string> = { "X-CSRF-Token": token.csrfToken };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  return api<T>(path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-}
-
+async function csrf() { return api<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store", signal: AbortSignal.timeout(15000) }); }
 function isEditable(request: RequestDetail) {
   return request.status === "draft" || request.status === "returned";
 }
@@ -48,23 +37,48 @@ function localized(value: { nameAr: string; nameEn: string; nameUr?: string | nu
   return language.startsWith("ur") ? value.nameUr || value.nameEn || value.nameAr : language.startsWith("en") ? value.nameEn || value.nameAr : value.nameAr;
 }
 
-export function RequisitionPage({ online }: { online: boolean }) {
+export function RequisitionPage({ online, sidebarTarget, actor }: { actor?: string; online: boolean; sidebarTarget?: HTMLElement | null }) {
   const { i18n, t } = useTranslation();
   const [branchId, setBranchId] = useState("");
   const [categoryId, setCategoryId] = useState("all");
   const [search, setSearch] = useState("");
   const [preview, setPreview] = useState<RequestDetail | null>(null);
-  const [request, setRequest] = useState<RequestDetail | null>(null);  const [activeTab, setActiveTab] = useState<"catalog" | "history">("catalog"); const [selection, setSelection] = useState<CatalogItem | null>(null); const [units, setUnits] = useState<ItemUnit[]>([]); const [unitId, setUnitId] = useState(""); const [quantity, setQuantity] = useState("1"); const [cartOpen, setCartOpen] = useState(false); const [confirmOpen, setConfirmOpen] = useState(false); const [editingLine, setEditingLine] = useState<RequestLine | null>(null); const [editUnits, setEditUnits] = useState<ItemUnit[]>([]); const [editUnitId, setEditUnitId] = useState(""); const [editQuantity, setEditQuantity] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"catalog" | "history">("catalog"); const [selection, setSelection] = useState<CatalogItem | null>(null); const [units, setUnits] = useState<ItemUnit[]>([]); const [unitId, setUnitId] = useState(""); const [quantity, setQuantity] = useState("1"); const [cartOpen, setCartOpen] = useState(false); const [confirmOpen, setConfirmOpen] = useState(false); const [editingLine, setEditingLine] = useState<RequestLine | null>(null); const [editUnits, setEditUnits] = useState<ItemUnit[]>([]); const [editUnitId, setEditUnitId] = useState(""); const [editQuantity, setEditQuantity] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null);
 
-  const branchList = usePageData<Branch[]>("master", online ? "/api/v1/requisition/branches" : null);
+  const token = useRef<string | null>(null);
+  const mutation = async <T,>(path: string, method: "POST" | "PATCH" | "DELETE", body?: unknown, key?: string): Promise<T> => {
+    for (let attempt = 0; ; attempt++) {
+      token.current ??= (await csrf()).csrfToken;
+      const headers: Record<string,string> = { "X-CSRF-Token": token.current };
+      if (actor && key) {
+        headers["X-Cart-Actor"] = actor;
+        headers["X-Cart-Operation"] = key;
+      }
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      try {
+        return await api<T>(path, { method, headers, signal: AbortSignal.timeout(75000),
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      } catch (error) {
+        if (attempt || (error as ApiError).status !== 401 || (error as Error).message !== "CSRF validation failed.") throw error;
+        token.current = null;
+      }
+    }
+  };
+  const sync = useCartSync(actor, online, mutation);
+  const { request, failure, pending } = sync;
+  const [correcting, setCorrecting] = useState(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const branchList = usePageData<Branch[]>("master", "/api/v1/requisition/branches", 0, online);
   const branches = branchList.data ?? [];
   useEffect(() => {
     const data = branchList.data;
-    if (!data) return;
-    setBranchId(current => data.some(branch => branch.id === current) ? current : (data.length === 1 ? data[0]!.id : ""));
-  }, [branchList.data]);
-  const categoryList = usePageData<BranchPos>("catalog", branchId && online
-    ? `/api/v1/requisition/branches/${branchId}/categories?view=pos` : null);
+    if (!data || pending || data.some(branch => branch.id === branchId)) return;
+    const next = data.length === 1 ? data[0]! : null;
+    setBranchId(next?.id ?? "");
+    sync.restore(next);
+  }, [branchList.data, branchId, pending]);
+  const categoryList = usePageData<BranchPos>("catalog", branchId
+    ? `/api/v1/requisition/branches/${branchId}/categories?view=pos` : null, 0, online);
   const pos = categoryList.data;
   const categories = pos?.categories ?? [];
   const popularCount = pos?.popularCount ?? 0;
@@ -74,14 +88,15 @@ export function RequisitionPage({ online }: { online: boolean }) {
   }, [pos, categoryId, popularCount]);
 
   const term = useSearchTerm(search);
-  const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
+  const locale = resolveLocale(i18n.language);
+  const params = new URLSearchParams({ pageSize: String(PAGE_SIZE), locale });
   if (term) params.set("search", term);
   if (categoryId === "popular") params.set("popular", "1");
   const categoryPath = categoryId === "all" || categoryId === "popular" ? "" : "/categories/" + categoryId;
-  const [catalogPage, setCatalogPage] = usePage(JSON.stringify([branchId, categoryId, term]));
+  const [catalogPage, setCatalogPage] = usePage(JSON.stringify([branchId, categoryId, term, locale, pos?.revision]));
   params.set("page", String(catalogPage));
-  const catalog = usePageData<CatalogPage>("catalog", online && branchId && activeTab === "catalog"
-    ? "/api/v1/requisition/branches/" + branchId + categoryPath + "/items?" + params : null);
+  const catalog = usePageData<CatalogPage>("catalog", branchId && pos && activeTab === "catalog"
+    ? "/api/v1/requisition/branches/" + branchId + categoryPath + "/items?" + params : null, pos?.revision, online);
   const items = catalog.data;
   useEffect(() => {
     if (items && catalogPage > 1 && !items.data.length) {
@@ -92,7 +107,7 @@ export function RequisitionPage({ online }: { online: boolean }) {
   const changeBranch = (next: string) => {
     setBranchId(next);
     setCategoryId("all");
-    setRequest(null);
+    sync.restore(branches.find(b => b.id === next) ?? null);
     setSearch("");
   };
   const [historySearch, setHistorySearch] = useState("");
@@ -109,10 +124,10 @@ export function RequisitionPage({ online }: { online: boolean }) {
       const detail = await api<RequestDetail>(`/api/v1/requisitions/${id}`);
       if (isEditable(detail)) {
         if (detail.branch.id !== branchId) changeBranch(detail.branch.id);
-        setRequest(detail);
+        sync.restore(detail.branch, detail);
       } else {
         setPreview(detail);
-        if (request?.id === detail.id) setRequest(null);
+        if (request?.id === detail.id) sync.restore(detail.branch);
       }
       setCartOpen(true);
     } catch (caught) {
@@ -121,12 +136,14 @@ export function RequisitionPage({ online }: { online: boolean }) {
       setBusy(false);
     }
   };
+  const unitsFor = (id: string) => api<ItemUnit[]>("/api/v1/requisition/branch-items/" + id + "/units");
   const choose = async (item: CatalogItem) => {
-    if (!online || !branchId || busy) return;
-    setBusy(true);
+    if (!branchId || busy || hardFailure || (!online && !item.units)) return;
     setError(null);
     try {
-      const available = await api<ItemUnit[]>(`/api/v1/requisition/branch-items/${item.branchItemId}/units`);
+      // Fallback for catalog responses from a previous server release.
+      if (!item.units) setBusy(true);
+      const available = item.units ?? await unitsFor(item.branchItemId);
       const unit = available.find(entry => entry.isBaseUnit) ?? available[0];
       if (!unit) { setError(t("requisitionLoadFailed")); return; }
       setSelection(item);
@@ -135,52 +152,57 @@ export function RequisitionPage({ online }: { online: boolean }) {
       setQuantity("1");
     } catch (caught) {
       setError(message(caught, t("requisitionLoadFailed")));
-    } finally {
-      setBusy(false);
+    } finally { setBusy(false); }
+  };
+  const addLine = () => {
+    const unit = units.find(u => u.id === unitId);
+    if (!selection || !selectedBranch || !unit || busy || !validQuantity(quantity)) return;
+    const { branchItemId, nameAr, nameEn, nameUr, sku } = selection;
+    const line: RequestLine = { id: crypto.randomUUID(), branchItemId, itemId: "", sku,
+      item: { nameAr, nameEn, nameUr }, unit, units, itemUnitId: unit.id,
+      requestedQuantity: quantity, lineStatus: "active", addedAfterFirstSubmission: false };
+    if (sync.enqueue(selectedBranch, "add", line)) {
+      setSelection(null);
+      setError(null);
     }
   };
-  const addLine = async () => {
-    if (!selection || !branchId || !unitId || !online || busy || !validQuantity(quantity)) return;
-    const line = { branchItemId: selection.branchItemId, itemUnitId: unitId, requestedQuantity: quantity };
-    setBusy(true);
+  const removeLine = (line: RequestLine) => {
+    if (request && !busy) sync.enqueue(request.branch, "remove", line);
+  };
+  const beginEditLine = async (line: RequestLine) => {
+    if (!request || busy || hardFailure) return;
     setError(null);
     try {
-      let draft = request;
-      if (!draft || !isEditable(draft) || draft.branch.id !== branchId) {
-        const result = await mutation<RequestDetail & { firstLineSaved?: boolean }>(
-          "/api/v1/requisitions", "POST", { branchId, firstLine: line },
-        );
-        setRequest(result);
-        if (result.firstLineSaved) {
-          setSelection(null);
-          return;
-        }
-        draft = result;
-      }
-      const endpoint = draft.status === "returned" ? "returned-items" : "items";
-      const saved = await mutation<RequestDetail>(`/api/v1/requisitions/${draft.id}/${endpoint}`, "POST", {
-        ...line, expectedRowVersion: draft.rowVersion,
-      });
-      setRequest(saved);
-      setSelection(null);
-    } catch (caught) {
-      setError(message(caught, t("requisitionSaveFailed")));
-    } finally {
-      setBusy(false);
-    }
+      const local = line.units ?? items?.data.find(i => i.branchItemId === line.branchItemId)?.units;
+      if (!local) setBusy(true);
+      setEditUnits(local ?? await unitsFor(line.branchItemId));
+      setEditUnitId(line.itemUnitId);
+      setEditQuantity(line.requestedQuantity);
+      setEditingLine(line);
+    } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); }
+    finally { setBusy(false); }
   };
-  const removeLine = async (line: RequestLine) => { if (!request || !online) return; setBusy(true); setError(null); try { setRequest(await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${line.id}?expectedRowVersion=${request.rowVersion}`, "DELETE")); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
-  const beginEditLine = async (line: RequestLine) => { if (!request || !online) return; setBusy(true); setError(null); try { const available = await api<ItemUnit[]>(`/api/v1/requisition/branch-items/${line.branchItemId}/units`); setEditUnits(available); setEditUnitId(line.itemUnitId); setEditQuantity(line.requestedQuantity); setEditingLine(line); } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); } finally { setBusy(false); } };
-  const saveLineEdit = async () => { if (!request || !editingLine || !editUnitId || !online) return; setBusy(true); setError(null); try { const result = await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/items/${editingLine.id}`, "PATCH", { branchItemId: editingLine.branchItemId, itemUnitId: editUnitId, requestedQuantity: editQuantity, expectedRowVersion: request.rowVersion }); setRequest(result); setEditingLine(null); } catch (caught) { setError(message(caught, t("requisitionSaveFailed"))); } finally { setBusy(false); } };
+  const saveLineEdit = () => {
+    const unit = editUnits.find(u => u.id === editUnitId);
+    if (!request || !editingLine || !unit || busy || !validQuantity(editQuantity)) return;
+    if (correcting) {
+      sync.correct(editQuantity, unit);
+      setCorrecting(false);
+      setEditingLine(null);
+      return;
+    }
+    if (sync.enqueue(request.branch, "edit", { ...editingLine, unit, units: editUnits,
+      itemUnitId: unit.id, requestedQuantity: editQuantity })) setEditingLine(null);
+  };
   const submit = async () => {
-    if (!request || !isEditable(request) || !online || busy) return;
+    if (!request || !isEditable(request) || !online || busy || blocked) return;
     setBusy(true);
     setError(null);
     try {
       const endpoint = request.status === "returned" ? "resubmit" : "submit";
       const submitted = await mutation<RequestDetail>(`/api/v1/requisitions/${request.id}/${endpoint}`, "POST", { expectedRowVersion: request.rowVersion });
       setPreview(submitted);
-      setRequest(null);
+      sync.restore(request.branch);
     } catch (caught) {
       setError(message(caught, t("requisitionSubmitFailed")));
     } finally {
@@ -193,19 +215,58 @@ export function RequisitionPage({ online }: { online: boolean }) {
   const cartIds = new Set(request && isEditable(request) && request.branch.id === branchId ? activeLines.map(line => line.branchItemId) : []);
   const singleBranch = branches.length === 1;
   const selectedBranch = branches.find((branch) => branch.id === branchId) ?? null;
+  const banner = <PosBanner name={selectedBranch ? branchName(selectedBranch, i18n.language) : ""} logo={pos?.logoDataUrl} />;
+  const hardFailure = !!failure && !sync.transient;
+  const blocked = !!pending || !!failure;
+  const status = failure ? "cartSyncFailed" : pending ? online ? "cartSaving" : "cartWaiting" : "cartSaved";
+  const indicator = (request || failure) && <Chip size="small" role="status" variant="outlined"
+    color={failure ? "error" : pending ? "warning" : "success"} label={t(status)} />;
+  const syncError = failure && <Alert severity="error" sx={{ mb: 1 }}>
+    {sync.failedLine && <strong>{localized(sync.failedLine.item, i18n.language)} · {sync.failedLine.requestedQuantity} </strong>}
+    {failure.status === 409 ? t("cartConflict") : failure.status === -1 ? t("cartStorage") :
+      failure.status === -2 ? t("cartOtherTab") : sync.transient ? t("cartNetwork") : failure.message}
+    <Box>
+      {failure.status < 0 ? <Button onClick={() => window.location.reload()}>{t("refresh")}</Button> :
+        <Button disabled={!online || busy} onClick={sync.retryNow}>{t("cartRetry")}</Button>}
+      {sync.canCorrect && sync.failedLine?.units && <Button disabled={!online || busy} onClick={() => {
+        const line = sync.failedLine!;
+        setCorrecting(true);
+        setEditQuantity(line.requestedQuantity);
+        setEditUnitId(line.itemUnitId);
+        setEditUnits(line.units!);
+        setEditingLine(line);
+      }}>{t("editRecord", { name: localized(sync.failedLine.item, i18n.language) })}</Button>}
+      {[400,409,404].includes(failure.status) && <Button disabled={!online || busy} onClick={() => setDiscardOpen(true)}>{t("cartRevert")}</Button>}
+    </Box>
+  </Alert>;
+  const discard = async () => {
+    setBusy(true);
+    try {
+      await sync.discard(id => api<RequestDetail>("/api/v1/requisitions/" + id));
+      setCartOpen(false);
+      setSelection(null);
+      setEditingLine(null);
+      setError(null);
+    } catch (caught) { setError(message(caught, t("requisitionLoadFailed"))); }
+    finally { setDiscardOpen(false); setBusy(false); }
+  };
+  const grouped = categoryId === "all" && !term;
 
   return (
-    <Box>
-      {activeTab === "catalog" && <PosBanner name={selectedBranch ? branchName(selectedBranch, i18n.language) : ""} logo={pos?.logoDataUrl} />}
+    <Box className={sidebarTarget !== undefined ? "pos-branch-workspace" : undefined}>
+      {sidebarTarget === undefined ? activeTab === "catalog" && banner :
+        sidebarTarget && createPortal(<div className="pos-sidebar-brand">{banner}</div>, sidebarTarget)}
       <div className="pos-tools">
         <Typography component="h1" sx={{ fontWeight: 900 }} variant="h6">{t("requisitions")}</Typography>
-        <Button disabled={busy} onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />}>
+        <Button disabled={busy || blocked} onClick={() => setActiveTab(activeTab === "catalog" ? "history" : "catalog")} startIcon={<ReceiptLongOutlinedIcon />}>
           {activeTab === "catalog" ? t("myRequests") : t("catalog")}
         </Button>
+        {!cartOpen && indicator}
         <Badge badgeContent={activeLines.length} color="secondary">
           <Button disabled={!request || busy} onClick={() => setCartOpen(true)} startIcon={<ShoppingCartOutlinedIcon />} variant="contained">{t("cart")}</Button>
         </Badge>
       </div>
+      {!cartOpen && !selection && !editingLine && syncError}
       {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}
       {error && !cartOpen && !selection && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {(historyList.error || catalog.error || branchList.error || categoryList.error) && <Alert severity="error">{t("requisitionLoadFailed")}</Alert>}
@@ -219,7 +280,7 @@ export function RequisitionPage({ online }: { online: boolean }) {
                 <Select
                   label={t("branch")}
                   labelId="requisition-branch"
-                  disabled={busy || !online}
+                  disabled={busy || !online || blocked}
                   onChange={(event) => changeBranch(event.target.value)}
                   value={branchId}
                 >
@@ -252,14 +313,18 @@ export function RequisitionPage({ online }: { online: boolean }) {
             </Typography>
             {items && <Typography color="text.secondary" variant="body2">{t("records", { count: items.total })}</Typography>}
           </div>
-          {catalog.loading ? <PageProgress /> : !items?.data.length ? (
+          {!pos ? null : catalog.loading ? <PageProgress /> : !items?.data.length ? (
             !catalog.error && online && <SectionCard><EmptyState title={t("catalogEmpty")} message={t("catalogEmptyHint")} /></SectionCard>
           ) : <>
             <div className="pos-grid">
-              {items.data.map(item => {
+              {items.data.map((item, index) => {
                 const inCart = cartIds.has(item.branchItemId);
-                return <Card key={item.branchItemId} variant="outlined" className="pos-card" data-selected={inCart}>
-                  <CardActionArea disabled={!online || busy} onClick={() => void choose(item)} className="pos-product">
+                const section = grouped && items.data[index - 1]?.categoryId !== item.categoryId
+                  ? categories.find(c => c.id === item.categoryId) : undefined;
+                return <Fragment key={item.branchItemId}>
+                {section && <h3 className="pos-group-title">{localized(section, i18n.language)}</h3>}
+                <Card variant="outlined" className="pos-card" data-selected={inCart}>
+                  <CardActionArea disabled={(!online && !item.units) || busy || hardFailure} onClick={() => void choose(item)} className="pos-product">
                     <div className="pos-photo">
                       <CatalogImage item={item} key={item.imageUrl} />
                       {inCart && <span>{t("posInCart")}</span>}
@@ -271,16 +336,23 @@ export function RequisitionPage({ online }: { online: boolean }) {
                       <AddIcon aria-hidden="true" />
                     </span>
                   </CardActionArea>
-                </Card>;
+                </Card>
+                </Fragment>;
               })}
             </div>
             <PageNav total={items.total} page={catalogPage} onChange={setCatalogPage} />
           </>}
         </>}
       </>}
-      {selection && <QuantityDialog error={error} busy={busy} item={selection} language={i18n.language} onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
-      {cartOpen && displayedRequest && <CartDialog error={error} busy={busy} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={displayedRequest} t={t} />}
-      {editingLine && <CartLineEditDialog error={error} busy={busy} language={i18n.language} line={editingLine} onClose={() => { setError(null); setEditingLine(null); }} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}
+      {selection && <QuantityDialog error={error} syncError={syncError} busy={busy || hardFailure} item={selection} language={i18n.language} onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
+      {cartOpen && displayedRequest && <CartDialog error={error} blocked={blocked} syncNotice={<>{indicator}{syncError}</>} busy={busy || hardFailure} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={displayedRequest} t={t} />}
+      {editingLine && <CartLineEditDialog error={correcting ? failure?.message ?? null : error} syncError={!correcting && syncError} busy={busy || (hardFailure && !correcting)} language={i18n.language} line={editingLine} onClose={() => { setError(null); setCorrecting(false); setEditingLine(null); }} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}
+      {discardOpen && <Dialog open onClose={busy ? undefined : () => setDiscardOpen(false)}>
+        <DialogTitle>{t("cartRevert")}</DialogTitle>
+        <DialogContent>{t("cartRevertNotice", { count: pending })}</DialogContent>
+        <DialogActions><Button disabled={busy} onClick={() => setDiscardOpen(false)}>{t("cancel")}</Button>
+          <Button color="warning" disabled={busy} onClick={() => void discard()}>{t("cartRevert")}</Button></DialogActions>
+      </Dialog>}
       {confirmOpen && <Dialog fullWidth maxWidth="xs" onClose={busy ? undefined : () => setConfirmOpen(false)} open>
         <DialogTitle>{t(request?.status === "returned" ? "confirmResubmit" : "confirmSubmit")}</DialogTitle>
         <DialogContent><Typography>{t("submitNotice")}</Typography></DialogContent>
@@ -320,26 +392,27 @@ function validQuantity(value: string) {
   return /^\d+(\.\d{1,6})?$/.test(value) && Number(value) > 0 && Number(value) < 1e12;
 }
 
-function QuantityDialog({ error, item, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { error: string | null; item: CatalogItem; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
+function QuantityDialog({ syncError, error, item, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { syncError: React.ReactNode; error: string | null; item: CatalogItem; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
   const invalid = !validQuantity(quantity);
-  return <Dialog fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("chooseQuantityUnit")}</DialogTitle><DialogContent>{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(item, language)}</Typography><TextField label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} /><FormControl><InputLabel id="request-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="request-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl></Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} startIcon={<AddShoppingCartOutlinedIcon />} variant="contained">{t("addToCart")}</BusyButton></DialogActions></Dialog>;
+  return <Dialog transitionDuration={0} fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("chooseQuantityUnit")}</DialogTitle><DialogContent>{syncError}{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(item, language)}</Typography><TextField autoFocus onFocus={e => e.target.select()} slotProps={{ htmlInput: { inputMode: "decimal" } }} label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} />{units.length === 1 && units[0]?.id === unitId ? <Typography>{t("unit")} · {localized(units[0], language)}</Typography> : <FormControl><InputLabel id="request-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="request-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl>}</Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} startIcon={<AddShoppingCartOutlinedIcon />} variant="contained">{t("addToCart")}</BusyButton></DialogActions></Dialog>;
 }
 
-function CartLineEditDialog({ error, line, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { error: string | null; line: RequestLine; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
+function CartLineEditDialog({ syncError, error, line, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { syncError: React.ReactNode; error: string | null; line: RequestLine; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
   const invalid = !validQuantity(quantity);
-  return <Dialog fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("editRecord", { name: localized(line.item, language) })}</DialogTitle><DialogContent>{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(line.item, language)}</Typography><TextField label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} /><FormControl><InputLabel id="cart-edit-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="cart-edit-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl></Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} variant="contained">{t("save")}</BusyButton></DialogActions></Dialog>;
+  return <Dialog transitionDuration={0} fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("editRecord", { name: localized(line.item, language) })}</DialogTitle><DialogContent>{syncError}{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(line.item, language)}</Typography><TextField autoFocus onFocus={e => e.target.select()} slotProps={{ htmlInput: { inputMode: "decimal" } }} label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} />{units.length === 1 && units[0]?.id === unitId ? <Typography>{t("unit")} · {localized(units[0], language)}</Typography> : <FormControl><InputLabel id="cart-edit-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="cart-edit-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl>}</Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} variant="contained">{t("save")}</BusyButton></DialogActions></Dialog>;
 }
 
-function CartDialog({ error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
+function CartDialog({ blocked, syncNotice, error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { blocked: boolean; syncNotice: React.ReactNode; error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
   const active = request.items.filter((line) => line.lineStatus === "active"); const editable = isEditable(request); const statusKey = request.status === "ready" ? "request_ready" : request.status;
-  return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t(editable ? "cartReview" : "requestNumber")} · {request.requestNumber}</DialogTitle><DialogContent>
+  return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t(editable ? "cartReview" : "requestNumber")}{request.requestNumber && " · " + request.requestNumber}</DialogTitle><DialogContent>
+    {editable && syncNotice}
     {request.decisionReason && (request.status === "returned" || request.status === "rejected") && (
       <Alert severity={request.status === "returned" ? "warning" : "error"} sx={{ mb: 2, overflowWrap: "anywhere" }}>
         <strong>{t(request.status === "returned" ? "returnReason" : "rejectionReason")}</strong>
         <div dir="auto">{request.decisionReason}</div>
       </Alert>
     )}
-    {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}{!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, language)}<Typography color="text.secondary" variant="caption" sx={{ display: "block" }}>{line.sku}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || !online} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy || !online} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy} disabled={!active.length || !online} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
+    {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}{!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, language)}<Typography color="text.secondary" variant="caption" sx={{ display: "block" }}>{line.sku}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || (!online && !line.units)} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy} disabled={blocked || !active.length || !online} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
 }
 
 function RequestHistory({ history, loading, onOpen, language, t }: { history: RequestList | null; loading: boolean; onOpen: (id: string) => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {

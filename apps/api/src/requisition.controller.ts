@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query, Req } from "@nestjs/common";
+import { ForbiddenException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query, Req } from "@nestjs/common";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { Permissions } from "./security.js";
@@ -8,6 +8,7 @@ import type { SessionRecord } from "./session.service.js";
 type RequestWithSession = FastifyRequest & { restaurantSession?: SessionRecord };
 const id = z.string().uuid();
 const list = z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(48).default(24), search: z.string().trim().max(160).optional() });
+const catalog = list.extend({ locale: z.enum(["ar", "en", "ur"]).default("ar") });
 const cart = z.object({ branchItemId: id, itemUnitId: id, requestedQuantity: z.union([z.string().regex(/^\d+(\.\d{1,6})?$/), z.number().positive()]), expectedRowVersion: z.number().int().positive().optional() });
 
 @Controller()
@@ -15,6 +16,15 @@ const cart = z.object({ branchItemId: id, itemUnitId: id, requestedQuantity: z.u
 export class RequisitionController {
   constructor(@Inject(RequisitionService) private readonly requisitions: RequisitionService) {}
   private user(request: RequestWithSession) { return request.restaurantSession!.userId; }
+
+  private operation(request: RequestWithSession) {
+    const operationId = request.headers["x-cart-operation"];
+    if (!operationId) return undefined;
+    if (request.headers["x-cart-actor"] !== this.user(request)) {
+      throw new ForbiddenException("Cart belongs to a different session user.");
+    }
+    return id.parse(operationId);
+  }
 
   @Get("requisition/branches")
   @Permissions("branch.read")
@@ -26,11 +36,11 @@ export class RequisitionController {
 
   @Get("requisition/branches/:branchId/items")
   @Permissions("branch.read")
-  allItems(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Query() query: unknown) { return this.requisitions.catalogItems(this.user(request), id.parse(branchId), undefined, list.extend({ popular: z.literal("1").optional() }).parse(query)); }
+  allItems(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Query() query: unknown) { return this.requisitions.catalogItems(this.user(request), id.parse(branchId), undefined, catalog.extend({ popular: z.literal("1").optional() }).parse(query)); }
 
   @Get("requisition/branches/:branchId/categories/:categoryId/items")
   @Permissions("branch.read")
-  items(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Param("categoryId") categoryId: string, @Query() query: unknown) { return this.requisitions.catalogItems(this.user(request), id.parse(branchId), id.parse(categoryId), list.parse(query)); }
+  items(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Param("categoryId") categoryId: string, @Query() query: unknown) { return this.requisitions.catalogItems(this.user(request), id.parse(branchId), id.parse(categoryId), catalog.parse(query)); }
 
   @Get("requisition/branch-items/:branchItemId/units")
   @Permissions("branch.read")
@@ -39,13 +49,13 @@ export class RequisitionController {
   @Get("requisitions") myRequests(@Req() request: RequestWithSession, @Query() query: unknown) { return this.requisitions.myRequests(this.user(request), list.parse(query)); }
   @Post("requisitions") create(@Req() request: RequestWithSession, @Body() body: unknown) {
     const input = z.object({ branchId: id, firstLine: cart.omit({ expectedRowVersion: true }).optional() }).parse(body);
-    return this.requisitions.createDraft(this.user(request), input.branchId, input.firstLine);
+    return this.requisitions.createDraft(this.user(request), input.branchId, input.firstLine, this.operation(request));
   }
   @Get("requisitions/:requestId") detail(@Req() request: RequestWithSession, @Param("requestId") requestId: string) { return this.requisitions.requestDetail(this.user(request), id.parse(requestId)); }
-  @Post("requisitions/:requestId/items") add(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.addOrUpdateLine(this.user(request), id.parse(requestId), cart.parse(body)); }
-  @Patch("requisitions/:requestId/items/:requestItemId") edit(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Param("requestItemId") requestItemId: string, @Body() body: unknown) { return this.requisitions.editLine(this.user(request), id.parse(requestId), id.parse(requestItemId), cart.parse(body)); }
-  @Delete("requisitions/:requestId/items/:requestItemId") remove(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Param("requestItemId") requestItemId: string, @Query() query: unknown) { return this.requisitions.removeLine(this.user(request), id.parse(requestId), id.parse(requestItemId), z.object({ expectedRowVersion: z.coerce.number().int().positive().optional() }).parse(query).expectedRowVersion); }
-  @Post("requisitions/:requestId/returned-items") addReturned(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.addReturnedLine(this.user(request), id.parse(requestId), cart.parse(body)); }
+  @Post("requisitions/:requestId/items") add(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.addOrUpdateLine(this.user(request), id.parse(requestId), cart.parse(body), this.operation(request)); }
+  @Patch("requisitions/:requestId/items/:requestItemId") edit(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Param("requestItemId") requestItemId: string, @Body() body: unknown) { return this.requisitions.editLine(this.user(request), id.parse(requestId), id.parse(requestItemId), cart.parse(body), this.operation(request)); }
+  @Delete("requisitions/:requestId/items/:requestItemId") remove(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Param("requestItemId") requestItemId: string, @Query() query: unknown) { return this.requisitions.removeLine(this.user(request), id.parse(requestId), id.parse(requestItemId), z.object({ expectedRowVersion: z.coerce.number().int().positive().optional() }).parse(query).expectedRowVersion, this.operation(request)); }
+  @Post("requisitions/:requestId/returned-items") addReturned(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.addReturnedLine(this.user(request), id.parse(requestId), cart.parse(body), this.operation(request)); }
   @Post("requisitions/:requestId/submit") submit(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.submit(this.user(request), id.parse(requestId), z.object({ expectedRowVersion: z.number().int().positive().optional() }).parse(body).expectedRowVersion); }
   @Post("requisitions/:requestId/resubmit") resubmit(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.resubmit(this.user(request), id.parse(requestId), z.object({ expectedRowVersion: z.number().int().positive().optional() }).parse(body).expectedRowVersion); }
 }

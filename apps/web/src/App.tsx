@@ -74,7 +74,7 @@ function RouteLoading() {
 
 type ApiState = "checking" | "ready" | "unavailable";
 type AuthState = "checking" | "anonymous" | "authenticated" | "error" | "signingOut" | "logoutFailed";
-type SessionUser = { id: string; username: string; email: string | null; permissions?: string[] };
+type SessionUser = { id: string; username: string; email: string | null; permissions?: string[]; roles?: string[] };
 
 const drawerWidth = 292;
 const workspaceIcons = {
@@ -163,6 +163,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const theme = useTheme();
   const compact = useMediaQuery(theme.breakpoints.down("lg"), { noSsr: true });
   const { needRefresh: [needRefresh], updateServiceWorker } = useRegisterSW();
+  const [branchSlot, setBranchSlot] = useState<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [languageAnchor, setLanguageAnchor] = useState<HTMLElement | null>(null);
   const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null);
@@ -173,6 +174,8 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const locale = resolveLocale(i18n.language);
   const permissions = user.permissions ?? [];
   const { allowedRoutes, activeRoute, path } = resolveWorkspaceAccess(requestedPath, permissions);
+  const branchOnly = user.roles?.includes("branch_employee") && allowedRoutes.length === 1 && activeRoute?.view === "requisitions";
+  const sidebarTools = branchOnly && !compact;
   const title = t(activeRoute?.key ?? "workspace");
   const serviceOnline = online && apiState !== "unavailable";
 
@@ -232,6 +235,13 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
     return () => window.clearInterval(timer);
   }, [checkApi]);
 
+  const accountTools = <>
+    <Phase8NotificationButton online={serviceOnline} />
+    <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>
+    <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34 }}>{user.username.slice(0, 1).toUpperCase()}</Avatar></IconButton>
+  </>;
+  const connection = <StatusChip online={serviceOnline} label={serviceOnline ? t("onlineStatus") : t("offlineStatus")} />;
+  const updateNotice = needRefresh && <Alert action={<Button color="inherit" onClick={() => void updateServiceWorker(true)} size="small">{t("refresh")}</Button>} role="status" severity="info">{t("updateAvailable")}</Alert>;
   const drawer = (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <Toolbar sx={{ gap: 1.25 }}>
@@ -239,6 +249,14 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
         <Box sx={{ minWidth: 0, py: 1 }}><Typography component="p" sx={{ fontWeight: 800 }}>{t("brandShortName")}</Typography><Typography color="text.secondary" variant="caption" sx={{ display: "block", lineHeight: 1.6 }}>{t("title")}</Typography></Box>
       </Toolbar>
       <Divider />
+      {branchOnly && <>
+        <div ref={setBranchSlot} />
+        <Box sx={{ display: "grid", justifyItems: "center", gap: 1, py: 1.5 }}>
+          {connection}
+          {sidebarTools && <Box sx={{ display: "flex", gap: 1.5, alignItems: "center" }}>{accountTools}</Box>}
+        </Box>
+        <Divider />
+      </>}
       <List component="nav" aria-label={t("navigation")} sx={{ px: 1, py: 1.5 }}>
         {renderNavigation(false)}
         {allowedRoutes.some(route => route.administration) && <>
@@ -246,6 +264,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
           {renderNavigation(true)}
         </>}
       </List>
+      {branchOnly && updateNotice && <Box sx={{ mt: "auto", p: 1.5, "& .MuiAlert-root": { flexWrap: "wrap" }, "& .MuiAlert-action": { p: 0, m: 0 } }}>{updateNotice}</Box>}
     </Box>
   );
 
@@ -255,7 +274,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
 
   return (
     <Box sx={{ backgroundColor: "background.default", display: "flex", minHeight: "calc(100vh - var(--install-height, 0px))" }}>
-      <AppBar color="inherit" elevation={0} position="fixed" sx={{ ...appBarOffset, top: "var(--install-height, 0px)", borderBottom: 1, borderColor: "divider", width: { lg: `calc(100% - ${drawerWidth}px)` } }}>
+      {!sidebarTools && <AppBar color="inherit" elevation={0} position="fixed" sx={{ ...appBarOffset, top: "var(--install-height, 0px)", borderBottom: 1, borderColor: "divider", width: { lg: `calc(100% - ${drawerWidth}px)` } }}>
         <Toolbar sx={{ gap: { xs: 0.25, sm: 1 } }}>
           {compact && <IconButton aria-label={t("navigation")} color="primary" onClick={() => setDrawerOpen(true)}><MenuIcon /></IconButton>}
           <Box sx={{ flexGrow: 1, minWidth: 0 }}>
@@ -263,23 +282,30 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
             <Typography component="h1" noWrap variant="h6" sx={{ fontWeight: 800, fontSize: { xs: "0.94rem", sm: "1.25rem" } }}>{title}</Typography>
           </Box>
           <Box sx={{ display: { xs: "none", sm: "block" } }}>
-            <StatusChip online={serviceOnline} label={serviceOnline ? t("onlineStatus") : t("offlineStatus")} />
+            {connection}
           </Box>
           <Box role="status" aria-label={t(serviceOnline ? "onlineStatus" : "offlineStatus")}
             sx={{ display: { xs: "block", sm: "none" }, width: 10, height: 10, flexShrink: 0, borderRadius: "50%", bgcolor: serviceOnline ? "success.main" : "warning.main" }} />
-          <Phase8NotificationButton online={serviceOnline} />
-          <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>
-          <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34 }}>{user.username.slice(0, 1).toUpperCase()}</Avatar></IconButton>
+          {accountTools}
         </Toolbar>
-      </AppBar>
-      <Drawer anchor="left" ModalProps={{ keepMounted: true }} onClose={() => setDrawerOpen(false)} open={compact ? drawerOpen : true} sx={{ "& .MuiDrawer-paper": { boxSizing: "border-box", width: drawerWidth, ...(!compact && { top: "var(--install-height, 0px)", height: "calc(100% - var(--install-height, 0px))" }) } }} variant={compact ? "temporary" : "permanent"}>{drawer}</Drawer>
+      </AppBar>}
+      <Drawer anchor="left" ModalProps={{ keepMounted: true }} onClose={() => setDrawerOpen(false)}
+        open={compact ? drawerOpen : true} variant={compact ? "temporary" : "permanent"}
+        sx={{
+          // The temporary branch menu should cover the install strip while open.
+          ...(compact && branchOnly && { zIndex: theme.zIndex.modal }),
+          "& .MuiDrawer-paper": {
+            boxSizing: "border-box", width: drawerWidth,
+            ...(!compact && { top: "var(--install-height, 0px)", height: "calc(100% - var(--install-height, 0px))" }),
+          },
+        }}>{drawer}</Drawer>
       <Box sx={{ flexGrow: 1, marginLeft: { lg: `${drawerWidth}px` }, minWidth: 0 }}>
       <PageContainer>
-        <Toolbar />
+        {!sidebarTools && <Toolbar />}
         <Box id="dashboard" sx={{ maxWidth: 1220, mx: "auto" }}>
           {activeRoute && activeRoute.key !== "requisitions" && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
           {!online && <OfflineNotice message={t("offlineBanner")} />}
-          {needRefresh && <Alert action={<Button color="inherit" onClick={() => void updateServiceWorker(true)} size="small">{t("refresh")}</Button>} role="status" severity="info" sx={{ mb: 2 }}>{t("updateAvailable")}</Alert>}
+          {!branchOnly && updateNotice && <Box sx={{ mb: 2 }}>{updateNotice}</Box>}
           <Suspense fallback={<RouteLoading />}>
           {renderWorkspace()}
           </Suspense>
@@ -295,7 +321,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
     if (!activeRoute || !path) return <SectionCard><ErrorState message={t("noWorkspaceAccessDescription")} title={t("noWorkspaceAccess")} /></SectionCard>;
     const navigate = (next: string) => { window.location.hash = next; };
     switch (activeRoute.view) {
-      case "requisitions": return <RequisitionPage online={serviceOnline} />;
+      case "requisitions": return <RequisitionPage key={user.id} actor={user.id} online={serviceOnline} sidebarTarget={branchOnly ? branchSlot : undefined} />;
       case "manager": return <ManagerApprovalPage online={serviceOnline} onNavigate={navigate} path={path} permissions={permissions} />;
       case "warehouse": return <WarehouseOperationsPage online={serviceOnline} onNavigate={navigate} path={path} permissions={permissions} />;
       case "reports": return <ReportsDashboardPage canExport={permissions.includes("reports.export")} online={serviceOnline} path={path} />;

@@ -34,11 +34,12 @@ describe("Phase 5 requisition UI contract", () => {
   it("exposes an explicit cart edit flow with the existing protected PATCH contract", async () => {
     const ui = await read("apps/web/src/components/requisition.tsx");
     expect(ui).toContain("CartLineEditDialog");
-    expect(ui).toContain('"PATCH"');
+    const sync = await read("apps/web/src/components/cart-sync.ts");
+    expect(sync).toContain('"PATCH"');
     expect(ui).toContain("expectedRowVersion: request.rowVersion");
-    expect(ui).toContain("branchItemId: editingLine.branchItemId");
+    expect(sync).toContain("x.branchItemId === branchItemId");
     expect(ui).toContain('t("editRecord"');
-    expect(ui).toContain("disabled={busy || !online}");
+    expect(ui).toContain("disabled={busy || (!online && !line.units)}");
   });
 
   it("contains Phase 5 user-facing translations in Arabic, English and Urdu", async () => {
@@ -52,7 +53,7 @@ describe("Phase 5 requisition UI contract", () => {
   it("supports touch-first catalog cards, numbered pages, all categories, and automatic single-branch selection", async () => {
     const ui = await read("apps/web/src/components/requisition.tsx");
     for (const contract of [
-      'data.length === 1 ? data[0]!.id',
+      'data.length === 1 ? data[0]! : null',
       'categoryId === "all"',
       "usePageData<CatalogPage>",
       "pageSize: String(PAGE_SIZE)",

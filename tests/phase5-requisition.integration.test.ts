@@ -119,6 +119,7 @@ describe("Phase 5 branch requisition workflow", () => {
     const units = await request(app.getHttpServer()).get(url(`/requisition/branch-items/${branchItemId}/units`)).set("Cookie", ownerCookie);
     expect(units.status).toBe(200);
     expect(units.body).toHaveLength(2);
+    expect(items.body.data[0].units).toEqual(expect.arrayContaining(units.body));
   });
 
   it("saves the first line with its number, rolls back invalid lines and preserves resumed carts", async () => {
@@ -139,7 +140,35 @@ describe("Phase 5 branch requisition workflow", () => {
     expect(resumed.body.id).toBe(saved.body.id);
     expect(resumed.body.firstLineSaved).toBe(false);
     expect(resumed.body.items).toEqual(saved.body.items);
-    await prisma.requestRecord.update({ where: { id: saved.body.id }, data: { status: RequestStatus.cancelled } });
+    await prisma.requestRecord.update({ where: { id: saved.body.id }, data: { status: RequestStatus.rejected } });
+  });
+
+  it("replays acknowledged cart operations once, rejects stale versions and isolates actors", async () => {
+    const server = app.getHttpServer();
+    const headers = (key: string) => ({ ...mutate(ownerCookie, ownerCsrf), "X-Cart-Actor": ownerId, "X-Cart-Operation": key });
+    const first = crypto.randomUUID();
+    const data = { branchItemId, itemUnitId, requestedQuantity: "2" };
+    const create = () => request(server).post(url("/requisitions")).set(headers(first)).send({ branchId, firstLine: data });
+    const result = await create();
+    expect(result.status).toBe(201);
+    const { id, rowVersion, items } = result.body;
+    expect((await create()).body.id).toBe(id);
+    const path = url("/requisitions/" + id + "/items/" + items[0].id);
+    const key = crypto.randomUUID();
+    const edit = (quantity: string, operation = key) => request(server).patch(path).set(headers(operation))
+      .send({ ...data, requestedQuantity: quantity, expectedRowVersion: rowVersion });
+    const saved = await edit("5");
+    expect(saved.body).toEqual({ id, rowVersion: rowVersion + 1, changedLineId: items[0].id });
+    expect((await edit("5")).body).toEqual(saved.body);
+    expect((await edit("6")).status).toBe(409);
+    expect((await edit("6", crypto.randomUUID())).status).toBe(409);
+    const removeKey = crypto.randomUUID();
+    const remove = () => request(server).delete(path + "?expectedRowVersion=" + saved.body.rowVersion).set(headers(removeKey));
+    expect((await remove().set("X-Cart-Actor", crypto.randomUUID())).status).toBe(403);
+    expect((await remove()).body.rowVersion).toBe(rowVersion + 2);
+    expect((await remove()).body.rowVersion).toBe(rowVersion + 2);
+    expect(await prisma.auditLog.count({ where: { action: "cart_synced", entityId: id } })).toBe(3);
+    await prisma.requestRecord.update({ where: { id }, data: { status: RequestStatus.rejected } });
   });
 
   it("TC-P5-02 creates a server-numbered draft, enforces CSRF, ownership and line/unit validation", async () => {
@@ -166,7 +195,7 @@ describe("Phase 5 branch requisition workflow", () => {
     expect(updated.status).toBe(201);
     expect(updated.body.items).toHaveLength(1);
     expect(updated.body.items[0].requestedQuantity).toBe("3");
-    await prisma.requestRecord.update({ where: { id: requestId }, data: { status: RequestStatus.cancelled } });
+    await prisma.requestRecord.update({ where: { id: requestId }, data: { status: RequestStatus.rejected } });
   });
 
   it("TC-P5-03 keeps one active cart line under concurrent add and allows exactly one concurrent submit", async () => {
@@ -234,6 +263,10 @@ describe("Phase 5 branch requisition workflow", () => {
     expect((await view()).body).toMatchObject({ logoDataUrl: body.logoDataUrl, categories: [
       { id: second.id, itemCount: 1, nameUr: "مشروبات" }, { id: categoryId, itemCount: 1 },
     ] });
+    const page = (n: number) => request(server).get(base + "/items?pageSize=1&locale=ar&page=" + n).set("Cookie", ownerCookie);
+    expect((await page(1)).body).toMatchObject({ total: 2, data: [{ categoryId: second.id }] });
+    expect((await page(2)).body).toMatchObject({ total: 2, data: [{ categoryId }] });
+    expect((await request(server).get(base + "/items?locale=invalid").set("Cookie", ownerCookie)).status).toBe(400);
     const other = await request(server).get(url("/requisition/branches/" + otherBranchId + "/categories?view=pos")).set("Cookie", otherCookie);
     expect(other.body).toMatchObject({ categories: [], logoDataUrl: null, popularCount: 0 });
     expect((await save({ ...body, revision: 1, logoDataUrl: null })).status).toBe(200);

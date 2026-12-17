@@ -8,11 +8,13 @@ export class ItemSupplierService {
 
   async resolveForBranchItem(
     tx: Prisma.TransactionClient,
-    branchItemId: string
+    branchItemId: string,
+    branchId?: string,
   ) {
     const link = await tx.branchItem.findFirst({
       where: {
         id: branchItemId,
+        branchId,
         status: "active",
         deletedAt: null,
         branch: { is: { status: "active" } },
@@ -28,7 +30,7 @@ export class ItemSupplierService {
     });
     const supplier = link?.item.defaultSupplier;
     return supplier?.status === "active" && !supplier.deletedAt
-      ? { supplierId: supplier.id, supplier }
+      ? { itemId: link!.itemId, supplierId: supplier.id, supplier }
       : null;
   }
 }
