@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CART_DRAINED, CART_PREFIX } from "../cart-storage";
 import type { BranchNames } from "../branch-name";
 export type ApiError = Error & { status?: number };
 export type Branch = BranchNames & { id: string; code: string };
@@ -79,7 +80,7 @@ function acknowledge(q: Queue, reply: Reply): Queue {
   return { base: reply, branch: reply.branch, pending: resume ? [{ ...head, key: crypto.randomUUID() }, ...rest] : rest };
 }
 
-export const cartKey = (actor: string, branch: string) => "rom.cart.v1:" + actor + ":" + branch;
+export const cartKey = (actor: string, branch: string) => CART_PREFIX + actor + ":" + branch;
 export function useCartSync(actor: string | undefined, online: boolean, send: Send) {
   const [queue, setQueue] = useState<Queue>(empty);
   const ref = useRef(queue);
@@ -100,7 +101,11 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
         }
         const next = q.pending.length ? JSON.stringify(q) : null;
         if (next) localStorage.setItem(key, next);
-        else localStorage.removeItem(key);
+        else {
+          localStorage.removeItem(key);
+          // The browser only emits the native storage event in other tabs.
+          if (raw.current) window.dispatchEvent(new Event(CART_DRAINED));
+        }
         raw.current = next;
       } catch {
         setFailure({ status: -1, message: "" });

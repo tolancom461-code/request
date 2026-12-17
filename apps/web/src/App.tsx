@@ -1,7 +1,7 @@
 import { clearPages, PageProgress } from "./data-pages";
 import { lazy, Suspense, useLayoutEffect, type FormEvent, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useRegisterSW } from "virtual:pwa-register/react";
+import { watchAppUpdates } from "./app-updates";
 // Phase 10 lazy workspace boundary retains AdministrationWorkspace routing without eager bundle loading.
 import {
   Alert,
@@ -162,7 +162,6 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const { i18n, t } = useTranslation();
   const theme = useTheme();
   const compact = useMediaQuery(theme.breakpoints.down("lg"), { noSsr: true });
-  const { needRefresh: [needRefresh], updateServiceWorker } = useRegisterSW();
   const [branchSlot, setBranchSlot] = useState<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [languageAnchor, setLanguageAnchor] = useState<HTMLElement | null>(null);
@@ -241,7 +240,6 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
     <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34 }}>{user.username.slice(0, 1).toUpperCase()}</Avatar></IconButton>
   </>;
   const connection = <StatusChip online={serviceOnline} label={serviceOnline ? t("onlineStatus") : t("offlineStatus")} />;
-  const updateNotice = needRefresh && <Alert action={<Button color="inherit" onClick={() => void updateServiceWorker(true)} size="small">{t("refresh")}</Button>} role="status" severity="info">{t("updateAvailable")}</Alert>;
   const drawer = (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <Toolbar sx={{ gap: 1.25 }}>
@@ -264,7 +262,6 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
           {renderNavigation(true)}
         </>}
       </List>
-      {branchOnly && updateNotice && <Box sx={{ mt: "auto", p: 1.5, "& .MuiAlert-root": { flexWrap: "wrap" }, "& .MuiAlert-action": { p: 0, m: 0 } }}>{updateNotice}</Box>}
     </Box>
   );
 
@@ -305,7 +302,6 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
         <Box id="dashboard" sx={{ maxWidth: 1220, mx: "auto" }}>
           {activeRoute && activeRoute.key !== "requisitions" && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
           {!online && <OfflineNotice message={t("offlineBanner")} />}
-          {!branchOnly && updateNotice && <Box sx={{ mb: 2 }}>{updateNotice}</Box>}
           <Suspense fallback={<RouteLoading />}>
           {renderWorkspace()}
           </Suspense>
@@ -353,6 +349,13 @@ export function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loginError, setLoginError] = useState<"invalidCredentials" | "loginThrottled" | "unavailable" | "sessionExpired" | "accountDisabled" | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // A successful login starts a fresh, untouched workspace. Route changes do not.
+  useLayoutEffect(() => {
+    if (import.meta.env.PROD && (state === "authenticated" || state === "anonymous" || state === "error")) {
+      return watchAppUpdates(user?.id);
+    }
+  }, [state, user?.id]);
 
   const loadSession = useCallback(async () => {
     clearPages();

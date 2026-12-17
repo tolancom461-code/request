@@ -24,6 +24,8 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "prompt",
+      // app-updates.ts owns activation and reload, including changes from other tabs.
+      injectRegister: false,
       includeAssets: ["manifest-ar.webmanifest", "al-malqa.jpg"],
       manifest: {
         id: "/",
