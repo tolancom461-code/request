@@ -5,5 +5,5 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || !url.pathname.startsWith("/_rom_photo/")) return;
   event.respondWith(caches.open("rom-branch-photos-v1")
-    .then(cache => cache.match(request)).then(photo => photo || Response.error()));
+    .then(cache => cache.match(request, { ignoreVary: true })).then(photo => photo || Response.error()));
 });

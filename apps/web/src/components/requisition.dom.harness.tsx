@@ -6,7 +6,7 @@ import i18n from "../i18n";
 import { cartKey, useCartSync } from "./cart-sync";
 import { PosCategories, PosSettingsDialog } from "./pos";
 import { localPage } from "./branch-workspace";
-import { ACCESS_KEY, branchAccess, offlineWindow } from "../branch-cache";
+import { ACCESS_KEY, branchAccess, offlineWindow, cachePhotos, photoKey, scopeKey, saveSnapshot, missingPhotos, usableBaseline } from "../branch-cache";
 import { RequisitionPage } from "./requisition";
 
 const branch = { id: "branch-dom", code: "BR-DOM", nameAr: "فرع الاختبار", nameEn: "DOM Branch", nameUr: "آزمائشی برانچ" };
@@ -101,6 +101,52 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     } finally {
       localStorage.removeItem(key);
       localStorage.removeItem(ACCESS_KEY);
+    }
+  });
+
+  test("reopens cached WebP photos without a controller or network, and reports missing images", async () => {
+    const actor = "photo-worker", scope = scopeKey(actor, branch.id);
+    const remote = "https://images.example.test/items/abc/webp-v1/abc-pos.webp?signature=temporary";
+    const item = { branchItemId:"photo", sku:"OFFLINE", nameAr:"أرز",nameEn:"Rice",nameUr:"چاول",barcode:null,
+      categoryId:"category-dom",imageAvailable:true,imageUrl:remote,localImage:photoKey(scope,remote),baseUnit:null };
+    const other = {...item,branchItemId:"missing",sku:"SECOND",imageUrl:remote.replace("abc-pos","def-pos"),
+      localImage:photoKey(scope,remote.replace("abc-pos","def-pos"))};
+    const catalog = {branch,items:[item,other],pos,popular:[],draft:null,cursor:"saved"};
+    const copies = new Map<string,Response>();
+    vi.stubGlobal("caches",{open:async()=>({
+      keys:async()=>[...copies.keys()].map(path=>({url:location.origin+path})),
+      match:async(path:string)=>copies.get(path)?.clone(),
+      put:async(path:string,photo:Response)=>copies.set(path,photo)
+    })});
+    const bitmap = vi.fn();
+    vi.stubGlobal("createImageBitmap",bitmap);
+    const create = vi.fn(()=>"blob:local-webp");
+    Object.defineProperty(URL,"createObjectURL",{configurable:true,writable:true,value:create});
+    Object.defineProperty(URL,"revokeObjectURL",{configurable:true,writable:true,value:vi.fn()});
+    try {
+      const photo = () => new Response("image-data",{headers:{"Content-Type":"image/webp"}});
+      vi.mocked(fetch).mockResolvedValueOnce(photo()).mockResolvedValueOnce(new Response(null,{status:503}));
+      await saveSnapshot(actor,catalog);
+      expect(await cachePhotos(scope,catalog.items,new AbortController().signal)).toBe(1);
+      expect(await usableBaseline(catalog)).toBeUndefined();
+      expect(bitmap).not.toHaveBeenCalled();
+      localStorage.setItem(ACCESS_KEY,JSON.stringify({actor,branchId:branch.id,username:"worker",expires:Date.now()+60000}));
+      vi.mocked(fetch).mockClear().mockRejectedValue(new Error("offline"));
+      const view = render(<I18nextProvider i18n={i18n}>
+        <RequisitionPage online={false} branchMode actor={actor} expectedBranch={branch.id}/>
+      </I18nextProvider>);
+      await screen.findByText(i18n.t("cachePhotos"));
+      await waitFor(()=>expect(view.container.querySelector(".pos-photo img")?.getAttribute("src")).toBe("blob:local-webp"));
+      expect(fetch).not.toHaveBeenCalled();
+      view.unmount();
+      vi.mocked(fetch).mockResolvedValueOnce(photo());
+      expect(await cachePhotos(scope,catalog.items,new AbortController().signal)).toBe(0);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(await missingPhotos(catalog.items)).toBe(0);
+      expect(await usableBaseline(catalog)).toBe(catalog);
+    } finally {
+      localStorage.removeItem(ACCESS_KEY);
+      vi.unstubAllGlobals();
     }
   });
 

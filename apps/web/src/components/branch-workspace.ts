@@ -1,6 +1,6 @@
 import { renewBackground } from "../background-client";
 import { useEffect, useState } from "react";
-import { ACCESS_KEY, branchAccess, cachePhotos, forgetAccess, offlineWindow, photoKey, readSnapshot,
+import { ACCESS_KEY, branchAccess, cachePhotos, missingPhotos, forgetAccess, offlineWindow, photoKey, readSnapshot,
   saveSnapshot, scopeKey, mergeCatalog, usableBaseline, type CatalogDelta, type Snapshot } from "../branch-cache";
 import { CATALOG_CHANGED, endSession } from "../session-events";
 import { normalizeSearch } from "../data-pages";
@@ -14,6 +14,7 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
   const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
   const [warning, setWarning] = useState<"cacheStorage" | "cachePhotos" | null>(null);
+  const [photoProgress, setPhotoProgress] = useState<{done:number;total:number} | null>(null);
   const active = loaded?.data.actor === actor ? loaded : undefined;
   const branchId = active?.data.catalog?.branch.id;
   useEffect(() => {
@@ -41,6 +42,13 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
       setLoaded(old => old?.data.actor === actor ? old : {
         data: { actor, catalog, username: access.username }, verified: false, expires: access.expires,
       });
+      if (!online) {
+        const total = catalog.items.filter(item => item.imageAvailable).length;
+        const missing = await missingPhotos(catalog.items).catch(() => total);
+        if (signal.aborted || branchAccess()?.expires !== access.expires) return;
+        setPhotoProgress(total ? {done:total-missing,total} : null);
+        setWarning(missing ? "cachePhotos" : null);
+      }
     };
     const refresh = async () => {
       try {
@@ -82,6 +90,8 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
         setLoaded({ data, verified: true, expires });
         setFailed(false);
         setWarning(null);
+        const total = catalog.items.filter(item => item.imageAvailable).length;
+        setPhotoProgress(total ? {done:0,total} : null);
         timer = window.setTimeout(refresh, Math.min(4 * 60000, offlineWindow / 2));
         try {
           await saveSnapshot(actor, catalog);
@@ -94,8 +104,13 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
         photos?.abort();
         photos = new AbortController();
         const download = photos.signal;
-        const missing = await cachePhotos(key, catalog.items, download).catch(() => 1);
-        if (missing && !download.aborted) setWarning("cachePhotos");
+        const missing = await cachePhotos(key, catalog.items, download, (done, count) => {
+          if (!download.aborted && (done % 5 === 0 || done === count)) setPhotoProgress({done,total:count});
+        }).catch(() => total);
+        if (!download.aborted && missing !== undefined && total) {
+          setPhotoProgress({done: total - missing, total});
+          if (missing) setWarning("cachePhotos");
+        }
       } catch {
         if (signal.aborted) return;
         setLoaded(old => old && { ...old, verified: false });
@@ -132,7 +147,7 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
       window.removeEventListener("storage", storage);
     };
   }, [active, actor, branchId]);
-  return { workspace: active?.data, verified: !!active?.verified && online, failed, warning,
+  return { workspace: active?.data, photoProgress, verified: !!active?.verified && online, failed, warning,
     refresh: () => { setFailed(false); setRetry(x => x + 1); } };
 }
 

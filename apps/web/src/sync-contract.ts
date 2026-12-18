@@ -1,6 +1,32 @@
 import type { Owner } from "./pending-backup";
 
+const imagePath = /^\/api\/v1\/admin\/items\/([a-f\d-]{36})\/image$/i;
+export const imageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif", "image/tiff"];
+
+// Store a serializable payload for encrypted backups. Send multipart data
+// to the authenticated image endpoint, never JSON to an arbitrary URL.
+export function wireBody(path: string, body: unknown, headers: Headers) {
+  if (!imagePath.test(path)) {
+    if (body !== undefined) headers.set("Content-Type","application/json");
+    return JSON.stringify(body);
+  }
+  const image = body as Record<string, unknown>;
+  if (!resourceFor(path, "POST", image)) throw new Error("Invalid image operation");
+  const bytes = Uint8Array.from(atob(image.base64 as string), ch => ch.charCodeAt(0));
+  const form = new FormData();
+  form.append("image", new Blob([bytes], {type: image.mime as string}), "image");
+  headers.set("X-ROM-Image-Operation", String(image.operationId));
+  headers.set("X-ROM-Image-Base", image.previous ? encodeURIComponent(String(image.previous)) : "-");
+  return form;
+}
+
 export function resourceFor(path: string, method: string, body: Record<string, unknown>) {
+  const upload = imagePath.exec(path);
+  if (upload && method === "POST" && isId(upload[1]) && isId(body.operationId) &&
+      (body.previous === null || (typeof body.previous === "string" && body.previous.startsWith("items/") && body.previous.length <= 500)) &&
+      imageTypes.includes(String(body.mime)) && typeof body.base64 === "string" &&
+      body.base64.length > 0 && body.base64.length <= 6990508 && body.base64.length % 4 === 0 &&
+      /^[A-Za-z0-9+/]+={0,2}$/.test(body.base64)) return path;
   const request = /^\/api\/v1\/(manager|warehouse)\/requests\/([a-f\d-]{36})\/(.+)$/i.exec(path);
   if (request) {
     const [, area, id, action] = request;

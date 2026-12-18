@@ -1,5 +1,5 @@
 import { scheduleSync } from "./background-client";
-import { resourceFor } from "./sync-contract";
+import { resourceFor, wireBody } from "./sync-contract";
 export { resourceFor } from "./sync-contract";
 import { pages, pending, requestStorageOnce } from "./offline-db";
 import { offlineWindow } from "./branch-cache";
@@ -208,10 +208,10 @@ export async function syncWork(scope: string, signal: AbortSignal) {
   const csrf = (await token.json()).csrfToken;
   if (!csrf || !active()) return;
   headers.set("X-CSRF-Token", csrf);
-  headers.set("Content-Type", "application/json");
+  const payload = wireBody(work.path, work.body, headers);
   current.sending = work.key;
   try {
-    const response = await fetch(work.path, { ...options, method: work.method, body: JSON.stringify(work.body) });
+    const response = await fetch(work.path, { ...options, method: work.method, body: payload });
     if (!active()) return;
     if (response.status === 401) return endSession();
     if (response.status === 403) {

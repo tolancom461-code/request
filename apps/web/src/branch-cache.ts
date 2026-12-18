@@ -55,15 +55,29 @@ export function mergeCatalog(base: Snapshot | undefined, update: Snapshot, delta
   return {...update,items:[...items.values()]};
 }
 
-export async function usableBaseline(snapshot?: Snapshot) {
-  if (!snapshot?.cursor) return;
-  const images = snapshot.items.filter(item => item.imageAvailable);
-  if (!images.length) return snapshot;
-  // A full response renews signed image URLs when the local copies were evicted.
-  if (!navigator.serviceWorker?.controller || !("caches" in window)) return;
+export async function missingPhotos(items: CatalogItem[]) {
+  const images = items.filter(item => item.imageAvailable);
+  if (!images.length) return 0;
   const cache = await caches.open(photoCache);
   const paths = new Set((await cache.keys()).map(req => new URL(req.url).pathname));
-  if (images.every(item => item.localImage && paths.has(item.localImage))) return snapshot;
+  return images.filter(item => !item.localImage || !paths.has(item.localImage)).length;
+}
+
+// Read a stored image even before a service worker takes control of the page.
+// An opaque cross-origin response can only be rendered through the worker.
+export async function localPhotoBlob(key: string) {
+  if (!key.startsWith("/_rom_photo/")) return;
+  const cache = await caches.open(photoCache);
+  const response = await cache.match(key, {ignoreVary:true});
+  if (!response?.ok || !response.headers.get("content-type")?.startsWith("image/")) return;
+  const blob = await response.blob();
+  return blob.size ? blob : undefined;
+}
+
+export async function usableBaseline(snapshot?: Snapshot) {
+  if (!snapshot?.cursor) return;
+  // A full response renews signed URLs for missing local copies.
+  if (!await missingPhotos(snapshot.items)) return snapshot;
 }
 
 export const photoCache = "rom-branch-photos-v1";
@@ -79,42 +93,63 @@ async function thumbnail(src: string, signal: AbortSignal) {
   const response = await fetch(src, options).catch(() => fetch(src, { ...options, mode: "no-cors" }));
   if (response.type === "opaque") return response;
   if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) throw new Error("Invalid image");
-  if (typeof createImageBitmap === "undefined") return response;
-  const bitmap = await createImageBitmap(await response.blob());
+  const original = await response.blob();
+  if (!original.size) throw new Error("Empty image");
+  // ROM has already resized and encoded these. Drop the signed URL and Vary
+  // headers while preserving the exact WebP bytes, including transparency.
+  const prepared = original.type === "image/webp" && new URL(src,location.origin).pathname.endsWith("-pos.webp");
+  if (prepared || typeof createImageBitmap === "undefined") {
+    return new Response(original, {headers: {"Content-Type":original.type}});
+  }
+  const bitmap = await createImageBitmap(original);
   try {
-    const ratio = Math.min(1, 320 / Math.max(bitmap.width, bitmap.height));
+    const ratio = Math.min(1, 400 / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
     canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
     canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/webp", 0.84));
-    if (!blob) throw new Error("Missing image");
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/webp", 0.85));
+    if (!blob?.size) throw new Error("Missing image");
     return new Response(blob, { headers: { "Content-Type": blob.type } });
+  } catch {
+    // A decoded original is still useful if canvas encoding is unavailable.
+    return new Response(original, { headers: { "Content-Type": original.type } });
   } finally { bitmap.close(); }
 }
 
-export async function cachePhotos(scope: string, items: CatalogItem[], signal: AbortSignal) {
-  const cache = await caches.open(photoCache);
-  const queue = items.filter(item => item.localImage && item.imageUrl);
-  const keys = new Set(queue.map(item => item.localImage));
+export async function cachePhotos(scope: string, items: CatalogItem[], signal: AbortSignal,
+  progress?: (done: number, total: number) => void) {
   const prefix = "/_rom_photo/" + encodeURIComponent(scope) + "/";
-  for (const req of await cache.keys()) {
-    if (signal.aborted) return;
-    const path = new URL(req.url).pathname;
-    if (path.startsWith(prefix) && !keys.has(path)) await cache.delete(req);
-  }
-  let missing = 0;
+  if (!("caches" in window) && !items.some(item => item.imageAvailable)) return 0;
+  const photos = items.filter(item => item.localImage?.startsWith(prefix));
+  const cache = await caches.open(photoCache);
+  const stored = await cache.keys();
+  const paths = new Set(stored.map(req => new URL(req.url).pathname));
+  const keys = new Set(photos.map(item => item.localImage));
+  const queue = photos.filter(item => !paths.has(item.localImage!) && item.imageUrl && item.imageUrl !== item.localImage);
+  const total = items.filter(item => item.imageAvailable).length;
+  let done = photos.filter(item => paths.has(item.localImage!)).length;
+  if (!signal.aborted) progress?.(done, total);
   await Promise.all(Array.from({ length: 4 }, async () => {
     while (queue.length && !signal.aborted) {
       const item = queue.shift()!;
       try {
         const key = item.localImage!;
-        if (!await cache.match(key)) {
-          const photo = await thumbnail(item.imageUrl!, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
-          if (!signal.aborted) await cache.put(key, photo);
-        }
-      } catch { missing++; }
+        const photo = await thumbnail(item.imageUrl!, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+        if (signal.aborted) return;
+        await cache.put(key, photo);
+        if (!signal.aborted) progress?.(++done, total);
+      } catch { /* Recount committed entries below, including partial downloads. */ }
     }
   }));
-  return missing;
+  if (signal.aborted) return;
+  const missing = await missingPhotos(items);
+  if (missing) return missing;
+  // Retire old keys only once every replacement is present.
+  for (const req of stored) {
+    if (signal.aborted) return;
+    const path = new URL(req.url).pathname;
+    if (path.startsWith(prefix) && !keys.has(path)) await cache.delete(req, {ignoreVary:true});
+  }
+  return 0;
 }

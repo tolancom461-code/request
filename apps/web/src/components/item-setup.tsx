@@ -1,3 +1,5 @@
+import { current, Queued, withQueue } from "../workspace-store";
+import { imageTypes } from "../sync-contract";
 import { branchName, type BranchNames } from "../branch-name";
 import { useLookup, PAGE_SIZE, PageNav, PageProgress, invalidatePages, usePage, usePageData, useSearchTerm } from "../data-pages";
 import { IconButton, Tooltip } from "@mui/material";
@@ -661,11 +663,12 @@ export function ItemSetupWorkspace({ online, cached }: { online: boolean; cached
               item={editing}
               online={online}
               onClose={() => setEditing(undefined)}
-              onSaved={async id => {
+              onSaved={async (id, photoFailed) => {
                 setEditing(undefined);
                 await load();
                 setSupplierItemId(id);
-                setSuccess(t("setup.itemSaved"));
+                if (photoFailed) setError(t("photoQueueFailed"));
+                else setSuccess(t("setup.itemSaved"));
               }}
             />
           )}
@@ -682,7 +685,7 @@ function ItemEditor({
   item: Item | null;
   online: boolean;
   onClose: () => void;
-  onSaved: (id: string) => Promise<void>;
+  onSaved: (id: string, photoFailed?: boolean) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [fields, setFields] = useState<ItemFields>(() => ({
@@ -728,13 +731,30 @@ function ItemEditor({
     try {
       const form = new FormData();
       form.append("data", JSON.stringify({ ...fields, removeImage }));
-      if (image) form.append("image", image);
-      const result = await mutate<{ id: string }>(
+      const scope = current.scope;
+      const upload = image && scope ? await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error(t("imageRules")));
+        reader.onload = () => resolve(String(reader.result).split(",")[1]!);
+        reader.readAsDataURL(image);
+      }) : null;
+      if (scope !== current.scope) throw new Error(t("sessionExpired"));
+      if (image && !scope) form.append("image", image);
+      const result = await mutate<{ id: string; imageObjectKey: string | null }>(
         `/api/v1/admin/item-setup/items${item ? `/${item.id}` : ""}`,
         form,
         item ? "PATCH" : "POST"
       );
-      await onSaved(result.id);
+      let photoFailed = false;
+      if (image && upload) {
+        try {
+          if (!scope || scope !== current.scope) throw new Error("Session changed");
+          await withQueue("/api/v1/admin/items/" + result.id + "/image", "POST", {
+            base64: upload, mime: image.type, previous: result.imageObjectKey ?? null, operationId: crypto.randomUUID(),
+          }, t("itemImage") + " · " + fields.sku, async () => { throw new Error("Invalid image operation"); });
+        } catch (error) { photoFailed = !(error instanceof Queued); }
+      }
+      await onSaved(result.id, photoFailed);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -810,19 +830,18 @@ function ItemEditor({
                 {t("uploadImage")}
                 <input
                   aria-label={t("itemImage")}
-                  accept="image/jpeg,image/png,image/webp"
+                  accept={imageTypes.join(",")}
                   type="file"
                   hidden
                   onChange={event => {
                     const file = event.target.files?.[0];
                     if (!file) return;
                     if (
-                      !["image/jpeg", "image/png", "image/webp"].includes(
-                        file.type
-                      ) ||
+                      !imageTypes.includes(file.type) ||
                       file.size <= 0 ||
                       file.size > 5 * 1024 * 1024
                     ) {
+                      setImage(null);
                       setError(t("imageRules"));
                       event.target.value = "";
                       return;

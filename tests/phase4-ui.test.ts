@@ -17,7 +17,8 @@ describe("Phase 4 items administration UI contract", () => {
   it("renders item-first setup with supplier selection before restaurant assignment", () => {
     const items = read("apps/web/src/components/item-setup.tsx");
     for (const endpoint of ["/api/v1/admin/item-setup/items", "/api/v1/admin/item-setup/restaurants/", "/supplier", "/units", "/image"]) expect(items).toContain(endpoint);
-    expect(items).toContain('accept="image/jpeg,image/png,image/webp"');
+    expect(items).toContain('accept={imageTypes.join(",")}');
+    expect(read("apps/web/src/sync-contract.ts")).toContain('"image/jpeg", "image/png", "image/webp"');
     expect(items).toContain('itemImagePreview');
     expect(items).toContain("itemsOffline");
     expect(items).toContain("baseUnitMissing");

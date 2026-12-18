@@ -103,6 +103,25 @@ describe("one-shot background sync", () => {
     expect((await pending.get("bad"))?.problem).toBe(400);
     expect((await pending.get(work.key))?.problem).toBe(409);
   });
+  it("retries image uploads as multipart with one operation ID", async () => {
+    const operationId = crypto.randomUUID();
+    const path = "/api/v1/admin/items/" + id + "/image";
+    await pending.put({...work,path,resource:path,body:{operationId,mime:"image/png",previous:null,base64:"aW1hZ2U="}});
+    session();
+    respond({},503);
+    await expect(replay(closed)).rejects.toThrow("Retry");
+    expect(await pending.count()).toBe(1);
+    session();
+    respond({imageObjectKey:"items/abc.webp"});
+    await replay(closed);
+    const writes = http.mock.calls.filter(([,init])=>init.method);
+    expect(writes).toHaveLength(2);
+    for (const [,init] of writes) {
+      expect((init.headers as Headers).get("X-ROM-Image-Operation")).toBe(operationId);
+      expect(((init.body as FormData).get("image") as File).type).toBe("image/png");
+    }
+    expect(await pending.count()).toBe(0);
+  });
   it("keeps the same purchasing operation ID after a lost response and sends a unique admin code", async () => {
     const receipt = {...work, path: "/api/v1/warehouse/requests/" + id + "/purchasing/receipts",
       body: {operationId: crypto.randomUUID(), quantity: "2"}};

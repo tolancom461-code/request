@@ -1,6 +1,6 @@
 import { workspaceFetch } from "../workspace-store";
 import { localPage, useBranchWorkspace } from "./branch-workspace";
-import type { Snapshot } from "../branch-cache";
+import { localPhotoBlob, type Snapshot } from "../branch-cache";
 import { branchName } from "../branch-name";
 import { PosBanner, PosCategories, type BranchPos } from "./pos";
 import SearchIcon from "@mui/icons-material/Search";
@@ -53,7 +53,11 @@ export function RequisitionPage(props: PageProps) {
     : <PageProgress />;
   const snapshot = local.workspace.catalog;
   return <>
-    {local.warning && <Alert severity="warning">{t(local.warning)}</Alert>}
+    {local.warning && <Alert severity="warning" action={props.online && local.warning === "cachePhotos" ?
+      <Button onClick={local.refresh}>{t("retry")}</Button> : undefined}>{t(local.warning)}</Alert>}
+    {local.photoProgress && <Typography role="status" variant="caption" sx={{display:"block",mb:0.5}}>
+      {t(local.photoProgress.done === local.photoProgress.total ? "posPhotosReady" : "posPhotosSaved", {...local.photoProgress})}
+    </Typography>}
     <CatalogWorkspace {...props} key={snapshot?.branch.id} snapshot={snapshot} online={local.verified} />
   </>;
 }
@@ -441,10 +445,29 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
 }
 
 function CatalogImage({ item }: { item: CatalogItem }) {
-  const [failed, setFailed] = useState(0);
-  const local = item.localImage && navigator.serviceWorker?.controller;
-  const src = local && !failed ? item.localImage : item.imageUrl;
-  if (!src || failed > (local && item.localImage !== item.imageUrl ? 1 : 0)) {
+  const [workerFailed, setWorkerFailed] = useState(false);
+  const [remoteFailed, setRemoteFailed] = useState(false);
+  const [blobFailed, setBlobFailed] = useState(false);
+  const [blobUrl, setBlobUrl] = useState<string>();
+  const local = item.localImage;
+  const remote = item.imageUrl !== local ? item.imageUrl : null;
+  const controlled = !!navigator.serviceWorker?.controller;
+  const direct = !!local && (!controlled || workerFailed) && !blobFailed;
+  useEffect(() => {
+    if (!local || !direct) return;
+    let disposed = false;
+    let url: string | undefined;
+    void localPhotoBlob(local).then(blob => {
+      if (!disposed && blob) {
+        url = URL.createObjectURL(blob);
+        setBlobUrl(url);
+      }
+    }).catch(() => undefined);
+    return () => { disposed = true; if (url) URL.revokeObjectURL(url); };
+  }, [local, direct]);
+  const src = controlled && local && !workerFailed ? local :
+    direct && blobUrl ? blobUrl : remoteFailed ? null : remote;
+  if (!src) {
     return (
       <Box sx={{ alignItems: "center", bgcolor: "action.hover", display: "flex", height: "100%", justifyContent: "center", width: "100%" }}>
         <CategoryOutlinedIcon color="disabled" sx={{ fontSize: 64 }} />
@@ -456,7 +479,11 @@ function CatalogImage({ item }: { item: CatalogItem }) {
       alt=""
       component="img"
       loading="lazy"
-      onError={() => setFailed(n => n + 1)}
+      onError={() => {
+        if (src === local) setWorkerFailed(true);
+        else if (src === blobUrl) setBlobFailed(true);
+        else setRemoteFailed(true);
+      }}
       src={src}
       sx={{ display: "block", height: "100%", objectFit: "contain", width: "100%" }}
     />

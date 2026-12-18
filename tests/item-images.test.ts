@@ -1,0 +1,56 @@
+import { createRequire } from "node:module";
+import { describe, expect, it, vi } from "vitest";
+import { posKey, webpPair } from "../apps/api/src/item-images";
+import { ItemsService } from "../apps/api/src/items.service";
+import { StorageService } from "../apps/api/src/storage.service";
+
+const sharp = createRequire(new URL("../apps/api/package.json", import.meta.url))("sharp");
+const source = (width = 1600, height = 800) =>
+  sharp({create:{width,height,channels:4,background:"#00553380"}});
+
+describe("centrally generated image pairs", () => {
+  it.each([["png","image/png"],["jpeg","image/jpeg"],["webp","image/webp"],
+    ["gif","image/gif"],["tiff","image/tiff"],["avif","image/avif"]])("converts %s without cropping", async (format,mime) => {
+    const bytes = await source()[format!]().toBuffer();
+    const {main,pos} = await webpPair(bytes,mime);
+    expect(await sharp(main).metadata()).toMatchObject({width:1200,height:600,format:"webp"});
+    expect(await sharp(pos).metadata()).toMatchObject({width:400,height:200,format:"webp"});
+    if (format === "png") expect((await sharp(pos).metadata()).hasAlpha).toBe(true);
+  });
+  it("respects orientation and avoids enlarging tiny photos",async () => {
+    const encoded = await source(120,60).jpeg().withMetadata({orientation:6}).toBuffer();
+    const result = await webpPair(encoded);
+    expect(await sharp(result.pos).metadata()).toMatchObject({width:60,height:120});
+  });
+  it("rejects invalid data and spoofed MIME labels",async () => {
+    await expect(webpPair(Buffer.from("fake"),"image/webp")).rejects.toThrow();
+    await expect(webpPair(await source().png().toBuffer(),"image/jpeg")).rejects.toThrow();
+  });
+  it("cleans up the two new keys on partial failure and leaves legacy keys intact",async () => {
+    const storage = new StorageService();
+    const removed: string[] = [];
+    const send = vi.fn(async ({input}:{input:{Key:string; Body?:Buffer}}) => {
+      if (!input.Body) removed.push(input.Key);
+      else if (input.Key.endsWith("-pos.webp")) throw new Error("Storage unavailable");
+    });
+    vi.spyOn(storage,"client").mockReturnValue({send} as never);
+    await expect(storage.storePair("abc",await source(5,10).png().toBuffer())).rejects.toThrow("Storage unavailable");
+    expect(removed).toHaveLength(2);
+    expect(removed).toContain(posKey(removed[0]!));
+    expect(posKey("items/abc/old.png")).toBe("items/abc/old.png");
+  });
+  it("deduplicates a lost acknowledgement and refuses an obsolete replacement",async () => {
+    let key:string|null = null;
+    const tx = {item:{findUnique:async()=>({imageObjectKey:key}),
+      updateMany:vi.fn(async ({data})=>{key=data.imageObjectKey;return {count:1};})},auditLog:{create:vi.fn()}};
+    const db = {...tx,$transaction:(work:Function)=>work(tx)};
+    const storage = {putItemImage:vi.fn(async (id,bytes,type,size,fingerprint)=>"items/"+id+"/webp-v1/"+fingerprint+"-abc.webp")};
+    const items = new ItemsService(db as never,storage as never);
+    const replace = (operation:string)=>items.replaceImage("abc",Buffer.from("img"),"image/png",3,"actor",{id:operation,previous:null});
+    const first = await replace("one");
+    expect(await replace("one")).toEqual(first);
+    await expect(replace("two")).rejects.toThrow("changed");
+    expect(storage.putItemImage).toHaveBeenCalledOnce();
+    expect(tx.item.updateMany).toHaveBeenCalledOnce();
+  });
+});

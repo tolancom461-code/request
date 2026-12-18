@@ -8,6 +8,7 @@ import { BranchScopeService } from "./security.js";
 import { ItemSupplierService } from "./item-supplier.service.js";
 import { RequestLinePreparationService } from "./request-line-preparation.service.js";
 import { RequestSubmissionService } from "./request-submission.service.js";
+import { posKey } from "./item-images.js";
 import { StorageService } from "./storage.service.js";
 import { DocumentNumberingService } from "./document-numbering.service.js";
 
@@ -131,7 +132,7 @@ export class RequisitionService {
         sku: row.item.sku,
         barcode: row.item.barcode,
         imageAvailable: Boolean(row.item.imageObjectKey),
-        imageUrl: row.item.imageObjectKey ? await this.storage.signedItemImageUrl(row.item.imageObjectKey) : null,
+        imageUrl: row.item.imageObjectKey ? await this.storage.signedItemImageUrl(posKey(row.item.imageObjectKey)) : null,
         categoryId: row.item.categoryId,
         units: row.item.itemUnits.map(entry => ({
           id: entry.id, code: entry.unit.code, nameAr: entry.unit.nameAr,

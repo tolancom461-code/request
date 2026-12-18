@@ -2,7 +2,7 @@ import { binding, carts, syncLock, type Binding, type Replica } from "./backgrou
 import { CART_PREFIX } from "./cart-storage";
 import { acknowledge, sendHead, type Reply, type Send } from "./components/cart-commands";
 import { pages, pending } from "./offline-db";
-import { cartSize, isId, resourceFor } from "./sync-contract";
+import { cartSize, isId, resourceFor, wireBody } from "./sync-contract";
 import type { Work } from "./workspace-store";
 
 class SessionEnded extends Error {}
@@ -32,8 +32,8 @@ async function write(owner: Binding, token: string, path: string, method: string
     headers.set("X-Cart-Actor", owner.actor);
     headers.set("X-Cart-Operation", key);
   }
-  if (body !== undefined) headers.set("Content-Type", "application/json");
-  const res = await fetch(path, { ...options(), method, headers, body: JSON.stringify(body) });
+  const payload = wireBody(path, body, headers);
+  const res = await fetch(path, { ...options(), method, headers, body: payload });
   if (res.status === 401) throw new SessionEnded();
   if (res.status === 403) {
     const code = (await res.json().catch(() => null))?.code;

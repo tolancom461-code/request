@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
+import { current, rememberWorkspace, revokeWorkspace, listWork, syncWork, discardWork } from "../workspace-store";
 import { ItemSetupWorkspace } from "./item-setup";
 import { SESSION_EXPIRED_EVENT } from "../session-events";
 
@@ -238,6 +239,55 @@ function renderSetup(online = true) {
 }
 
 describe("Restaurant setup interactive workflow", () => {
+  test("saves item details before queuing the photo and sending its multipart file on reconnect", async () => {
+    const scope = "b".repeat(64);
+    const id = crypto.randomUUID();
+    const previous = "items/" + id + "/old.jpg";
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const uploads: RequestInit[] = [];
+    const details: FormData[] = [];
+    vi.mocked(fetch).mockImplementation(async (input,init) => {
+      if (String(input).endsWith("/item-setup/items/rice") && init?.method === "PATCH") {
+        details.push(init.body as FormData);
+        return json({id,imageObjectKey:previous});
+      }
+      if (String(input).endsWith("/items/"+id+"/image") && init?.method === "POST") {
+        uploads.push(init);
+        return json({imageObjectKey:"items/"+id+"/webp-v1/abc.webp"});
+      }
+      return original(input,init);
+    });
+    current.scope = scope;
+    current.connected = true;
+    rememberWorkspace({id:"admin",username:"admin",workspaceScope:scope,permissions:["admin.manage"]});
+    try {
+      const user = userEvent.setup();
+      renderSetup();
+      const row = (await screen.findByText("Rice")).closest("tr")!;
+      await user.click(within(row).getByRole("button",{name:"Manage"}));
+      const dialog = within(await screen.findByRole("dialog"));
+      await user.upload(dialog.getByLabelText("Item image"),new File(["test-image"],"rice.png",{type:"image/png"}));
+      await user.click(dialog.getByRole("button",{name:"Save item"}));
+      await waitFor(async () => expect(await listWork(scope)).toHaveLength(1));
+      expect(details[0]?.has("image")).toBe(false);
+      current.connected = false;
+      await syncWork(scope,new AbortController().signal);
+      expect(uploads).toHaveLength(0);
+      current.connected = true;
+      await syncWork(scope,new AbortController().signal);
+      expect(uploads).toHaveLength(1);
+      const headers = uploads[0]!.headers as Headers;
+      expect(headers.get("X-ROM-Image-Base")).toBe(encodeURIComponent(previous));
+      expect(headers.get("X-ROM-Image-Operation")).toBeTruthy();
+      expect(headers.has("content-type")).toBe(false);
+      expect(((uploads[0]!.body as FormData).get("image") as File).size).toBe(10);
+      expect(await listWork(scope)).toEqual([]);
+    } finally {
+      revokeWorkspace();
+      for (const work of await listWork(scope)) await discardWork(work.key);
+    }
+  });
+
   test("saves names, category, unit and selected image in one request before supplier assignment", async () => {
     const user = userEvent.setup();
     renderSetup();
