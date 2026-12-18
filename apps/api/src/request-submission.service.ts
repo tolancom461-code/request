@@ -1,3 +1,4 @@
+import { cartReceipt } from "./cart-receipt.js";
 import { BadRequestException, ConflictException, Inject, Injectable, Optional } from "@nestjs/common";
 import { ActorType, Prisma, RequestStatus } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
@@ -10,7 +11,11 @@ type Transaction = Prisma.TransactionClient;
 export class RequestSubmissionService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService, @Inject(RequestLinePreparationService) private readonly lines: RequestLinePreparationService, @Optional() @Inject(NotificationService) private readonly notifications?: NotificationService) {}
 
-  private async transition(tx: Transaction, input: { requestId: string; actorUserId: string; expectedStatus: RequestStatus; expectedRowVersion?: number; action: string; preserveSubmittedAt: boolean }) {
+  private async transition(tx: Transaction, input: { operationId?: string; requestId: string; actorUserId: string; expectedStatus: RequestStatus; expectedRowVersion?: number; action: string; preserveSubmittedAt: boolean }) {
+    const { operationId, requestId, action, expectedRowVersion, actorUserId } = input;
+    if (operationId && expectedRowVersion === undefined) throw new BadRequestException("Missing cart version.");
+    const receipt = operationId ? cartReceipt(actorUserId, operationId, { requestId, action, expectedRowVersion }) : null;
+    if (await receipt?.read(tx)) return tx.requestRecord.findUniqueOrThrow({ where: { id: requestId } });
     const request = await tx.requestRecord.findUnique({ where: { id: input.requestId } });
     if (!request || request.status !== input.expectedStatus || (input.preserveSubmittedAt && !request.submittedAt) || (!input.preserveSubmittedAt && request.submittedAt)) {
       throw new BadRequestException("Request is not eligible for this submission transition.");
@@ -27,20 +32,21 @@ export class RequestSubmissionService {
     if (claimed.count !== 1) throw new ConflictException("Request submission was changed concurrently; retry with fresh state.");
     await tx.requestStatusHistory.create({ data: { requestId: request.id, actorType: ActorType.user, actorUserId: input.actorUserId, fromStatus: input.expectedStatus, toStatus: RequestStatus.pending_approval, occurredAt } });
     await tx.auditLog.create({ data: { actorType: ActorType.user, actorUserId: input.actorUserId, entityType: "request", entityId: request.id, action: input.action, beforeData: { status: input.expectedStatus, submittedAt: request.submittedAt?.toISOString() ?? null, snapshots: snapshotChanges.map((change) => ({ id: change.id, snapshot: change.before })) }, afterData: { status: RequestStatus.pending_approval, submittedAt: request.submittedAt?.toISOString() ?? occurredAt.toISOString(), snapshots: snapshotChanges.map((change) => ({ id: change.id, snapshot: change.after })) }, occurredAt } });
+    await receipt?.save(tx, { requestId, rowVersion: request.rowVersion + 1, lineId: null, firstLineSaved: false });
     await this.notifications?.pendingApprovalInTransaction(tx, request.id, occurredAt);
     return tx.requestRecord.findUniqueOrThrow({ where: { id: request.id } });
   }
 
-  async submitFirstTime(requestId: string, actorUserId: string, expectedRowVersion?: number) {
+  async submitFirstTime(requestId: string, actorUserId: string, expectedRowVersion?: number, operationId?: string) {
     return this.prisma.$transaction(
-      (tx) => this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.draft, action: "first_submitted", preserveSubmittedAt: false }),
+      (tx) => this.transition(tx, { operationId, requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.draft, action: "first_submitted", preserveSubmittedAt: false }),
       { maxWait: 10_000, timeout: 60_000 },
     );
   }
 
-  async resubmitReturned(requestId: string, actorUserId: string, expectedRowVersion?: number) {
+  async resubmitReturned(requestId: string, actorUserId: string, expectedRowVersion?: number, operationId?: string) {
     return this.prisma.$transaction(
-      (tx) => this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.returned, action: "returned_request_resubmitted", preserveSubmittedAt: true }),
+      (tx) => this.transition(tx, { operationId, requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.returned, action: "returned_request_resubmitted", preserveSubmittedAt: true }),
       { maxWait: 10_000, timeout: 60_000 },
     );
   }

@@ -1,3 +1,4 @@
+import { workspaceFetch } from "../workspace-store";
 import { notifyApiAccess } from "../session-events";
 
 export class ItemSetupApiError extends Error {
@@ -7,7 +8,7 @@ export class ItemSetupApiError extends Error {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await workspaceFetch(path, {
     cache: "no-store",
     credentials: "same-origin",
     ...init,

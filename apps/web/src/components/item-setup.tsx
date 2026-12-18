@@ -126,7 +126,8 @@ const ready = (item: Item) =>
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : "HTTP error";
 
-export function ItemSetupWorkspace({ online }: { online: boolean }) {
+export function ItemSetupWorkspace({ online, cached }: { online: boolean; cached?: boolean }) {
+  const readable = online || cached;
   const { t, i18n } = useTranslation();
   const [step, setStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -164,7 +165,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
   if (step === 2 && branchId) params.set("branchId", branchId);
   type Result = { data: Item[]; total: number };
   const list = usePageData<Result>(step === 2 ? "catalog" : "master",
-    online && (step === 0 || (step === 2 && branchId)) ? root + "/items?" + params : null);
+    readable && (step === 0 || (step === 2 && branchId)) ? root + "/items?" + params : null);
   const selected = usePageData<Result>("master", online && step === 1 && supplierItemId
     ? root + "/items?itemId=" + encodeURIComponent(supplierItemId) : null);
   const selection = usePageData<string[]>("catalog", online && branchId && step === 2
@@ -327,7 +328,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
           </Step>
         ))}
       </Stepper>
-      {!online && (
+      {!online && !cached && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           {t("itemsOffline")}
         </Alert>
@@ -413,7 +414,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                           </TableCell>
                           <TableCell>
                             <Tooltip title={t("manage")}><span><IconButton color="primary" aria-label={t("manage")} disabled={!online || busy || loading} onClick={() => setEditing(item)}><EditIcon /></IconButton></span></Tooltip>
-                            <Tooltip title={t("setup.purchaseHistory")}><span><IconButton color="primary" aria-label={t("setup.purchaseHistory")} disabled={!online || busy || loading} onClick={() => setHistoryItem(item)}><HistoryIcon /></IconButton></span></Tooltip>
+                            <Tooltip title={t("setup.purchaseHistory")}><span><IconButton color="primary" aria-label={t("setup.purchaseHistory")} disabled={!readable || busy || loading} onClick={() => setHistoryItem(item)}><HistoryIcon /></IconButton></span></Tooltip>
                             <Tooltip title={t("setup.linkSupplier")}><span><IconButton color="primary" aria-label={t("setup.linkSupplier")} disabled={!online || busy || loading} onClick={() => {
                               setSupplierItemId(item.id);
                               changeStep(1);
@@ -648,7 +649,7 @@ export function ItemSetupWorkspace({ online }: { online: boolean }) {
                   key={historyItem.id}
                   itemId={historyItem.id}
                   itemLabel={name(historyItem)}
-                  online={online}
+                  online={!!readable}
                   version={supplierHistoryVersion}
                 />
               </DialogContent>

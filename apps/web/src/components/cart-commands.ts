@@ -1,0 +1,77 @@
+import type { BranchNames } from "../branch-name";
+export type ApiError = Error & { status?: number };
+export type Branch = BranchNames & { id: string; code: string };
+export type CatalogItem = { localImage?: string; units?: ItemUnit[]; branchItemId: string; sku: string; barcode: string | null; imageAvailable: boolean; imageUrl: string | null; categoryId: string; nameAr: string; nameEn: string; nameUr: string; baseUnit: { code: string; nameAr: string; nameEn: string } | null };
+export type CatalogPage = { page: number; pageSize: number; total: number; data: CatalogItem[] };
+export type ItemUnit = { id: string; code: string; nameAr: string; nameEn: string; isBaseUnit: boolean };
+export type RequestLine = { units?: ItemUnit[]; id: string; branchItemId: string; itemId: string; itemUnitId: string; item: { nameAr: string; nameEn: string; nameUr: string }; sku: string; unit: { code: string; nameAr: string; nameEn: string }; requestedQuantity: string; lineStatus: "active" | "excluded"; addedAfterFirstSubmission: boolean };
+export type RequestDetail = { id: string; decisionReason?: string | null; requestNumber: string; branch: Branch; status: "draft" | "returned" | "pending_approval" | "ready" | "approved" | "rejected" | "cancelled" | "sent_to_warehouse" | "preparing" | "dispatched" | "completed"; rowVersion: number; submittedAt: string | null; items: RequestLine[] };
+
+export type Command = { key: string; kind: "add" | "edit" | "remove"; line: RequestLine };
+export type Queue = { submitKey?: string; base: RequestDetail | null; branch: Branch | null; pending: Command[] };
+type Delta = { id: string; rowVersion: number; changedLineId: string };
+export type Reply = (RequestDetail & { firstLineSaved?: boolean }) | Delta;
+export type Send = (path: string, method: "POST" | "PATCH" | "DELETE", body: unknown, key: string) => Promise<Reply>;
+
+function apply(cart: RequestDetail, command: Command, changedLineId?: string): RequestDetail {
+  const { kind, line } = command;
+  const index = cart.items.findIndex(x => x.lineStatus === "active" && x.branchItemId === line.branchItemId);
+  const items = cart.items.slice();
+  if (kind === "remove") {
+    if (index >= 0) items.splice(index, 1);
+  } else {
+    const previous = items[index];
+    const updated = { ...line, id: changedLineId ?? previous?.id ?? line.id,
+      addedAfterFirstSubmission: previous?.addedAfterFirstSubmission ?? cart.status === "returned" };
+    if (index < 0) items.push(updated);
+    else items[index] = updated;
+  }
+  return { ...cart, items };
+}
+
+export function project(q: Queue): RequestDetail | null {
+  if (!q.pending.length || !q.branch) return q.base;
+  const start: RequestDetail = q.base ?? { id: "", branch: q.branch, status: "draft",
+    requestNumber: "", rowVersion: 0, submittedAt: null, items: [] };
+  return q.pending.reduce((cart, op) => apply(cart, op), start);
+}
+
+export async function sendHead(q: Queue, send: Send) {
+  const op = q.pending[0]!;
+  const { branchItemId, itemUnitId, requestedQuantity } = op.line;
+  const data = { branchItemId, itemUnitId, requestedQuantity };
+  const request = q.base;
+  if (!request) {
+    return send("/api/v1/requisitions", "POST", { branchId: q.branch!.id, firstLine: data }, op.key);
+  }
+  const root = "/api/v1/requisitions/" + request.id;
+  const body = { ...data, expectedRowVersion: request.rowVersion };
+  if (op.kind === "add") {
+    return send(root + (request.status === "returned" ? "/returned-items" : "/items"), "POST", body, op.key);
+  }
+  // A queued edit may refer to a line whose real ID only just arrived.
+  const target = request.items.find(x => x.lineStatus === "active" && x.branchItemId === branchItemId);
+  if (!target) throw Object.assign(new Error("Cart changed"), { status: 409 });
+  const path = root + "/items/" + target.id;
+  return op.kind === "edit" ? send(path, "PATCH", body, op.key)
+    : send(path + "?expectedRowVersion=" + request.rowVersion, "DELETE", undefined, op.key);
+}
+
+export function acknowledge(q: Queue, reply: Reply): Queue {
+  const [head, ...rest] = q.pending;
+  if (!head || !reply?.id || !Number.isInteger(reply.rowVersion)) throw new Error("Invalid cart response");
+  if ("changedLineId" in reply) {
+    if (!q.base || q.base.id !== reply.id || reply.rowVersion !== q.base.rowVersion + 1 || !reply.changedLineId) {
+      throw Object.assign(new Error("Cart changed"), { status: 409 });
+    }
+    return { ...q, base: { ...apply(q.base, head, reply.changedLineId), rowVersion: reply.rowVersion }, pending: rest };
+  }
+  if (reply.branch.id !== q.branch?.id || !["draft","returned"].includes(reply.status)) {
+    throw Object.assign(new Error("Cart changed"), { status: 409 });
+  }
+  // The server located an existing draft. Persist the second step before sending it.
+  const resume = !q.base && reply.firstLineSaved === false;
+  const matching = reply.items.find(x => x.branchItemId === head.line.branchItemId && x.lineStatus === "active");
+  if (matching && head.line.units) matching.units = head.line.units;
+  return { ...q, base: reply, branch: reply.branch, pending: resume ? [{ ...head, key: crypto.randomUUID() }, ...rest] : rest };
+}

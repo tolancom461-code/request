@@ -2,6 +2,8 @@ import { useEffect, useState, useContext } from "react";
 import { QueryClient, QueryClientContext, useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { Box, LinearProgress, Pagination, Typography } from "@mui/material";
 import { useTranslation } from "react-i18next";
+import { useLiveQuery } from "dexie-react-hooks";
+import { cachedPage, current, workspaceFetch } from "./workspace-store";
 import { notifyApiAccess } from "./session-events";
 
 export const PAGE_SIZE = 15;
@@ -48,11 +50,21 @@ function usePageClient(key: string | null) {
 export function usePageData<T>(area: Area, path: string | null, revision = 0, enabled = true) {
   const local = usePageClient(path);
   const [fresh, retain] = seconds[area];
+  // Paint previously opened pages while TanStack refreshes them. Never show a
+  // previous URL's data (or a cached page following a server-side denial).
+  const scope = current.scope;
+  const saved = useLiveQuery(async () => {
+    if (!scope || !path || !enabled || !current.connected) return;
+    const page = await cachedPage(scope,path);
+    if (!page) return;
+    try { return {scope,path,data:JSON.parse(page.json) as T}; } catch { return; }
+  },[scope,path,enabled]);
+  const preview = saved && saved.scope === scope && saved.path === path ? saved.data : undefined;
   const result = useQuery<T>({
-    queryKey: [area, path, revision], enabled: enabled && !!path, retry: false,
+    queryKey: [area, path, revision], enabled: enabled && !!path, retry: false, networkMode: "always",
     staleTime: fresh * 1000, gcTime: retain * 1000,
     queryFn: async ({ signal }) => {
-      const res = await fetch(path!, { signal, cache: "no-store", credentials: "same-origin" });
+      const res = await workspaceFetch(path!, { signal, cache: "no-store", credentials: "same-origin" });
       const body = await res.json().catch(() => null);
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       notifyApiAccess(res.status, body);
@@ -60,8 +72,8 @@ export function usePageData<T>(area: Area, path: string | null, revision = 0, en
       return body;
     },
   }, local);
-  return { data: path && !result.error ? result.data : undefined, error: result.error?.message,
-    loading: result.isLoading, fetching: result.isFetching, refresh: result.refetch };
+  return { data: path && !result.error ? result.data ?? preview : undefined, error: result.error?.message,
+    loading: result.isLoading && preview === undefined, fetching: result.isFetching, refresh: result.refetch };
 }
 
 export function PageNav({ page, total, onChange, size = PAGE_SIZE }: {
@@ -85,10 +97,10 @@ export function useCatalog<T extends { data: unknown[]; total: number }>(url: st
   const local = usePageClient(url);
   return useInfiniteQuery({
     queryKey: [area, url, "scroll"],
-    initialPageParam: 1, enabled: Boolean(url), retry: false,
+    initialPageParam: 1, enabled: Boolean(url), retry: false, networkMode: "always",
     staleTime: seconds[area][0] * 1000, gcTime: seconds[area][1] * 1000,
     queryFn: async ({ pageParam, signal }): Promise<T> => {
-      const res = await fetch(url + "&page=" + pageParam, { signal, cache: "no-store", credentials: "same-origin" });
+      const res = await workspaceFetch(url + "&page=" + pageParam, { signal, cache: "no-store", credentials: "same-origin" });
       const body = await res.json();
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       notifyApiAccess(res.status, body);

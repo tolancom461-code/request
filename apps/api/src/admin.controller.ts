@@ -51,25 +51,25 @@ export class AdminController {
     return this.admin.saveBranchPos(this.id(id), input, this.actor(request));
   }
   @Get("branches/:id") branch(@Param("id") id: string) { return this.admin.getBranch(this.id(id)); }
-  @Patch("branches/:id") updateBranch(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateBranch(this.id(id), nonEmptyPatch(branchSchema.shape).parse(body), this.actor(request)); }
+  @Patch("branches/:id") updateBranch(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateBranch(this.id(id), nonEmptyPatch(branchSchema.shape).parse(body), this.actor(request), z.object({ offlineBefore: branchSchema.extend({status: recordStatus}).optional() }).parse(body).offlineBefore); }
   @Post("branches/:id/status") branchStatus(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.setBranchStatus(this.id(id), statusSchema.parse(body), this.actor(request)); }
 
   @Get("suppliers") suppliers(@Query() query: unknown) { return this.admin.listSuppliers(this.query(query)); }
   @Post("suppliers") createSupplier(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createSupplier(supplierSchema.parse(body), this.actor(request)); }
   @Get("suppliers/:id") supplier(@Param("id") id: string) { return this.admin.getSupplier(this.id(id)); }
-  @Patch("suppliers/:id") updateSupplier(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateSupplier(this.id(id), nonEmptyPatch(supplierSchema.shape).parse(body), this.actor(request)); }
+  @Patch("suppliers/:id") updateSupplier(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateSupplier(this.id(id), nonEmptyPatch(supplierSchema.shape).parse(body), this.actor(request), z.object({ offlineBefore: supplierSchema.extend({status: recordStatus}).optional() }).parse(body).offlineBefore); }
   @Post("suppliers/:id/status") supplierStatus(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.setSupplierStatus(this.id(id), statusSchema.parse(body), this.actor(request)); }
 
   @Get("units") units(@Query() query: unknown) { return this.admin.listUnits(this.query(query)); }
   @Post("units") createUnit(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createUnit(unitSchema.parse(body), this.actor(request)); }
   @Get("units/:id") unit(@Param("id") id: string) { return this.admin.getUnit(this.id(id)); }
-  @Patch("units/:id") updateUnit(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateUnit(this.id(id), nonEmptyPatch(unitSchema.shape).parse(body), this.actor(request)); }
+  @Patch("units/:id") updateUnit(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateUnit(this.id(id), nonEmptyPatch(unitSchema.shape).parse(body), this.actor(request), z.object({ offlineBefore: unitSchema.extend({status: recordStatus}).optional() }).parse(body).offlineBefore); }
   @Post("units/:id/status") unitStatus(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.setUnitStatus(this.id(id), statusSchema.parse(body), this.actor(request)); }
 
   @Get("categories") categories(@Query() query: unknown) { return this.admin.listCategories(this.query(query)); }
   @Post("categories") createCategory(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createCategory(categorySchema.parse(body), this.actor(request)); }
   @Get("categories/:id") category(@Param("id") id: string) { return this.admin.getCategory(this.id(id)); }
-  @Patch("categories/:id") updateCategory(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateCategory(this.id(id), nonEmptyPatch(categorySchema.shape).parse(body), this.actor(request)); }
+  @Patch("categories/:id") updateCategory(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateCategory(this.id(id), nonEmptyPatch(categorySchema.shape).parse(body), this.actor(request), z.object({ offlineBefore: categorySchema.extend({status: recordStatus}).optional() }).parse(body).offlineBefore); }
   @Post("categories/:id/status") categoryStatus(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.setCategoryStatus(this.id(id), statusSchema.parse(body), this.actor(request)); }
 
   @Get("users") users(@Query() query: unknown) { return this.admin.listUsers(this.query(query)); }

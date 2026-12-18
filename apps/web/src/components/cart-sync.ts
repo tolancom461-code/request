@@ -1,90 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { CART_DRAINED, CART_PREFIX } from "../cart-storage";
-import type { BranchNames } from "../branch-name";
-export type ApiError = Error & { status?: number };
-export type Branch = BranchNames & { id: string; code: string };
-export type CatalogItem = { units?: ItemUnit[]; branchItemId: string; sku: string; barcode: string | null; imageAvailable: boolean; imageUrl: string | null; categoryId: string; nameAr: string; nameEn: string; nameUr: string; baseUnit: { code: string; nameAr: string; nameEn: string } | null };
-export type CatalogPage = { page: number; pageSize: number; total: number; data: CatalogItem[] };
-export type ItemUnit = { id: string; code: string; nameAr: string; nameEn: string; isBaseUnit: boolean };
-export type RequestLine = { units?: ItemUnit[]; id: string; branchItemId: string; itemId: string; itemUnitId: string; item: { nameAr: string; nameEn: string; nameUr: string }; sku: string; unit: { code: string; nameAr: string; nameEn: string }; requestedQuantity: string; lineStatus: "active" | "excluded"; addedAfterFirstSubmission: boolean };
-export type RequestDetail = { id: string; decisionReason?: string | null; requestNumber: string; branch: Branch; status: "draft" | "returned" | "pending_approval" | "ready" | "approved" | "rejected" | "cancelled" | "sent_to_warehouse" | "preparing" | "dispatched" | "completed"; rowVersion: number; submittedAt: string | null; items: RequestLine[] };
+import { CART_DRAINED, CART_PREFIX, CART_UPDATED } from "../cart-storage";
+import { requestStorageOnce } from "../offline-db";
+import { saveDraft } from "../branch-cache";
+import { acknowledge, project, sendHead, type ApiError, type Branch, type Command,
+  type ItemUnit, type Queue, type RequestDetail, type RequestLine, type Send } from "./cart-commands";
+export * from "./cart-commands";
 
-type Command = { key: string; kind: "add" | "edit" | "remove"; line: RequestLine };
-type Queue = { base: RequestDetail | null; branch: Branch | null; pending: Command[] };
-type Delta = { id: string; rowVersion: number; changedLineId: string };
-type Reply = (RequestDetail & { firstLineSaved?: boolean }) | Delta;
-type Send = (path: string, method: "POST" | "PATCH" | "DELETE", body: unknown, key: string) => Promise<Reply>;
 type Failure = { message: string; status: number };
 const empty: Queue = { base: null, branch: null, pending: [] };
 
-function apply(cart: RequestDetail, command: Command, changedLineId?: string): RequestDetail {
-  const { kind, line } = command;
-  const index = cart.items.findIndex(x => x.lineStatus === "active" && x.branchItemId === line.branchItemId);
-  const items = cart.items.slice();
-  if (kind === "remove") {
-    if (index >= 0) items.splice(index, 1);
-  } else {
-    const previous = items[index];
-    const updated = { ...line, id: changedLineId ?? previous?.id ?? line.id,
-      addedAfterFirstSubmission: previous?.addedAfterFirstSubmission ?? cart.status === "returned" };
-    if (index < 0) items.push(updated);
-    else items[index] = updated;
-  }
-  return { ...cart, items };
-}
-
-function project(q: Queue): RequestDetail | null {
-  if (!q.pending.length || !q.branch) return q.base;
-  const start: RequestDetail = q.base ?? { id: "", branch: q.branch, status: "draft",
-    requestNumber: "", rowVersion: 0, submittedAt: null, items: [] };
-  return q.pending.reduce((cart, op) => apply(cart, op), start);
-}
-
-async function sendHead(q: Queue, send: Send) {
-  const op = q.pending[0]!;
-  const { branchItemId, itemUnitId, requestedQuantity } = op.line;
-  const data = { branchItemId, itemUnitId, requestedQuantity };
-  const request = q.base;
-  if (!request) {
-    return send("/api/v1/requisitions", "POST", { branchId: q.branch!.id, firstLine: data }, op.key);
-  }
-  const root = "/api/v1/requisitions/" + request.id;
-  const body = { ...data, expectedRowVersion: request.rowVersion };
-  if (op.kind === "add") {
-    return send(root + (request.status === "returned" ? "/returned-items" : "/items"), "POST", body, op.key);
-  }
-  // A queued edit may refer to a line whose real ID only just arrived.
-  const target = request.items.find(x => x.lineStatus === "active" && x.branchItemId === branchItemId);
-  if (!target) throw Object.assign(new Error("Cart changed"), { status: 409 });
-  const path = root + "/items/" + target.id;
-  return op.kind === "edit" ? send(path, "PATCH", body, op.key)
-    : send(path + "?expectedRowVersion=" + request.rowVersion, "DELETE", undefined, op.key);
-}
-
-function acknowledge(q: Queue, reply: Reply): Queue {
-  const [head, ...rest] = q.pending;
-  if (!head || !reply?.id || !Number.isInteger(reply.rowVersion)) throw new Error("Invalid cart response");
-  if ("changedLineId" in reply) {
-    if (!q.base || q.base.id !== reply.id || reply.rowVersion !== q.base.rowVersion + 1 || !reply.changedLineId) {
-      throw Object.assign(new Error("Cart changed"), { status: 409 });
-    }
-    return { ...q, base: { ...apply(q.base, head, reply.changedLineId), rowVersion: reply.rowVersion }, pending: rest };
-  }
-  if (reply.branch.id !== q.branch?.id || !["draft","returned"].includes(reply.status)) {
-    throw Object.assign(new Error("Cart changed"), { status: 409 });
-  }
-  // The server located an existing draft. Persist the second step before sending it.
-  const resume = !q.base && reply.firstLineSaved === false;
-  const matching = reply.items.find(x => x.branchItemId === head.line.branchItemId && x.lineStatus === "active");
-  if (matching && head.line.units) matching.units = head.line.units;
-  return { base: reply, branch: reply.branch, pending: resume ? [{ ...head, key: crypto.randomUUID() }, ...rest] : rest };
-}
-
 export const cartKey = (actor: string, branch: string) => CART_PREFIX + actor + ":" + branch;
-export function useCartSync(actor: string | undefined, online: boolean, send: Send) {
+export function useCartSync(actor: string | undefined, online: boolean, send: Send, local = false) {
+  const [submitted, setSubmitted] = useState<RequestDetail | null>(null);
+  const [storageWarning, setStorageWarning] = useState(false);
+  const mirror = (q: Queue) => {
+    if (actor && local && q.branch) {
+      void saveDraft(actor, q.branch.id, q.base).catch(() => setStorageWarning(true));
+    }
+  };
   const [queue, setQueue] = useState<Queue>(empty);
   const ref = useRef(queue);
   const raw = useRef<string | null>(null);
+  const unseenDraft = useRef<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [retry, setRetry] = useState(0);
   const attempts = useRef(0);
@@ -99,27 +36,30 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
           setFailure({ status: -2, message: "" });
           return false;
         }
-        const next = q.pending.length ? JSON.stringify(q) : null;
-        if (next) localStorage.setItem(key, next);
+        const next = q.pending.length || q.submitKey ? JSON.stringify(q) : null;
+        if (next) { localStorage.setItem(key, next); requestStorageOnce(); }
         else {
           localStorage.removeItem(key);
           // The browser only emits the native storage event in other tabs.
           if (raw.current) window.dispatchEvent(new Event(CART_DRAINED));
         }
         raw.current = next;
+        window.dispatchEvent(new Event(CART_UPDATED));
       } catch {
         setFailure({ status: -1, message: "" });
         return false;
       }
     }
+    mirror(q);
     ref.current = q;
     setQueue(q);
     return true;
   };
   const restore = (branch: Branch | null, base: RequestDetail | null = null) => {
-    if (ref.current.pending.length) return;
+    if (ref.current.pending.length || ref.current.submitKey) return;
     setFailure(null);
     raw.current = null;
+    unseenDraft.current = null;
     let q: Queue = { branch, base, pending: [] };
     if (actor && branch) {
       try {
@@ -127,22 +67,32 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
         if (stored) {
           const parsed = JSON.parse(stored) as Queue;
           if (parsed.branch?.id !== branch.id || (parsed.base && parsed.base.branch.id !== branch.id)
-            || !Array.isArray(parsed.pending) || !parsed.pending.length ||
+            || !Array.isArray(parsed.pending) || (!parsed.pending.length && !parsed.submitKey) ||
+            (parsed.submitKey && (typeof parsed.submitKey !== "string" || (!parsed.pending.length && !parsed.base))) ||
             parsed.pending.some(op => !op.line?.unit || !op.key || !["edit","add","remove"].includes(op.kind))) throw new Error();
+          if (parsed.submitKey && !local) throw new Error("Branch access required");
           q = parsed;
           raw.current = stored;
         }
       } catch { setFailure({ status: -1, message: "" }); }
     }
+    mirror(q);
     ref.current = q;
     setQueue(q);
   };
   const enqueue = (branch: Branch, kind: Command["kind"], line: RequestLine) => {
     const q = ref.current;
-    if ((failure && !transient) || (q.branch && q.branch.id !== branch.id)) return false;
+    if (q.submitKey || (failure && !transient) || (q.branch && q.branch.id !== branch.id)) return false;
     return commit({ ...q, branch, pending: [...q.pending, { key: crypto.randomUUID(), kind, line }] });
   };
+  const queueSubmit = () => {
+    const q = ref.current;
+    if (!local || q.submitKey || (failure && !transient) ||
+      !project(q)?.items.some(item => item.lineStatus === "active")) return false;
+    return commit({ ...q, submitKey: crypto.randomUUID() });
+  };
   const head = queue.pending[0];
+  const submission = !head && queue.submitKey;
   const transient = !!failure && (failure.status === 0 || failure.status >= 500 || [408,429].includes(failure.status));
   useEffect(() => {
     if (!head || !online || failure) return;
@@ -150,6 +100,13 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
     const snapshot = ref.current;
     void sendHead(snapshot, sender.current).then(reply => {
       if (!active || ref.current.pending[0]?.key !== head.key) return;
+      // Do not merge or submit unseen lines if a different device created a draft.
+      if (local && !snapshot.base && "branch" in reply && reply.firstLineSaved === false &&
+        reply.branch.id === snapshot.branch?.id && reply.items.some(item => item.lineStatus === "active")) {
+        unseenDraft.current = reply.id;
+        setFailure({ message: "Cart changed", status: 409 });
+        return;
+      }
       if (commit(acknowledge(ref.current, reply))) attempts.current = 0;
     }).catch((error: ApiError) => {
       if (active) setFailure({ message: error.message, status: error.status ?? 0 });
@@ -157,12 +114,39 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
     return () => { active = false; };
   }, [head, online, failure, retry]);
 
+  useEffect(() => {
+    if (!submission || !online || failure) return;
+    const request = ref.current.base;
+    if (!request) return;
+    let active = true;
+    const action = request.status === "returned" ? "resubmit" : "submit";
+    void sender.current("/api/v1/requisitions/" + request.id + "/" + action, "POST",
+      { expectedRowVersion: request.rowVersion }, submission).then(reply => {
+      if (!active || ref.current.submitKey !== submission) return;
+      if (!("branch" in reply) || reply.id !== request.id || reply.branch.id !== request.branch.id ||
+        reply.rowVersion <= request.rowVersion || reply.status === "draft") {
+        throw Object.assign(new Error("Submission not confirmed"), { status: 409 });
+      }
+      if (commit({ branch: request.branch, base: null, pending: [] })) {
+        attempts.current = 0;
+        setSubmitted(reply);
+      }
+    }).catch((error: ApiError) => {
+      if (active) setFailure({ message: error.message, status: error.status ?? 0 });
+    });
+    return () => { active = false; };
+  }, [submission, online, failure, retry]);
+
   const retryNow = () => { setFailure(null); setRetry(x => x + 1); };
   useEffect(() => {
-    if (!online || !transient || !head || attempts.current >= 5) return;
-    const timer = window.setTimeout(() => { attempts.current++; retryNow(); }, 1000 * 2 ** attempts.current);
+    if (!online || !transient || (!head && !submission) || (!local && attempts.current >= 5)) return;
+    const timer = window.setTimeout(() => { attempts.current++; retryNow(); }, 1000 * 2 ** Math.min(5, attempts.current));
     return () => window.clearTimeout(timer);
-  }, [online, transient, head, retry]);
+  }, [online, transient, head, submission, retry, local]);
+
+  useEffect(() => {
+    if (online && local && transient) retryNow();
+  }, [online]);
 
   const correct = (quantity: string, unit: ItemUnit) => {
     if (failure?.status !== 400 || !head || head.kind === "remove") return;
@@ -172,10 +156,13 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
   };
   const discard = async (read: (id: string) => Promise<RequestDetail>) => {
     const q = ref.current;
-    const current = q.base ? await read(q.base.id) : null;
+    const id = q.base?.id ?? unseenDraft.current;
+    const current = id && failure?.status !== 404 ? await read(id) : null;
+    unseenDraft.current = null;
     const base = current && ["draft","returned"].includes(current.status) ? current : null;
     if (commit({ branch: q.branch, base, pending: [] })) setFailure(null);
   };
-  return { request: project(queue), pending: queue.pending.length, failure, transient, retryNow,
-    enqueue, restore, discard, correct, canCorrect: failure?.status === 400 && head?.kind !== "remove", failedLine: head?.line };
+  return { queueSubmit, submitting: !!queue.submitKey, submitted, storageWarning,
+    request: project(queue), pending: queue.pending.length + Number(!!queue.submitKey), failure, transient, retryNow,
+    enqueue, restore, discard, correct, canCorrect: failure?.status === 400 && !!head && head.kind !== "remove", failedLine: head?.line };
 }

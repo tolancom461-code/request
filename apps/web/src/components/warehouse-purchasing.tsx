@@ -1,3 +1,4 @@
+import { Queued } from "../workspace-store";
 import { supplierDisplayCode } from "../request-display";
 import { HelpButton } from "./foundation";
 import { useEffect, useState } from "react";
@@ -225,6 +226,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
         : { expectedRevision }));
       setIssueOpen(false);
     } catch (caught) {
+      if (caught instanceof Queued) { setIssueOpen(false); return; }
       const status = (caught as { status?: number })?.status;
       setError({ message: caught instanceof Error ? caught.message : "", conflict: status === 409 });
       setIssueOpen(false);
@@ -260,6 +262,7 @@ export function WarehousePurchasing({ requestId, requestNumber, permissions, api
       }));
       setReceipt(null);
     } catch (caught) {
+      if (caught instanceof Queued) { setReceipt(null); return; }
       const status = (caught as { status?: number })?.status;
       if (status === undefined || status >= 500) {
         setReceipt({ ...receipt, uncertain: true });

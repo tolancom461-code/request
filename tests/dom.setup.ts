@@ -1,3 +1,4 @@
+import "../apps/web/test/idb";
 import { clearPages } from "../apps/web/src/data-pages";
 import { afterEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";

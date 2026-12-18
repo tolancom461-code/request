@@ -425,6 +425,23 @@ for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale
 
 const cartText = {
   ar: {
+    offlineWorkspace: "تعرض الصفحات المحفوظة على الجهاز. تُرسل العمليات المعلّقة عند عودة الاتصال وفتح التطبيق بهذا الحساب.",
+    offlineMissing: "هذه الصفحة غير محفوظة على الجهاز. افتحها عند توفر الاتصال.",
+    liveRequired: "تحتاج هذه العملية إلى اتصال بالخادم.",
+    alreadyQueued: "توجد عملية معلّقة لهذا السجل. انتظر المزامنة أو راجع قائمة الانتظار.",
+    reviewPending: "عمليات تحتاج مراجعة",
+    pendingList: "العمليات المعلّقة",
+    offlineConflict: "لم يؤكد الخادم التغيير. راجع السجل الحالي قبل إعادة إدخاله.",
+    discardLocal: "تجاهل النسخة المحلية",
+    confirmDiscard: "تأكيد تجاهل هذه العملية فقط",
+    cartSynced: "تمت المزامنة",
+    cartLocal: "محفوظ على الجهاز",
+    queuedSubmit: "الطلب بانتظار تأكيد الإرسال. لم يتأكد وصوله إلى المدير بعد.",
+    queuedNotice: "سيُرسل الطلب تلقائيًا بعد مزامنة السلة والتحقق من صلاحياتك. سيتوقف تعديل السلة بعد التأكيد.",
+    localMode: "تعمل الآن على الجهاز. ستتم المزامنة تلقائيًا عند عودة الاتصال وفتح التطبيق.",
+    catalogNotReady: "تعذّر فتح أصناف الفرع. اتصل بالإنترنت لإكمال التهيئة.",
+    cacheStorage: "تعذّر حفظ نسخة الأصناف على الجهاز. تحقق من مساحة التخزين.",
+    cachePhotos: "بعض الصور غير متاحة دون اتصال. يمكنك الطلب بالاسم.",
     cartSaving: "جارٍ الحفظ", cartSaved: "محفوظ", cartWaiting: "بانتظار الاتصال", cartSyncFailed: "تعذر الحفظ",
     cartRetry: "إعادة المحاولة", cartRevert: "العودة لآخر حفظ",
     cartRevertNotice: "سيتم تجاهل التغييرات المحلية المعلّقة وعددها {{count}} واستعادة السلة من الخادم. لن تُحذف البنود المحفوظة.",
@@ -434,6 +451,23 @@ const cartText = {
     cartNetwork: "لم يصل تأكيد الحفظ. احتفظنا بالتغييرات على الجهاز.",
   },
   en: {
+    offlineWorkspace: "Showing cached pages. Pending changes sync when online with the app open under this account.",
+    offlineMissing: "This page is unavailable on this device. Open it while connected.",
+    liveRequired: "This operation requires a connection.",
+    alreadyQueued: "Another change is pending for this record. Check the queue before continuing.",
+    reviewPending: "Review needed",
+    pendingList: "Pending changes",
+    offlineConflict: "Change not confirmed. Review the current record before entering it again.",
+    discardLocal: "Discard local copy",
+    confirmDiscard: "Confirm discard of this operation only",
+    cartSynced: "Synced",
+    cartLocal: "Saved on device",
+    queuedSubmit: "Waiting for submission confirmation. Delivery to the manager is not yet confirmed.",
+    queuedNotice: "The order will be sent automatically after cart sync and access checks. Confirming locks the cart.",
+    localMode: "Working locally. Sync resumes when online with the app open.",
+    catalogNotReady: "Branch catalog unavailable. Connect to complete setup.",
+    cacheStorage: "Cannot save the offline catalog. Check device storage.",
+    cachePhotos: "Some photos are unavailable offline. You can still order by name.",
     cartSaving: "Saving", cartSaved: "Saved", cartWaiting: "Waiting for connection", cartSyncFailed: "Save failed",
     cartRetry: "Retry", cartRevert: "Restore saved cart",
     cartRevertNotice: "Discard {{count}} pending local changes and restore the cart from the server? Saved lines will be kept.",
@@ -443,6 +477,23 @@ const cartText = {
     cartNetwork: "Save not confirmed. Changes are kept on this device.",
   },
   ur: {
+    offlineWorkspace: "محفوظ صفحات دکھائے جا رہے ہیں۔ رابطہ بحال ہونے پر اسی اکاؤنٹ میں ایپ کھلی ہو تو تبدیلیاں بھیجی جائیں گی۔",
+    offlineMissing: "یہ صفحہ محفوظ نہیں ہے۔ انٹرنیٹ کے ساتھ اسے کھولیں۔",
+    liveRequired: "اس کام کے لیے انٹرنیٹ ضروری ہے۔",
+    alreadyQueued: "اس ریکارڈ کی تبدیلی زیر التوا ہے۔ پہلے فہرست کا جائزہ لیں۔",
+    reviewPending: "جائزہ درکار ہے",
+    pendingList: "زیر التوا تبدیلیاں",
+    offlineConflict: "تبدیلی کی تصدیق نہیں ہوئی۔ دوبارہ اندراج سے پہلے ریکارڈ کا جائزہ لیں۔",
+    discardLocal: "مقامی نقل ہٹائیں",
+    confirmDiscard: "صرف یہ تبدیلی ہٹانے کی تصدیق کریں",
+    cartSynced: "مطابقت مکمل",
+    cartLocal: "ڈیوائس پر محفوظ",
+    queuedSubmit: "درخواست بھیجنے کی تصدیق کا انتظار ہے۔ مینیجر کو وصولی کی تصدیق نہیں ہوئی۔",
+    queuedNotice: "کارٹ اور اجازتوں کی جانچ کے بعد درخواست خود بخود بھیجی جائے گی۔ تصدیق کے بعد تبدیلی ممکن نہیں۔",
+    localMode: "مقامی طور پر کام جاری ہے۔ انٹرنیٹ بحال ہونے پر ایپ کھلی ہو تو ڈیٹا بھیجا جائے گا۔",
+    catalogNotReady: "برانچ کی فہرست دستیاب نہیں۔ سیٹ اپ کے لیے رابطہ بحال کریں۔",
+    cacheStorage: "فہرست محفوظ نہیں ہوئی۔ ڈیوائس کی جگہ چیک کریں۔",
+    cachePhotos: "کچھ تصاویر آف لائن دستیاب نہیں ہیں۔ نام کے ذریعے آرڈر کریں۔",
     cartSaving: "محفوظ ہو رہا ہے", cartSaved: "محفوظ", cartWaiting: "کنکشن کا انتظار", cartSyncFailed: "محفوظ نہیں ہوا",
     cartRetry: "دوبارہ کوشش کریں", cartRevert: "محفوظ ٹوکری بحال کریں",
     cartRevertNotice: "کیا {{count}} مقامی تبدیلیاں مسترد کر کے سرور سے ٹوکری بحال کریں؟ محفوظ اشیا برقرار رہیں گی۔",
@@ -453,6 +504,108 @@ const cartText = {
   },
 };
 for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, cartText[locale]);
+
+const backupText = {
+  "backupTitle": [
+    "نسخ العمليات المعلّقة",
+    "Pending operations backup",
+    "زیر التوا کارروائیوں کا بیک اپ"
+  ],
+  "backupCount": [
+    "عدد العمليات على الجهاز",
+    "Pending operations on device",
+    "ڈیوائس پر زیر التوا کارروائیاں"
+  ],
+  "backupHint": [
+    "اختر عبارة سرية مستقلة واحتفظ بها للاستعادة. لن يستطيع روم استرجاعها. في الأجهزة الداعمة يتحدّث الملف تلقائيًا أثناء تشغيل التطبيق ويُحذف عند خلوّ القائمة.",
+    "Keep a separate passphrase for recovery. ROM cannot recover it. On supported devices the automatic file updates while the app is open and is removed when the queue empties.",
+    "بحالی کے لیے الگ خفیہ عبارت محفوظ رکھیں۔ روم اسے واپس نہیں لا سکتا۔ معاون آلات پر ایپ کھلی ہونے سے فائل خود اپ ڈیٹ اور قطار خالی ہونے پر حذف ہو جاتی ہے۔"
+  ],
+  "backupPhrase": [
+    "عبارة تشفير النسخة (12 حرفًا على الأقل)",
+    "Backup passphrase (12 characters minimum)",
+    "خفیہ عبارت (کم از کم 12 حروف)"
+  ],
+  "backupRepeat": [
+    "تأكيد العبارة عند إنشاء نسخة",
+    "Confirm passphrase when creating a backup",
+    "بیک اپ بناتے وقت عبارت کی تصدیق کریں"
+  ],
+  "backupAuto": [
+    "اختيار مجلد وتفعيل النسخ التلقائي",
+    "Choose folder and enable automatic backup",
+    "فولڈر منتخب کر کے خودکار بیک اپ فعال کریں"
+  ],
+  "backupManual": [
+    "حفظ نسخة مشفّرة يدويًا",
+    "Save encrypted copy manually",
+    "دستی طور پر محفوظ بیک اپ بنائیں"
+  ],
+  "backupManualHint": [
+    "النسخة اليدوية لا تتحدّث تلقائيًا. احذفها بنفسك بعد التأكد من مزامنة كل العمليات.",
+    "Manual copies do not update automatically. Delete them yourself after verifying all operations have synced.",
+    "دستی فائل خود اپ ڈیٹ نہیں ہوتی۔ تمام کارروائیوں کی تصدیق کے بعد خود حذف کریں۔"
+  ],
+  "backupPermission": [
+    "توقف النسخ التلقائي. أعد منح روم إذن الوصول للمجلد.",
+    "Automatic backup paused. Grant folder access again.",
+    "خودکار بیک اپ رکا ہوا ہے۔ فولڈر کی اجازت دوبارہ دیں۔"
+  ],
+  "backupSaved": [
+    "آخر نسخة تلقائية",
+    "Last automatic copy",
+    "آخری خودکار بیک اپ"
+  ],
+  "backupGrant": [
+    "السماح بالوصول للمجلد",
+    "Grant folder access",
+    "فولڈر تک رسائی دیں"
+  ],
+  "backupFailed": [
+    "تعذر إتمام العملية. تحقق من الملف وعبارة التشفير والحساب وصلاحية المجلد. احتفظ بأي نسخة سابقة.",
+    "Could not complete the operation. Check the file, passphrase, account and folder access. Keep any earlier copy.",
+    "کارروائی ناکام ہوئی۔ فائل، خفیہ عبارت، اکاؤنٹ اور فولڈر کی اجازت چیک کریں۔ پچھلی فائل رکھیں۔"
+  ],
+  "backupEmpty": [
+    "لا توجد عمليات معلّقة.",
+    "No pending operations.",
+    "کوئی کارروائی زیر التوا نہیں۔"
+  ],
+  "backupCheck": [
+    "تأكد من حفظ الملف في جهازك قبل مسح أي بيانات.",
+    "Check that the file was saved before clearing any data.",
+    "ڈیٹا صاف کرنے سے پہلے فائل چیک کریں۔"
+  ],
+  "backupStop": [
+    "إيقاف النسخ مع إبقاء الملف للحذف اليدوي",
+    "Stop backup and keep the file for manual deletion",
+    "بیک اپ روکیں اور فائل دستی حذف کے لیے رکھیں"
+  ],
+  "backupRestoreHint": [
+    "للاستعادة، اتصل بالإنترنت بالحساب نفسه بعد خلو القائمة، وأدخل عبارة النسخة في الحقل الأول واختر ملفها.",
+    "To restore, connect with the same account and an empty queue. Enter the original passphrase in the first field and choose the file.",
+    "بحالی کے لیے اسی اکاؤنٹ، خالی قطار اور انٹرنیٹ کے ساتھ پہلے خانے میں اصل خفیہ عبارت ڈالیں اور فائل منتخب کریں۔"
+  ],
+  "backupOpen": [
+    "فتح نسخة للاستعادة",
+    "Open a backup to restore",
+    "بحالی کی فائل کھولیں"
+  ],
+  "backupReview": [
+    "تحقق من عدم تسجيل هذه العمليات مسبقًا. ستعود إلى قائمة المزامنة. افتح فرع كل سلة لاستكمال إرسالها.",
+    "Verify that these operations were not already recorded. They will return to the sync queue. Open each cart’s branch to finish sending.",
+    "تصدیق کریں کہ یہ کارروائیاں پہلے درج نہیں ہوئیں۔ یہ قطار میں لوٹیں گی۔ ہر ٹوکری کی شاخ کھولیں۔"
+  ],
+  "backupRestore": [
+    "استعادة العمليات وإعادة تحميل التطبيق",
+    "Restore operations and reload",
+    "کارروائیاں بحال کر کے ایپ دوبارہ کھولیں"
+  ]
+};
+(["ar","en","ur"] as const).forEach((locale,index) => {
+  Object.assign(resources[locale].translation,
+    Object.fromEntries(Object.entries(backupText).map(([key, values]) => [key,values[index]])));
+});
 
 void i18n.use(initReactI18next).init({
   resources,

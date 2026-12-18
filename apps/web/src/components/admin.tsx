@@ -1,3 +1,4 @@
+import { workspaceFetch, Queued, withQueue } from "../workspace-store";
 import { branchName, type BranchNames } from "../branch-name";
 import { PosSettingsDialog } from "./pos";
 import { useLookup, usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, invalidatePages } from "../data-pages";
@@ -30,7 +31,7 @@ const moduleSpecs: ModuleSpec[] = [
 ];
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin", ...init });
+  const response = await workspaceFetch(path, { credentials: "same-origin", ...init });
   const body = await response.json().catch(() => null) as { message?: string } | T | null;
   notifyApiAccess(response.status, body, init?.method);
   if (!response.ok) {
@@ -59,7 +60,7 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export function MasterDataPage({ spec, online }: { spec: ModuleSpec; online: boolean }) {
+export function MasterDataPage({ spec, online, live = online }: { spec: ModuleSpec; online: boolean; live?: boolean }) {
   const { t, i18n } = useTranslation();
   const [posBranch, setPosBranch] = useState<Item | null>(null);
   const [actionError, setError] = useState<string | null>(null);
@@ -80,7 +81,7 @@ export function MasterDataPage({ spec, online }: { spec: ModuleSpec; online: boo
   const load = async () => { setError(null); await listing.refresh(); };
 
   const changeStatus = async () => {
-    if (!confirm) return;
+    if (!confirm || !live) return;
     try { await mutation(`/api/v1/admin/${spec.key}/${confirm.id}/status`, "POST", { status: confirm.status === "active" ? "inactive" : "active" }); setConfirm(null); await invalidatePages("master","reference","catalog"); } catch (caught) { setError(errorMessage(caught, t("saveFailed"))); setConfirm(null); }
   };
 
@@ -96,14 +97,16 @@ export function MasterDataPage({ spec, online }: { spec: ModuleSpec; online: boo
         {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("adminOffline")}</Alert>}
         {loading ? <PageProgress /> : error ? <ErrorState action={<Button onClick={() => void load()} variant="outlined">{t("retry")}</Button>} message={error} title={t("loadFailed")} /> : !result?.items.length ? <EmptyState title={t("emptyTitle")} message={t("emptyDescription")} /> : (
           <>
-            <DataGrid component={Paper} variant="outlined"><Table aria-label={t(spec.title)} size="small"><TableHead><TableRow>{spec.columns.map((column) => <TableCell key={column}>{t(column)}</TableCell>)}<TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{result.items.map((item) => <TableRow key={item.id} hover><>{spec.columns.map((column) => <TableCell key={column}>{column === "status" ? statusChip(t, item.status as Status) : fieldValue(item[column])}</TableCell>)}</><TableCell align="right">{spec.key === "branches" && <Button size="small" disabled={!online} onClick={() => setPosBranch(item)}>{t("posSettings")}</Button>}<Button onClick={() => setDialog({ item })} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button><Button color={item.status === "active" ? "warning" : "success"} onClick={() => setConfirm(item)} size="small">{item.status === "active" ? t("deactivate") : t("activate")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>
+            <DataGrid component={Paper} variant="outlined"><Table aria-label={t(spec.title)} size="small"><TableHead><TableRow>{spec.columns.map((column) => <TableCell key={column}>{t(column)}</TableCell>)}<TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{result.items.map((item) => <TableRow key={item.id} hover><>{spec.columns.map((column) => <TableCell key={column}>{column === "status" ? statusChip(t, item.status as Status) : fieldValue(item[column])}</TableCell>)}</><TableCell align="right">{spec.key === "branches" && <Button size="small" disabled={!online} onClick={() => setPosBranch(item)}>{t("posSettings")}</Button>}<Button onClick={() => setDialog({ item })} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button><Button disabled={!live} color={item.status === "active" ? "warning" : "success"} onClick={() => setConfirm(item)} size="small">{item.status === "active" ? t("deactivate") : t("activate")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>
             <PageNav total={result.total} page={page} onChange={setPage} />
           </>
         )}
       </SectionCard>
       {posBranch && <PosSettingsDialog branchId={posBranch.id} name={branchName({ nameAr: String(posBranch.nameAr), nameEn: String(posBranch.nameEn ?? ""), nameUr: String(posBranch.nameUr ?? "") }, i18n.language)} online={online}
         close={() => setPosBranch(null)} save={async body => {
-          await mutation("/api/v1/admin/branches/" + posBranch.id + "/pos", "PATCH", body);
+          const url = "/api/v1/admin/branches/" + posBranch.id + "/pos";
+          try { await withQueue(url, "PATCH", body, String(posBranch.nameAr) + " · " + t("posSettings"), () => mutation(url, "PATCH", body)); }
+          catch (error) { if (!(error instanceof Queued)) throw error; }
           setPosBranch(null);
           await invalidatePages("master", "catalog");
         }} />}
@@ -121,7 +124,18 @@ function MasterDataDialog({ spec, item, online, onClose, onSaved }: { spec: Modu
     event.preventDefault(); if (!online) return; setBusy(true); setError(null);
     try {
       const body = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value === "" && !spec.fields.find((field) => field.key === key)?.required ? null : value]));
-      await mutation(`/api/v1/admin/${spec.key}${item ? `/${item.id}` : ""}`, item ? "PATCH" : "POST", body); await onSaved();
+      const url = "/api/v1/admin/" + spec.key + (item ? "/" + item.id : "");
+      const method = item ? "PATCH" : "POST";
+      const changes = item ? { ...body, offlineBefore: { status: item.status,
+        ...Object.fromEntries(spec.fields.map(field => [field.key, item[field.key] ?? null])) } } : body;
+      try {
+        await withQueue(url, method, changes, t(spec.title) + " · " + (values.nameAr ?? values.supplierName),
+          () => mutation(url, method, changes));
+      } catch (error) {
+        if (error instanceof Queued) { onClose(); return; }
+        throw error;
+      }
+      await onSaved();
     } catch (caught) { setError(errorMessage(caught, t("saveFailed"))); } finally { setBusy(false); }
   };
   return <Dialog fullWidth maxWidth="sm" onClose={onClose} open><Box component="form" onSubmit={save}><DialogTitle>{item ? t("editRecord", { name: t(spec.title) }) : t("createRecord", { name: t(spec.title) })}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}>{error && <Alert severity="error">{error}</Alert>}{spec.fields.map((field) => <TextField disabled={busy || !online} key={field.key} label={t(field.label)} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} required={field.required} type={field.type ?? "text"} value={values[field.key] ?? ""} />)}</Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
@@ -131,19 +145,19 @@ type Role = { id: string; code: string; name: string; description?: string | nul
 type BranchOption = BranchNames & { id: string; code: string; status: Status };
 type UserDetail = Item & { username: string; email: string | null; roles: { role: Role }[]; branchScopes: { branch: BranchOption }[] };
 
-export function UsersPage({ online }: { online: boolean }) {
+export function UsersPage({ online, readable = online }: { online: boolean; readable?: boolean }) {
   const { t } = useTranslation();
   const [dialog, setDialog] = useState<{ user: UserDetail | null } | null>(null);
   const [search, setSearch] = useState("");
   const [actionError, setError] = useState<string | null>(null);
   const term = useSearchTerm(search);
   const [page, setPage] = usePage(term);
-  const users = usePageData<PageResult<Item>>("access", online ? `/api/v1/admin/users?page=${page}&pageSize=${PAGE_SIZE}&sortBy=username&sortDir=asc${term ? "&search="+encodeURIComponent(term) : ""}` : null);
+  const users = usePageData<PageResult<Item>>("access", readable ? `/api/v1/admin/users?page=${page}&pageSize=${PAGE_SIZE}&sortBy=username&sortDir=asc${term ? "&search="+encodeURIComponent(term) : ""}` : null);
   const { data: result, loading } = users;
   const error = actionError || users.error;
   const load = async () => { setError(null); await invalidatePages("access"); };
   const openUser = async (id: string) => { try { setDialog({ user: await api<UserDetail>(`/api/v1/admin/users/${id}`) }); } catch (caught) { setError(errorMessage(caught, "Administrative data could not be loaded.")); } };
-  return <Box><PageHeader title={t("users")} actions={<Button disabled={!online} onClick={() => setDialog({ user: null })} startIcon={<AddOutlinedIcon />} variant="contained">{t("create")}</Button>} /><SectionCard><Box sx={{ display: "flex", flexDirection: { xs: "column", md: "row" }, gap: 1.5, mb: 2 }}><TextField fullWidth label={t("search")} onChange={(event) => setSearch(event.target.value)} value={search} /><Button onClick={() => void load()} variant="outlined">{t("apply")}</Button></Box>{loading ? <PageProgress /> : error ? <ErrorState action={<Button onClick={() => void load()} variant="outlined">{t("retry")}</Button>} message={error} title={t("loadFailed")} /> : !result?.items.length ? <EmptyState title={t("emptyTitle")} message={t("emptyDescription")} /> : <DataGrid component={Paper} variant="outlined"><Table aria-label={t("users")} size="small"><TableHead><TableRow><TableCell>{t("username")}</TableCell><TableCell>{t("email")}</TableCell><TableCell>{t("roles")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{result.items.map((user) => <TableRow hover key={user.id}><TableCell>{fieldValue(user.username)}</TableCell><TableCell>{fieldValue(user.email)}</TableCell><TableCell>{Array.isArray(user.roles) ? (user.roles as { code: string }[]).map((role) => role.code).join(", ") : "—"}</TableCell><TableCell>{statusChip(t, user.status as Status)}</TableCell><TableCell align="right"><Button onClick={() => void openUser(user.id)} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>}<PageNav page={page} total={result?.total ?? 0} onChange={setPage} /></SectionCard>{dialog && <UserDialog onClose={() => setDialog(null)} onSaved={async () => { setDialog(null); await load(); }} online={online} user={dialog.user} />}</Box>;
+  return <Box><PageHeader title={t("users")} actions={<Button disabled={!online} onClick={() => setDialog({ user: null })} startIcon={<AddOutlinedIcon />} variant="contained">{t("create")}</Button>} /><SectionCard><Box sx={{ display: "flex", flexDirection: { xs: "column", md: "row" }, gap: 1.5, mb: 2 }}><TextField fullWidth label={t("search")} onChange={(event) => setSearch(event.target.value)} value={search} /><Button onClick={() => void load()} variant="outlined">{t("apply")}</Button></Box>{loading ? <PageProgress /> : error ? <ErrorState action={<Button onClick={() => void load()} variant="outlined">{t("retry")}</Button>} message={error} title={t("loadFailed")} /> : !result?.items.length ? <EmptyState title={t("emptyTitle")} message={t("emptyDescription")} /> : <DataGrid component={Paper} variant="outlined"><Table aria-label={t("users")} size="small"><TableHead><TableRow><TableCell>{t("username")}</TableCell><TableCell>{t("email")}</TableCell><TableCell>{t("roles")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{result.items.map((user) => <TableRow hover key={user.id}><TableCell>{fieldValue(user.username)}</TableCell><TableCell>{fieldValue(user.email)}</TableCell><TableCell>{Array.isArray(user.roles) ? (user.roles as { code: string }[]).map((role) => role.code).join(", ") : "—"}</TableCell><TableCell>{statusChip(t, user.status as Status)}</TableCell><TableCell align="right"><Button disabled={!online} onClick={() => void openUser(user.id)} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>}<PageNav page={page} total={result?.total ?? 0} onChange={setPage} /></SectionCard>{dialog && <UserDialog onClose={() => setDialog(null)} onSaved={async () => { setDialog(null); await load(); }} online={online} user={dialog.user} />}</Box>;
 }
 
 function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | null; online: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
@@ -184,20 +198,20 @@ function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | nul
   </Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online || roleIds.length === 0 || missingBranch} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
 }
 
-export function RolesPage({ online }: { online: boolean }) {
+export function RolesPage({ online, readable = online }: { online: boolean; readable?: boolean }) {
   const { t } = useTranslation();
   const [dialog, setDialog] = useState<Role | null | undefined>(undefined);
   const [search, setSearch] = useState("");
   const term = useSearchTerm(search);
   const [page, setPage] = usePage(term);
-  const result = usePageData<PageResult<Role>>("access", online ? `/api/v1/admin/roles/page?page=${page}&pageSize=${PAGE_SIZE}${term ? "&search="+encodeURIComponent(term) : ""}` : null);
+  const result = usePageData<PageResult<Role>>("access", readable ? `/api/v1/admin/roles/page?page=${page}&pageSize=${PAGE_SIZE}${term ? "&search="+encodeURIComponent(term) : ""}` : null);
   const grants = usePageData<{ id: string; code: string; name: string }[]>("access", online && dialog !== undefined ? "/api/v1/admin/permissions" : null);
   const roles = result.data?.items ?? [];
   const permissions = grants.data;
   const loading = result.loading || grants.loading;
   const error = result.error || grants.error;
   const load = () => invalidatePages("access");
-  return <Box><PageHeader title={t("rolesPermissions")} help={t("permissionsHelp")} actions={<Button disabled={!online} onClick={() => setDialog(null)} startIcon={<AddOutlinedIcon />} variant="contained">{t("createRole")}</Button>} /><SectionCard><TextField fullWidth sx={{ mb: 2 }} label={t("search")} value={search} onChange={event => setSearch(event.target.value)} />{loading ? <PageProgress /> : error ? <ErrorState action={<Button onClick={() => void load()} variant="outlined">{t("retry")}</Button>} message={error} title={t("loadFailed")} /> : <DataGrid component={Paper} variant="outlined"><Table aria-label={t("rolesPermissions")} size="small"><TableHead><TableRow><TableCell>{t("code")}</TableCell><TableCell>{t("name")}</TableCell><TableCell>{t("assignedUsersColumn")}</TableCell><TableCell>{t("permissions")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{roles.map((role) => <TableRow hover key={role.id}><TableCell>{role.code}</TableCell><TableCell>{role.name}</TableCell><TableCell>{role._count?.userRoles ?? 0}</TableCell><TableCell>{role._count?.permissions ?? 0}</TableCell><TableCell align="right"><Button onClick={() => setDialog(role)} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>}<PageNav page={page} total={result.data?.total ?? 0} onChange={setPage} /></SectionCard>{dialog !== undefined && permissions && <RoleDialog role={dialog} permissions={permissions} online={online} onClose={() => setDialog(undefined)} onSaved={async () => { setDialog(undefined); await load(); }} />}</Box>;
+  return <Box><PageHeader title={t("rolesPermissions")} help={t("permissionsHelp")} actions={<Button disabled={!online} onClick={() => setDialog(null)} startIcon={<AddOutlinedIcon />} variant="contained">{t("createRole")}</Button>} /><SectionCard><TextField fullWidth sx={{ mb: 2 }} label={t("search")} value={search} onChange={event => setSearch(event.target.value)} />{loading ? <PageProgress /> : error ? <ErrorState action={<Button onClick={() => void load()} variant="outlined">{t("retry")}</Button>} message={error} title={t("loadFailed")} /> : <DataGrid component={Paper} variant="outlined"><Table aria-label={t("rolesPermissions")} size="small"><TableHead><TableRow><TableCell>{t("code")}</TableCell><TableCell>{t("name")}</TableCell><TableCell>{t("assignedUsersColumn")}</TableCell><TableCell>{t("permissions")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{roles.map((role) => <TableRow hover key={role.id}><TableCell>{role.code}</TableCell><TableCell>{role.name}</TableCell><TableCell>{role._count?.userRoles ?? 0}</TableCell><TableCell>{role._count?.permissions ?? 0}</TableCell><TableCell align="right"><Button disabled={!online} onClick={() => setDialog(role)} size="small" startIcon={<EditOutlinedIcon />}>{t("manage")}</Button></TableCell></TableRow>)}</TableBody></Table></DataGrid>}<PageNav page={page} total={result.data?.total ?? 0} onChange={setPage} /></SectionCard>{dialog !== undefined && permissions && <RoleDialog role={dialog} permissions={permissions} online={online} onClose={() => setDialog(undefined)} onSaved={async () => { setDialog(undefined); await load(); }} />}</Box>;
 }
 
 function RoleDialog({ role, permissions, online, onClose, onSaved }: { role: Role | null; permissions: { id: string; code: string; name: string }[]; online: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
@@ -209,11 +223,11 @@ function RoleDialog({ role, permissions, online, onClose, onSaved }: { role: Rol
   return <Dialog fullWidth maxWidth="md" onClose={onClose} open><Box component="form" onSubmit={save}><DialogTitle>{role ? t("manageRole") : t("createRole")}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}>{error && <Alert severity="error">{error}</Alert>}<Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}><TextField disabled={busy || !online || Boolean(role)} label={t("code")} onChange={(event) => setCode(event.target.value)} required value={code} /><TextField disabled={busy || !online || builtIn} label={t("name")} onChange={(event) => setName(event.target.value)} required value={name} /></Box><TextField disabled={busy || !online || builtIn} label={t("descriptionField")} multiline onChange={(event) => setDescription(event.target.value)} rows={2} value={description} /><Typography component="h3" variant="subtitle1">{t("permissions")}</Typography>{builtIn && <Alert severity="info">{t("builtInRoleNotice")}</Alert>}<FormGroup row>{permissions.map((permission) => <FormControlLabel control={<Checkbox checked={permissionIds.includes(permission.id)} onChange={() => toggle(permission.id)} />} key={permission.id} label={`${t(`permission_${permission.code.replace(/\./g, "_")}`, { defaultValue: permission.name })} (${permission.code})`} />)}</FormGroup>{detail && <Typography color="text.secondary" variant="body2">{t("assignedUsers", { count: (detail as unknown as { users?: unknown[] }).users?.length ?? 0 })}</Typography>}</Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online || (!role && !code)} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
 }
 
-export function AdministrationWorkspace({ path, online }: { path: string; online: boolean }) {
+export function AdministrationWorkspace({ path, online, live = online }: { path: string; online: boolean; live?: boolean }) {
   const spec = useMemo(() => moduleSpecs.find((candidate) => path.endsWith(candidate.key)), [path]);
   if (path === "#/admin/document-numbering") return <DocumentNumberingPage online={online} />;
-  if (path === "#/admin/history") return <HistoricalRecordsPage online={online} />;
-  if (spec) return <MasterDataPage key={spec.key} online={online} spec={spec} />;
-  if (path.endsWith("users")) return <UsersPage online={online} />;
-  return <RolesPage online={online} />;
+  if (path === "#/admin/history") return <HistoricalRecordsPage online={online} live={live} />;
+  if (spec) return <MasterDataPage key={spec.key} live={live} online={online} spec={spec} />;
+  if (path.endsWith("users")) return <UsersPage readable={online} online={live} />;
+  return <RolesPage readable={online} online={live} />;
 }

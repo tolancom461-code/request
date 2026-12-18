@@ -1,3 +1,4 @@
+import { workspaceFetch } from "../workspace-store";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from "@mui/material";
@@ -15,7 +16,7 @@ export function DocumentNumberingPage({ online }: { online: boolean }) {
     setLoading(true);
     setError(false);
     try {
-      const response = await fetch("/api/v1/admin/document-numbering", { credentials: "same-origin", cache: "no-store" });
+      const response = await workspaceFetch("/api/v1/admin/document-numbering", { credentials: "same-origin", cache: "no-store" });
       const body = await response.json();
       notifyApiAccess(response.status, body);
       if (!response.ok) throw new Error();

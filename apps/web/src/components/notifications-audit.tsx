@@ -1,3 +1,4 @@
+import { current, workspaceFetch } from "../workspace-store";
 import { usePageData, usePage, useSearchTerm, PAGE_SIZE, PageNav, invalidatePages } from "../data-pages";
 import { DataGrid } from "./data-grid";
 import { Fragment, type ChangeEvent, useCallback, useEffect, useState } from "react";
@@ -14,7 +15,7 @@ type AuditRow = { id: string; actorType: string; actorUserId: string | null; act
 type Page<T> = { items: T[]; page: number; pageSize: number; total: number; totalPages: number };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/v1${path}`, { cache: "no-store", credentials: "same-origin", ...init });
+  const response = await workspaceFetch(`/api/v1${path}`, { cache: "no-store", credentials: "same-origin", ...init });
   const body = await response.json().catch(() => null) as T | null;
   notifyApiAccess(response.status, body, init?.method);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -39,7 +40,7 @@ function NotificationCenter({ online }: { online: boolean }) {
   const [noticePage, setNoticePage] = usePage(state);
   const loadCount = useCallback(async () => { if (!online) return; try { setCount((await api<{ unreadCount: number }>("/notifications/unread-count")).unreadCount); } catch { /* compact indicator remains last known state */ } }, [online]);
   const query = new URLSearchParams({ page: String(noticePage), pageSize: String(PAGE_SIZE), state, direction: "desc" });
-  const notices = usePageData<Page<Notice>>("requests", online && anchor ? "/api/v1/notifications?" + query : null);
+  const notices = usePageData<Page<Notice>>("requests", (online || current.scope) && anchor ? "/api/v1/notifications?" + query : null);
   const { data, loading } = notices;
   const load = async () => { setError(false); await Promise.all([notices.refresh(), loadCount()]); };
   useEffect(() => { void loadCount(); const timer = window.setInterval(() => void loadCount(), 30_000); return () => window.clearInterval(timer); }, [loadCount]);

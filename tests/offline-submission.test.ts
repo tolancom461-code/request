@@ -1,0 +1,62 @@
+import { describe, expect, it, vi } from "vitest";
+import { RequestSubmissionService } from "../apps/api/src/request-submission.service.js";
+import { RequisitionController } from "../apps/api/src/requisition.controller.js";
+
+describe("Branch submission replay", () => {
+  it.each(["draft", "returned"])("commits a %s submission once after a lost response", async status => {
+    const request = { id: "request", rowVersion: 4, status,
+      submittedAt: status === "draft" ? null : new Date() };
+    const receipts = new Map();
+    const tx = {
+      auditLog: {
+        findUnique: async ({where}: {where: {id: string}}) => receipts.get(where.id) ?? null,
+        create: async ({data}: {data: {id?: string}}) => { if (data.id) receipts.set(data.id, data); },
+      },
+      requestRecord: {
+        findUnique: async () => ({...request}), findUniqueOrThrow: async () => ({...request}),
+        updateMany: vi.fn(async () => {
+          request.rowVersion++;
+          request.status = "pending_approval";
+          return {count: 1};
+        }),
+      },
+      requestStatusHistory: { create: vi.fn() },
+    };
+    const notifications = { pendingApprovalInTransaction: vi.fn() };
+    const db = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
+    const lines = { refreshAuthoritativeSnapshots: vi.fn(async () => []) };
+    const service = new RequestSubmissionService(db as never, lines as never, notifications as never);
+    const send = (version: number) => status === "draft"
+      ? service.submitFirstTime(request.id, "actor", version, "operation")
+      : service.resubmitReturned(request.id, "actor", version, "operation");
+    await send(4);
+    expect((await send(4)).status).toBe("pending_approval");
+    await expect(send(5)).rejects.toThrow("Cart operation mismatch");
+    expect(tx.requestRecord.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.requestStatusHistory.create).toHaveBeenCalledTimes(1);
+    expect(notifications.pendingApprovalInTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits the offline catalog to a single branch and sole branch role", () => {
+    const offlineCatalog = vi.fn();
+    const controller = new RequisitionController({ offlineCatalog } as never);
+    const load = (roles: string[], branchIds: string[]) => controller.offline({
+      restaurantSession: { userId: "user" }, restaurantAccess: { username: "test", roles, branchIds },
+    } as never);
+    load(["system_admin"], ["A"]);
+    load(["branch_employee", "system_admin"], ["A"]);
+    load(["branch_employee"], ["A", "B"]);
+    load(["branch_employee"], []);
+    expect(offlineCatalog).not.toHaveBeenCalled();
+    load(["branch_employee"], ["A"]);
+    expect(offlineCatalog).toHaveBeenCalledWith("user", "test", "A");
+  });
+
+  it("rejects a queued submit from a different actor before writing", () => {
+    const controller = new RequisitionController({} as never);
+    const request = { restaurantSession: { userId: "other" },
+      headers: { "x-cart-actor": "actor", "x-cart-operation": "f9120a27-955e-4c55-9fec-d3003ae53fd3" } };
+    expect(() => controller.submit(request as never, "a980e799-816d-4434-8553-e77bccc99620",
+      { expectedRowVersion: 1 })).toThrow("different session user");
+  });
+});

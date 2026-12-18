@@ -1,3 +1,4 @@
+import { current, prefetchRequests, workspaceFetch, Queued, withQueue } from "../workspace-store";
 import { requestReason } from "../request-display";
 import { branchName, type BranchNames } from "../branch-name";
 import { usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, invalidatePages } from "../data-pages";
@@ -22,7 +23,7 @@ type Inbox = { page: number; pageSize: number; total: number; data: Array<{ id: 
 type ReasonIntent = { kind: "exclude"; line: RequestLine } | { kind: "return" | "reject" } | null;
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin", ...init });
+  const response = await workspaceFetch(path, { credentials: "same-origin", ...init });
   const payload = await response.json().catch(() => null) as { message?: string } | T | null;
   notifyApiAccess(response.status, payload, init?.method);
   if (!response.ok) { const error = new Error(typeof payload === "object" && payload && "message" in payload ? String(payload.message) : `HTTP ${response.status}`) as ApiError; error.status = response.status; throw error; }
@@ -30,18 +31,23 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 async function csrf() { return api<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" }); }
-async function mutate<T>(path: string, method: "POST" | "PATCH", body: unknown): Promise<T> { const token = await csrf(); return api<T>(path, { method, headers: { "Content-Type": "application/json", "X-CSRF-Token": token.csrfToken }, body: JSON.stringify(body) }); }
+async function send<T>(path: string, method: "POST" | "PATCH", body: unknown): Promise<T> { const token = await csrf(); return api<T>(path, { method, headers: { "Content-Type": "application/json", "X-CSRF-Token": token.csrfToken }, body: JSON.stringify(body) }); }
 const localized = (value: { nameAr: string; nameEn: string; nameUr?: string | null }, language: string) => language.startsWith("ur") ? value.nameUr || value.nameEn || value.nameAr : language.startsWith("en") ? value.nameEn || value.nameAr : value.nameAr;
 const time = (value: string | null, language: string) => value ? new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
 const caughtMessage = (caught: unknown, fallback: string) => caught instanceof Error ? caught.message : fallback;
 
-export function ManagerApprovalPage({ online, path, onNavigate, permissions }: { online: boolean; path: string; onNavigate: (path: string) => void; permissions: readonly string[] }) {
+export function ManagerApprovalPage({ online, path, onNavigate, permissions, pendingRequest, refresh }: { pendingRequest?: boolean; refresh?: number; online: boolean; path: string; onNavigate: (path: string) => void; permissions: readonly string[] }) {
   const { i18n, t } = useTranslation();
   const canApprove = permissions.includes("request.approve");
   const canReturn = permissions.includes("request.return");
   const canReject = permissions.includes("request.reject");
   const reviewId = useMemo(() => /^#\/manager\/requisitions\/([0-9a-f-]{36})\/review$/i.exec(path)?.[1] ?? null, [path]);
   const [detail, setDetail] = useState<ReviewDetail | null>(null);
+  function mutate<T>(url: string, method: "PATCH" | "POST", body: unknown) {
+    const label = method === "PATCH" ? t("managerLines") : url.endsWith("/exclude") ? t("managerExcludeLine")
+      : url.endsWith("/approve") ? t("managerApprove") : url.endsWith("/return") ? t("managerReturn") : t("managerReject");
+    return withQueue(url, method, body, detail?.requestNumber + " · " + label, () => send<T>(url, method, body));
+  }
   const [search, setSearch] = useState("");
   const term = useSearchTerm(search);
   const [page, setPage] = usePage(term);
@@ -61,6 +67,9 @@ export function ManagerApprovalPage({ online, path, onNavigate, permissions }: {
   if (term) params.set("search", term);
   const list = usePageData<Inbox>("queue", online && !reviewId ? "/api/v1/manager/requests?" + params : null);
   const inbox = list.data;
+  useEffect(() => {
+    if (!reviewId) return prefetchRequests("manager", inbox?.data);
+  }, [reviewId, inbox]);
   const loadDetail = useCallback(async () => {
     if (!online || !reviewId) return;
     setLoading(true); setError(null); setConflict(false);
@@ -68,14 +77,31 @@ export function ManagerApprovalPage({ online, path, onNavigate, permissions }: {
     catch (caught) { setError(caughtMessage(caught, t("managerLoadFailed"))); } finally { setLoading(false); }
   }, [online, reviewId, t]);
 
-  useEffect(() => { if (reviewId) void loadDetail(); }, [loadDetail, reviewId]);
+  useEffect(() => {
+    if (reviewId && !(editing || reasonIntent || approveOpen)) void loadDetail();
+  }, [loadDetail, reviewId, refresh]);
   useEffect(() => { if (!reviewId) { setDetail(null); setConflict(false); } }, [reviewId]);
 
-  const handleError = (caught: unknown, fallback: string) => { const apiError = caught as ApiError; if (apiError.status === 409) setConflict(true); setError(caughtMessage(caught, fallback)); };
+  const handleError = (caught: unknown, fallback: string) => {
+    if (caught instanceof Queued) {
+      setEditing(null); setReasonIntent(null); setApproveOpen(false);
+      onNavigate("#/manager/requisitions");
+      return;
+    }
+    const apiError = caught as ApiError; if (apiError.status === 409) setConflict(true); setError(caughtMessage(caught, fallback)); };
   const openEdit = async (line: RequestLine) => {
     if (!detail || !online) return;
     setBusy(true); setError(null);
-    try { const available = await api<Unit[]>(`/api/v1/manager/requests/${detail.id}/items/${line.id}/units`); setUnits(available); setUnitId(line.itemUnitId); setQuantity(line.requestedQuantity); setEditing(line); }
+    try {
+      const available = await api<Unit[]>(`/api/v1/manager/requests/${detail.id}/items/${line.id}/units`).catch(error => {
+        if (!current.scope || current.connected) throw error;
+        return [{ ...line.unit, id: line.itemUnitId, isBaseUnit: line.conversionFactorSnapshot === "1" }];
+      });
+      setUnits(available);
+      setUnitId(line.itemUnitId);
+      setQuantity(line.requestedQuantity);
+      setEditing(line);
+    }
     catch (caught) { handleError(caught, t("managerLoadFailed")); } finally { setBusy(false); }
   };
   const saveLine = async () => {
@@ -117,7 +143,7 @@ export function ManagerApprovalPage({ online, path, onNavigate, permissions }: {
   if (loading && !detail) return <LoadingState title={t("loadingTitle")} message={t("managerLoading")} />;
   if (!detail) return <SectionCard><ErrorState action={<Button onClick={() => void loadDetail()} variant="outlined">{t("retry")}</Button>} message={error ?? t("managerLoadFailed")} title={t("managerReview")} /></SectionCard>;
   const activeLines = detail.items.filter((line) => line.lineStatus === "active");
-  const readOnly = detail.status !== "pending_approval";
+  const readOnly = pendingRequest || detail.status !== "pending_approval";
   const reasonTitle = reasonIntent?.kind === "exclude" ? t("managerExcludeLine") : reasonIntent?.kind === "return" ? t("managerReturn") : t("managerReject");
   return <Box>
     <PageHeader title={`${t("managerReview")} · ${detail.requestNumber}`} description={`${detail.branch.code} · ${detail.creator.username} · ${time(detail.submittedAt, i18n.language)}`} actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
@@ -128,7 +154,7 @@ export function ManagerApprovalPage({ online, path, onNavigate, permissions }: {
     </Box>} />
     {!online && <Alert severity="warning" sx={{ mb: 2 }}>{t("managerOffline")}</Alert>}
     {error && <Alert onClose={() => setError(null)} severity={conflict ? "warning" : "error"} sx={{ mb: 2 }}>{conflict ? t("managerStale") : error}{conflict && <Button onClick={() => void loadDetail()} size="small">{t("refresh")}</Button>}</Alert>}
-    {readOnly && <Alert severity="info" sx={{ mb: 2 }}>{t("managerReadOnly")}</Alert>}
+    {readOnly && <Alert severity="info" sx={{ mb: 2 }}>{t(pendingRequest ? "alreadyQueued" : "managerReadOnly")}</Alert>}
     <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", lg: "1.2fr .8fr" } }}>
       <SectionCard title={t("managerLines")}><DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("supplier")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{detail.items.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, i18n.language)}<Typography color="text.secondary" sx={{ display: "block" }} variant="caption">{line.sku}</Typography></TableCell><TableCell>{line.supplierSnapshot.code}<Typography color="text.secondary" sx={{ display: "block" }} variant="caption">{line.supplierSnapshot.name}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, i18n.language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell>{line.lineStatus === "active" ? <Chip color="success" label={t("active")} size="small" /> : <Chip label={t("managerExcluded")} size="small" />}{line.exclusion?.removalReason && <Typography color="text.secondary" sx={{ display: "block", maxWidth: 170 }} variant="caption">{line.exclusion.removalReason}</Typography>}</TableCell><TableCell align="right">{!readOnly && line.lineStatus === "active" && <Box sx={{ display: "inline-flex", gap: .5 }}><Button disabled={busy} onClick={() => void openEdit(line)} size="small" startIcon={<EditOutlinedIcon />}>{t("editRecord", { name: "" })}</Button><Button color="warning" disabled={busy} onClick={() => beginReason({ kind: "exclude", line })} size="small" startIcon={<BlockOutlinedIcon />}>{t("managerExclude")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid></SectionCard>
       <Box sx={{ display: "grid", gap: 2 }}><SectionCard title={t("managerRequestContext")}><Typography component="p"><strong>{t("branch")}:</strong> {detail.branch.code} · {branchName(detail.branch, i18n.language)}</Typography><Typography component="p" sx={{ mt: 1 }}><strong>{t("creator")}:</strong> {detail.creator.username}</Typography><Typography component="p" sx={{ mt: 1 }}><strong>{t("submittedAt")}:</strong> {time(detail.submittedAt, i18n.language)}</Typography><Typography component="p" sx={{ mt: 1 }}><strong>{t("managerRowVersion")}:</strong> {detail.rowVersion}</Typography></SectionCard><SectionCard title={t("managerDecisionHistory")}>{!detail.statusHistory.length ? <EmptyState title={t("managerHistoryEmpty")} message={t("managerHistoryEmptyDescription")} /> : <Box sx={{ display: "grid", gap: 1 }}>{detail.statusHistory.map((entry) => <Paper key={entry.id} variant="outlined" sx={{ p: 1.25 }}><Typography sx={{ fontWeight: 800 }} variant="body2">{entry.fromStatus ? t(entry.fromStatus) : "—"} → {t(entry.toStatus)}</Typography><Typography color="text.secondary" variant="caption">{entry.actor?.username ?? t("managerSystemActor")} · {time(entry.occurredAt, i18n.language)}</Typography>{entry.reason && <Typography variant="body2" sx={{ mt: .5 }}>{requestReason(entry, t)}</Typography>}</Paper>)}</Box>}</SectionCard></Box>

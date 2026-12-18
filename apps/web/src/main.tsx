@@ -1,3 +1,4 @@
+import { reconcileBackground } from "./background-client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { pageClient } from "./data-pages";
 import { StrictMode, useEffect, useMemo, useState } from "react";
@@ -53,8 +54,10 @@ function ProductionRoot() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ProductionRoot />
-  </StrictMode>,
-);
+void reconcileBackground().catch(() => undefined).finally(() => {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <ProductionRoot />
+    </StrictMode>,
+  );
+});

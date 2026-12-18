@@ -1,3 +1,4 @@
+import { prefetchRequests, workspaceFetch, Queued, withQueue } from "../workspace-store";
 import { requestReason, supplierDisplayCode } from "../request-display";
 import { branchName, type BranchNames } from "../branch-name";
 import { usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, invalidatePages } from "../data-pages";
@@ -26,7 +27,7 @@ type Intent = { action: "start-preparation" | "mark-ready" | "dispatch" | "compl
 const statuses = ["sent_to_warehouse", "preparing", "ready", "dispatched", "completed"] as const;
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...init });
+  const response = await workspaceFetch(path, { credentials: "same-origin", cache: "no-store", ...init });
   const payload = await response.json().catch(() => null) as { message?: string } | T | null;
   notifyApiAccess(response.status, payload, init?.method);
   if (!response.ok) { const error = new Error(typeof payload === "object" && payload && "message" in payload ? String(payload.message) : `HTTP ${response.status}`) as ApiError; error.status = response.status; throw error; }
@@ -34,7 +35,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 async function csrf() { return api<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" }); }
-async function mutate<T>(path: string, body: unknown) { const token = await csrf(); return api<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": token.csrfToken }, body: JSON.stringify(body) }); }
+async function send<T>(path: string, body: unknown) { const token = await csrf(); return api<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": token.csrfToken }, body: JSON.stringify(body) }); }
 const localized = (value: { nameAr: string; nameEn: string; nameUr?: string | null }, language: string) => language.startsWith("ur") ? value.nameUr || value.nameEn || value.nameAr : language.startsWith("en") ? value.nameEn || value.nameAr : value.nameAr;
 const time = (value: string | null, language: string) => value ? new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
 const caughtMessage = (caught: unknown, fallback: string) => caught instanceof Error ? caught.message : fallback;
@@ -44,7 +45,7 @@ function stateChip(status: string, label: string) {
   return <Chip color={color} label={label} size="small" />;
 }
 
-export function WarehouseOperationsPage({ online, path, onNavigate, permissions }: { online: boolean; path: string; onNavigate: (path: string) => void; permissions: readonly string[] }) {
+export function WarehouseOperationsPage({ online, path, onNavigate, permissions, pendingRequest, refresh }: { pendingRequest?: boolean; refresh?: number; online: boolean; path: string; onNavigate: (path: string) => void; permissions: readonly string[] }) {
   const { i18n, t } = useTranslation();
   const requestId = useMemo(() => /^#\/warehouse\/requests\/([0-9a-f-]{36})$/i.exec(path)?.[1] ?? null, [path]);
   const [detail, setDetail] = useState<WarehouseDetail | null>(null);
@@ -73,6 +74,9 @@ export function WarehouseOperationsPage({ online, path, onNavigate, permissions 
   groupParams.set("page", String(groupPage));
   const grouped = usePageData<{ data: Group[]; total: number }>("queue", online && !requestId ? "/api/v1/warehouse/requests/groups?" + groupParams : null);
   const queue = list.data;
+  useEffect(() => {
+    if (!requestId) return prefetchRequests("warehouse", queue?.data);
+  }, [requestId, queue]);
   const groups = grouped.data?.data ?? [];
   const loadDetail = useCallback(async () => {
     if (!online || !requestId) return;
@@ -81,16 +85,26 @@ export function WarehouseOperationsPage({ online, path, onNavigate, permissions 
     catch (caught) { setError(caughtMessage(caught, t("warehouseLoadFailed"))); } finally { setLoading(false); }
   }, [online, requestId, t]);
 
-  useEffect(() => { if (requestId) void loadDetail(); }, [loadDetail, requestId]);
+  useEffect(() => {
+    if (requestId && !(intent)) void loadDetail();
+  }, [loadDetail, requestId, refresh]);
   useEffect(() => { if (!requestId) { setDetail(null); setConflict(false); } }, [requestId]);
 
   const handleError = (caught: unknown, fallback: string) => { const apiError = caught as ApiError; if (apiError.status === 409) setConflict(true); setError(caughtMessage(caught, fallback)); };
   const currentIntent = (current: string): Intent => current === "sent_to_warehouse" ? { action: "start-preparation", label: t("warehouseStartPreparation"), icon: "start" } : current === "preparing" ? { action: "mark-ready", label: t("warehouseMarkReady"), icon: "ready" } : current === "ready" ? { action: "dispatch", label: t("warehouseDispatch"), icon: "dispatch" } : current === "dispatched" ? { action: "complete", label: t("warehouseComplete"), icon: "complete" } : null;
+  function mutate<T>(url: string, body: unknown) {
+    const action = url.endsWith("/receipts") ? t("purchasing.purchasePrice") :
+      url.includes("/purchasing/") ? t("purchasing.title") : intent?.label;
+    return withQueue(url, "POST", body, detail?.requestNumber + " · " + action, () => send<T>(url, body));
+  }
   const confirmTransition = async () => {
     if (!detail || !intent || !online) return;
     setBusy(true);
     try { const updated = await mutate<WarehouseDetail>(`/api/v1/warehouse/requests/${detail.id}/${intent.action}`, { expectedRowVersion: detail.rowVersion }); setDetail(updated); setIntent(null); }
-    catch (caught) { handleError(caught, t("warehouseTransitionFailed")); } finally { setBusy(false); }
+    catch (caught) {
+      if (caught instanceof Queued) { setIntent(null); onNavigate("#/warehouse/requests"); }
+      else handleError(caught, t("warehouseTransitionFailed"));
+    } finally { setBusy(false); }
   };
   const actionIcon = (kind: NonNullable<Intent>["icon"]) => kind === "start" ? <PlayArrowOutlinedIcon /> : kind === "ready" ? <CheckCircleOutlineOutlinedIcon /> : kind === "dispatch" ? <LocalShippingOutlinedIcon /> : <TaskAltOutlinedIcon />;
 
@@ -107,13 +121,14 @@ export function WarehouseOperationsPage({ online, path, onNavigate, permissions 
 
   if (loading && detail?.id !== requestId) return <LoadingState title={t("loadingTitle")} message={t("warehouseLoading")} />;
   if (!detail || detail.id !== requestId) return <SectionCard><ErrorState action={<Button onClick={() => void loadDetail()} variant="outlined">{t("retry")}</Button>} message={error ?? t("warehouseLoadFailed")} title={t("warehouseRequestDetail")} /></SectionCard>;
-  const transition = currentIntent(detail.status);
+  const transition = pendingRequest ? null : currentIntent(detail.status);
   const activeLines = detail.items.filter((line) => line.lineStatus === "active");
   return <Box>
     <PageHeader title={`${t("warehouseRequestDetail")} · ${detail.requestNumber}`} description={`${detail.branch.code} · ${time(detail.warehouseAvailableAt, i18n.language)}`} actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}><Button onClick={() => onNavigate("#/warehouse/requests")} variant="text">{t("warehouseBackToQueue")}</Button>{transition && <BusyButton busy={busy} disabled={!activeLines.length} onClick={() => setIntent(transition)} startIcon={actionIcon(transition.icon)} variant="contained">{transition.label}</BusyButton>}</Box>} />
     {error && <Alert onClose={() => setError(null)} severity={conflict ? "warning" : "error"} sx={{ mb: 2 }}>{conflict ? t("warehouseStale") : error}{conflict && <Button onClick={() => void loadDetail()} size="small">{t("refresh")}</Button>}</Alert>}
+    {pendingRequest && <Alert severity="info" sx={{ mb: 2 }}>{t("alreadyQueued")}</Alert>}
     {detail.status === "completed" && <Alert severity="info" sx={{ mb: 2 }}>{t("warehouseCompletedReadOnly")}</Alert>}
-    <Box sx={{ mb: 2 }}><WarehousePurchasing key={detail.id} requestId={detail.id} requestNumber={detail.requestNumber} permissions={permissions} api={api} mutate={mutate} /></Box>
+    <Box sx={{ mb: 2 }}><WarehousePurchasing key={detail.id + String(!!pendingRequest)} requestId={detail.id} requestNumber={detail.requestNumber} permissions={pendingRequest ? [] : permissions} api={api} mutate={mutate} /></Box>
     <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", lg: "1.2fr .8fr" } }}><SectionCard title={t("warehouseLines")}><DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("purchasing.requestSupplier")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("warehouseBaseTotal")}</TableCell><TableCell>{t("status")}</TableCell></TableRow></TableHead><TableBody>{detail.items.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, i18n.language)}<Typography color="text.secondary" sx={{ display: "block" }} variant="caption">{line.sku}</Typography></TableCell><TableCell><bdi title={line.supplierSnapshot.code}>{supplierDisplayCode(line.supplierSnapshot.code)}</bdi><Typography color="text.secondary" sx={{ display: "block" }} variant="caption">{line.supplierSnapshot.name}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, i18n.language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell>{line.baseQuantitySnapshot}</TableCell><TableCell>{line.lineStatus === "active" ? <Chip color="success" label={t("active")} size="small" /> : <><Chip label={t("managerExcluded")} size="small" />{line.exclusion?.removalReason && <Typography color="text.secondary" sx={{ display: "block", maxWidth: 160 }} variant="caption">{line.exclusion.removalReason}</Typography>}</>}</TableCell></TableRow>)}</TableBody></Table></DataGrid></SectionCard><Box sx={{ display: "grid", gap: 2 }}><SectionCard title={t("warehouseRequestContext")}><Typography component="p"><strong>{t("branch")}:</strong> {detail.branch.code} · {branchName(detail.branch, i18n.language)}</Typography><Typography component="p" sx={{ mt: 1 }}><strong>{t("submittedAt")}:</strong> {time(detail.submittedAt, i18n.language)}</Typography><Typography component="p" sx={{ mt: 1 }}><strong>{t("warehouseAvailableAt")}:</strong> {time(detail.warehouseAvailableAt, i18n.language)}</Typography><Typography component="p" sx={{ mt: 1 }}><strong>{t("managerRowVersion")}:</strong> {detail.rowVersion}</Typography><Box sx={{ mt: 1 }}>{stateChip(detail.status, t(detail.status))}</Box></SectionCard><SectionCard title={t("warehouseHistory")}><Box sx={{ display: "grid", gap: 1 }}>{detail.statusHistory.map((entry) => <Paper key={entry.id} variant="outlined" sx={{ p: 1.25 }}><Typography sx={{ fontWeight: 800 }} variant="body2">{entry.fromStatus ? t(entry.fromStatus) : "—"} → {t(entry.toStatus)}</Typography><Typography color="text.secondary" variant="caption">{entry.actor?.username ?? t("managerSystemActor")} · {time(entry.occurredAt, i18n.language)}</Typography>{entry.reason && <Typography variant="body2" sx={{ mt: .5 }}>{requestReason(entry, t)}</Typography>}</Paper>)}</Box></SectionCard></Box></Box>
     {intent && <Dialog fullWidth maxWidth="xs" onClose={() => setIntent(null)} open><DialogTitle>{intent.label}</DialogTitle><DialogContent><Typography>{t("warehouseTransitionNotice", { action: intent.label })}</Typography></DialogContent><DialogActions><Button onClick={() => setIntent(null)}>{t("cancel")}</Button><BusyButton busy={busy} onClick={() => void confirmTransition()} startIcon={actionIcon(intent.icon)} variant="contained">{t("confirm")}</BusyButton></DialogActions></Dialog>}
   </Box>;

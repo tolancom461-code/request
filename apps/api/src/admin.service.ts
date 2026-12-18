@@ -56,6 +56,7 @@ export class AdminService {
   }
 
   private duplicate(error: unknown, label: string): never {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") throw new ConflictException("Record changed before synchronization.");
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") throw new ConflictException(`${label} must be unique.`);
     throw error;
   }
@@ -150,12 +151,12 @@ export class AdminService {
     }, txOptions);
   }
 
-  async updateBranch(id: string, input: Partial<BranchInput>, actorUserId: string) {
+  async updateBranch(id: string, input: Partial<BranchInput>, actorUserId: string, offlineBefore?: BranchInput & StatusInput) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const before = await tx.branch.findUnique({ where: { id } });
         if (!before) throw new NotFoundException("Branch was not found.");
-        const branch = await tx.branch.update({ where: { id }, data: input });
+        const branch = await tx.branch.update({ where: { id, ...(offlineBefore && { AND: offlineBefore }) }, data: input });
         await this.audit(tx, actorUserId, "branch", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, nameUr: before.nameUr, status: before.status }, { code: branch.code, nameAr: branch.nameAr, nameEn: branch.nameEn, nameUr: branch.nameUr, status: branch.status });
         return branch;
       }, txOptions);
@@ -203,12 +204,12 @@ export class AdminService {
     } catch (error) { return this.duplicate(error, "Supplier code or tax number"); }
   }
 
-  async updateSupplier(id: string, input: Partial<SupplierInput>, actorUserId: string) {
+  async updateSupplier(id: string, input: Partial<SupplierInput>, actorUserId: string, offlineBefore?: SupplierInput & StatusInput) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const before = await tx.supplier.findUnique({ where: { id } });
         if (!before) throw new NotFoundException("Supplier was not found.");
-        const supplier = await tx.supplier.update({ where: { id }, data: input });
+        const supplier = await tx.supplier.update({ where: { id, ...(offlineBefore && { AND: offlineBefore }) }, data: input });
         await this.audit(tx, actorUserId, "supplier", id, "updated", { supplierCode: before.supplierCode, supplierName: before.supplierName, taxNumber: before.taxNumber, status: before.status }, { supplierCode: supplier.supplierCode, supplierName: supplier.supplierName, taxNumber: supplier.taxNumber, status: supplier.status });
         return supplier;
       }, txOptions);
@@ -239,8 +240,8 @@ export class AdminService {
     try { return await this.prisma.$transaction(async (tx) => { const unit = await tx.unit.create({ data: { ...input, nameEn: input.nameEn ?? null } }); await this.audit(tx, actorUserId, "unit", unit.id, "created", undefined, { code: unit.code, nameAr: unit.nameAr, nameEn: unit.nameEn, status: unit.status }); return unit; }, txOptions); } catch (error) { return this.duplicate(error, "Unit code"); }
   }
 
-  async updateUnit(id: string, input: Partial<UnitInput>, actorUserId: string) {
-    try { return await this.prisma.$transaction(async (tx) => { const before = await tx.unit.findUnique({ where: { id } }); if (!before) throw new NotFoundException("Unit was not found."); const unit = await tx.unit.update({ where: { id }, data: input }); await this.audit(tx, actorUserId, "unit", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, status: before.status }, { code: unit.code, nameAr: unit.nameAr, nameEn: unit.nameEn, status: unit.status }); return unit; }, txOptions); } catch (error) { return this.duplicate(error, "Unit code"); }
+  async updateUnit(id: string, input: Partial<UnitInput>, actorUserId: string, offlineBefore?: UnitInput & StatusInput) {
+    try { return await this.prisma.$transaction(async (tx) => { const before = await tx.unit.findUnique({ where: { id } }); if (!before) throw new NotFoundException("Unit was not found."); const unit = await tx.unit.update({ where: { id, ...(offlineBefore && { AND: offlineBefore }) }, data: input }); await this.audit(tx, actorUserId, "unit", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, status: before.status }, { code: unit.code, nameAr: unit.nameAr, nameEn: unit.nameEn, status: unit.status }); return unit; }, txOptions); } catch (error) { return this.duplicate(error, "Unit code"); }
   }
 
   async setUnitStatus(id: string, input: StatusInput, actorUserId: string) {
@@ -261,8 +262,8 @@ export class AdminService {
     try { return await this.prisma.$transaction(async (tx) => { const category = await tx.category.create({ data: { ...input, nameEn: input.nameEn ?? null } }); await this.audit(tx, actorUserId, "category", category.id, "created", undefined, { code: category.code, nameAr: category.nameAr, nameEn: category.nameEn, nameUr: category.nameUr, status: category.status }); return category; }, txOptions); } catch (error) { return this.duplicate(error, "Category code"); }
   }
 
-  async updateCategory(id: string, input: Partial<CategoryInput>, actorUserId: string) {
-    try { return await this.prisma.$transaction(async (tx) => { const before = await tx.category.findUnique({ where: { id } }); if (!before) throw new NotFoundException("Category was not found."); const category = await tx.category.update({ where: { id }, data: input }); await this.audit(tx, actorUserId, "category", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, nameUr: before.nameUr, status: before.status }, { code: category.code, nameAr: category.nameAr, nameEn: category.nameEn, nameUr: category.nameUr, status: category.status }); return category; }, txOptions); } catch (error) { return this.duplicate(error, "Category code"); }
+  async updateCategory(id: string, input: Partial<CategoryInput>, actorUserId: string, offlineBefore?: CategoryInput & StatusInput) {
+    try { return await this.prisma.$transaction(async (tx) => { const before = await tx.category.findUnique({ where: { id } }); if (!before) throw new NotFoundException("Category was not found."); const category = await tx.category.update({ where: { id, ...(offlineBefore && { AND: offlineBefore }) }, data: input }); await this.audit(tx, actorUserId, "category", id, "updated", { code: before.code, nameAr: before.nameAr, nameEn: before.nameEn, nameUr: before.nameUr, status: before.status }, { code: category.code, nameAr: category.nameAr, nameEn: category.nameEn, nameUr: category.nameUr, status: category.status }); return category; }, txOptions); } catch (error) { return this.duplicate(error, "Category code"); }
   }
 
   async setCategoryStatus(id: string, input: StatusInput, actorUserId: string) {

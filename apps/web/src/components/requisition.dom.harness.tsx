@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
 import { cartKey, useCartSync } from "./cart-sync";
 import { PosCategories, PosSettingsDialog } from "./pos";
+import { localPage } from "./branch-workspace";
+import { ACCESS_KEY, branchAccess, offlineWindow } from "../branch-cache";
 import { RequisitionPage } from "./requisition";
 
 const branch = { id: "branch-dom", code: "BR-DOM", nameAr: "فرع الاختبار", nameEn: "DOM Branch", nameUr: "آزمائشی برانچ" };
@@ -36,6 +38,109 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       if (path.includes("/api/v1/requisitions/request-dom/items/line-dom") && init?.method === "PATCH") return json({ ...initialRequest, rowVersion: 8, items: [{ ...initialRequest.items[0], itemUnitId: "unit-box", unit: { code: "BOX", nameAr: "صندوق", nameEn: "Box" }, requestedQuantity: "2" }] });
       return json({ data: [], total: 0, page: 1, pageSize: 30 });
     }));
+  });
+
+  test("uses one catalog for category paging and partial multilingual searches even offline", async () => {
+    const units = [{ id: "unit-piece", code: "PCS", nameAr: "قطعة", nameEn: "Piece", isBaseUnit: true }];
+    const items = Array.from({length: 20}, (_, i) => ({
+      branchItemId: "id" + i, sku: "SKU-" + i, nameAr: "أرز", nameEn: "Rice " + i, nameUr: "چاول",
+      barcode: "725" + i, units, categoryId: i === 19 ? "category-dom" : "category-other",
+      imageUrl: null, imageAvailable: false, baseUnit: units[0]!,
+    }));
+    const catalog = { branch, items, pos, popular: ["id2"], draft: null };
+    expect(localPage(catalog, "all", "", "ar", 1, 18).data[0]?.sku).toBe("SKU-19");
+    expect(localPage(catalog, "all", "", "ur", 2, 18).data).toHaveLength(2);
+    expect(localPage(catalog, "popular", "", "en", 1, 18).data[0]?.sku).toBe("SKU-2");
+    expect(localPage(catalog, "all", "چاو", "ar", 1, 18).total).toBe(20);
+    expect(localPage(catalog, "all", "٧٢٥١٩", "ar", 1, 18).total).toBe(1);
+    vi.mocked(fetch).mockResolvedValueOnce(json({ actor: "scope", username: "test", catalog }));
+    const page = (online: boolean) => <I18nextProvider i18n={i18n}><RequisitionPage branchMode actor="scope" online={online}/></I18nextProvider>;
+    const {rerender} = render(page(true));
+    const user = userEvent.setup();
+    await screen.findByText("Rice 19");
+    rerender(page(false));
+    await user.click(within(document.querySelector<HTMLElement>(".pos-filters")!).getByRole("button", { name: /Ingredients.*1/ }));
+    expect(screen.queryByText("Rice 2")).toBeNull();
+    await user.type(screen.getByRole("textbox", {name: "Search SKU or name"}), "٧٢٥١٨");
+    expect(screen.getByText("Rice 18")).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test("blocks a different branch on refresh before mounting the cart", async () => {
+    const ended = vi.fn();
+    window.addEventListener("restaurant:session-expired", ended);
+    try {
+      vi.mocked(fetch).mockResolvedValueOnce(json({actor:"worker", username:"test",
+        catalog:{branch, items:[], pos, popular:[], draft:initialRequest}}));
+      render(<I18nextProvider i18n={i18n}><RequisitionPage online branchMode actor="worker" expectedBranch="another-branch" /></I18nextProvider>);
+      await waitFor(() => expect(ended).toHaveBeenCalledOnce());
+      expect(screen.queryByText("DOM Branch")).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally { window.removeEventListener("restaurant:session-expired", ended); }
+  });
+
+  test("expires offline access and rejects an invalid future grant", () => {
+    const grant = (expires: number) => localStorage.setItem(ACCESS_KEY, JSON.stringify({
+      actor: "worker", branchId: branch.id, username: "test", expires,
+    }));
+    grant(Date.now() + 60000);
+    expect(branchAccess()?.actor).toBe("worker");
+    grant(Date.now() - 1);
+    expect(branchAccess()).toBeNull();
+    grant(Date.now() + offlineWindow * 2);
+    expect(branchAccess()).toBeNull();
+    localStorage.removeItem(ACCESS_KEY);
+  });
+
+  test("queues submit after edits, survives reopen and reuses the submission key after a lost reply", async () => {
+    const line = initialRequest.items[0]!;
+    const send = vi.fn(async (path: string, _method: string, _body: unknown, _key: string) => {
+      if (path.endsWith("/submit")) {
+        if (send.mock.calls.length === 2) throw new TypeError("lost reply");
+        return { ...initialRequest, rowVersion: 9, status: "pending_approval" as const };
+      }
+      return { ...initialRequest, rowVersion: 8 };
+    });
+    const mount = (online: boolean) => renderHook(() => useCartSync("queue", online, send, true));
+    const first = mount(false);
+    act(() => {
+      const cart = first.result.current;
+      cart.restore(branch, initialRequest);
+      cart.enqueue(branch, "edit", { ...line, requestedQuantity: "5" });
+      expect(cart.queueSubmit()).toBe(true);
+      expect(cart.queueSubmit()).toBe(false);
+      expect(cart.enqueue(branch, "remove", line)).toBe(false);
+    });
+    expect(send).not.toHaveBeenCalled();
+    first.unmount();
+    const second = mount(true);
+    act(() => second.result.current.restore(branch));
+    await waitFor(() => expect(second.result.current.transient).toBe(true));
+    expect(send.mock.calls[1]?.[2]).toEqual({expectedRowVersion: 8});
+    second.unmount();
+    const third = mount(true);
+    act(() => third.result.current.restore(branch));
+    await waitFor(() => expect(third.result.current.submitted?.status).toBe("pending_approval"));
+    expect(send.mock.calls[1]?.[3]).toBe(send.mock.calls[2]?.[3]);
+    expect(third.result.current.pending).toBe(0);
+    expect(localStorage.getItem(cartKey("queue", branch.id))).toBeNull();
+  });
+
+  test("does not auto-submit an unseen server draft from another device", async () => {
+    const send = vi.fn(async () => ({...initialRequest, firstLineSaved: false}));
+    const { result } = renderHook(() => useCartSync("other-device", true, send, true));
+    act(() => {
+      result.current.restore(branch);
+      result.current.enqueue(branch, "add", initialRequest.items[0]!);
+      result.current.queueSubmit();
+    });
+    await waitFor(() => expect(result.current.failure?.status).toBe(409));
+    expect(send).toHaveBeenCalledTimes(1);
+    const read = vi.fn(async () => initialRequest);
+    await act(async () => result.current.discard(read));
+    expect(read).toHaveBeenCalledWith(initialRequest.id);
+    expect(result.current.request?.id).toBe(initialRequest.id);
+    expect(result.current.submitting).toBe(false);
   });
 
   test("moves both logos and branch name into the drawer without duplicating them", async () => {

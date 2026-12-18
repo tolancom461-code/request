@@ -1,3 +1,4 @@
+import { workspaceFetch } from "../workspace-store";
 import { usePageData, PAGE_SIZE, PageNav, invalidatePages } from "../data-pages";
 import { DataGrid } from "./data-grid";
 import { type ReactNode } from "react";
@@ -41,7 +42,7 @@ export type RelationshipLine = Pick<DocumentLine, "id" | "sourceRow" | "sourceCo
 export const apiRoot = "/api/v1/admin/history";
 
 export async function historyApi<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...init });
+  const response = await workspaceFetch(path, { credentials: "same-origin", cache: "no-store", ...init });
   const body: unknown = await response.json().catch(() => null);
   notifyApiAccess(response.status, body, init?.method);
   if (!response.ok) {

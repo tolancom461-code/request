@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "./i18n";
 import { notifyApiAccess, notifySessionExpired } from "./session-events";
+import { rememberWorkspace, revokeWorkspace, storedGrant } from "./workspace-store";
+import { ACCESS_KEY, branchAccess } from "./branch-cache";
 import { pageClient } from "./data-pages";
 
 vi.mock("./components/admin", () => ({ AdministrationWorkspace: () => <div data-testid="admin-workspace">Admin workspace</div> }));
@@ -39,6 +41,32 @@ describe("Phase 10 rendered shell harness", () => {
     }));
   });
 
+  test("keeps the prior account closed after offline sign out and a reload", async () => {
+    const { App } = await import("./App");
+    const user = userEvent.setup();
+    const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+    let available = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/auth/csrf") && !available) throw new TypeError("offline");
+      if (String(input).endsWith("/auth/logout")) return json({ success: true });
+      return normalFetch(input, init);
+    });
+    const shell = <I18nextProvider i18n={i18n}><App /></I18nextProvider>;
+    const first = render(shell);
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    await screen.findByRole("alert");
+    first.unmount();
+    render(shell);
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Account" })).toBeNull();
+    available = true;
+    act(() => { window.dispatchEvent(new Event("online")); });
+    await screen.findByRole("button", { name: "Sign in" });
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/auth/me"))).toHaveLength(1);
+    expect(localStorage.getItem("rom.signout.pending")).toBeNull();
+  });
+
   test.each([
     { roles: ["branch_employee"], grants: ["branch.read", "request.submit"], sidebar: true },
     { roles: ["branch_employee", "system_admin"], grants: permissions, sidebar: false },
@@ -54,6 +82,49 @@ describe("Phase 10 rendered shell harness", () => {
     expect(Boolean(account.closest(".MuiDrawer-paper"))).toBe(sidebar);
     await userEvent.setup().click(account);
     expect(await screen.findByRole("menuitem", { name: "Sign out" })).toBeTruthy();
+  });
+
+  test.each([0, 401, 403])("only permits a manager to resume locally while unreachable (%i)", async status => {
+    const { App } = await import("./App");
+    rememberWorkspace({ id: "manager", username: "test", roles: ["manager"], permissions: ["request.review"], workspaceScope: "a".repeat(64) });
+    vi.mocked(fetch).mockImplementation(async () => {
+      if (status) return json({}, status);
+      throw new TypeError("offline");
+    });
+    window.location.hash = "#/admin/items";
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    try {
+      if (status) {
+        await waitFor(() => expect(storedGrant()).toBeNull());
+        expect(screen.queryByTestId("manager-page")).toBeNull();
+      } else {
+        await screen.findByTestId("manager-page");
+        expect(screen.queryByTestId("items-page")).toBeNull();
+        expect(window.location.hash).toBe("#/manager/requisitions");
+      }
+    } finally { revokeWorkspace(); }
+  });
+
+  test.each([0, 401, 403])("only resumes local branch work when authentication is unreachable (%i)", async status => {
+    const { App } = await import("./App");
+    localStorage.setItem(ACCESS_KEY, JSON.stringify({actor:"worker", username:"test", branchId:"test-branch", expires:Date.now()+60000}));
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (path, init) => {
+      if (!String(path).endsWith("/auth/me")) return original(path, init);
+      if (!status) throw new TypeError("offline");
+      return json({}, status);
+    });
+    window.location.hash = "#/admin/items";
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    if (status) {
+      await waitFor(() => expect(branchAccess()).toBeNull());
+      expect(screen.queryByTestId("requisition-page")).toBeNull();
+    } else {
+      await screen.findByTestId("requisition-page");
+      expect(screen.queryByTestId("items-page")).toBeNull();
+      expect(window.location.hash).toBe("#/requisitions");
+    }
+    localStorage.removeItem(ACCESS_KEY);
   });
 
   test.each([401, 503, 200])("retries logout with a fresh token instead of reopening the dashboard after HTTP %i without confirmation", async status => {

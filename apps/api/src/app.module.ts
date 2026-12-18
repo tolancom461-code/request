@@ -16,7 +16,7 @@ import { ItemSetupService } from "./item-setup.service.js";
 import { ItemSupplierService } from "./item-supplier.service.js";
 import { DocumentNumberingService } from "./document-numbering.service.js";
 import { DocumentNumberingController } from "./document-numbering.controller.js";
-import { AccessGuard, AccessService, BranchScopeService, Permissions, Public, type AuthenticatedRequest, type UserAccess } from "./security.js";
+import { workspaceScope, AccessGuard, AccessService, BranchScopeService, Permissions, Public, type AuthenticatedRequest, type UserAccess } from "./security.js";
 import { SessionService } from "./session.service.js";
 import { SessionEvents, SessionEventsController } from "./session-events.service.js";
 import { StorageService } from "./storage.service.js";
@@ -58,8 +58,11 @@ class HttpErrorFilter {
 
 const loginSchema = z.object({ username: z.string().trim().min(1).max(100), password: z.string().min(1).max(256) });
 
-function sessionUser({ id, username, email, status, roles, permissions }: UserAccess) {
-  return { id, username, email, status, roles, permissions };
+function sessionUser(access: UserAccess) {
+  const { id, username, email, status, roles, permissions, branchIds } = access;
+  const posBranchId = roles.length === 1 && roles[0] === "branch_employee" && branchIds.length === 1 &&
+    permissions.includes("branch.read") && permissions.includes("request.submit") ? branchIds[0] : undefined;
+  return { id, username, email, status, roles, permissions, posBranchId, workspaceScope: workspaceScope(access) };
 }
 
 @Controller("auth")

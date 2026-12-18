@@ -1,3 +1,5 @@
+export const CATALOG_CHANGED = "catalog-changed";
+export const WORKFLOW_CHANGED = "workflow-changed";
 export const SESSION_EXPIRED_EVENT = "restaurant:session-expired";
 export const PAGE_PERMISSION_DENIED_EVENT = "restaurant:page-permission-denied";
 
@@ -26,6 +28,9 @@ export function watchSession(recheck: () => void) {
   function connect() {
     if (typeof EventSource === "undefined") return;
     stream = new EventSource("/api/v1/auth/events");
+    for (const kind of [CATALOG_CHANGED,WORKFLOW_CHANGED]) {
+      stream.addEventListener(kind, () => window.dispatchEvent(new Event(kind)));
+    }
     stream.addEventListener("account-disabled", () => {
       stream?.close();
       endSession(true);

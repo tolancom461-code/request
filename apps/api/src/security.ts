@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CanActivate, ExecutionContext, ForbiddenException, Inject, Injectable, SetMetadata, UnauthorizedException } from "@nestjs/common";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -13,6 +14,12 @@ export type UserAccess = {
   permissions: string[];
   branchIds: string[];
 };
+
+// Bind cached pages and queued writes to the actor and their current grants.
+export function workspaceScope(access: UserAccess) {
+  return createHash("sha256").update(JSON.stringify([access.id, [...access.roles].sort(),
+    [...access.permissions].sort(), [...access.branchIds].sort()])).digest("hex");
+}
 
 export type AuthenticatedRequest = FastifyRequest & {
   restaurantSession: SessionRecord;
@@ -107,6 +114,10 @@ export class AccessGuard implements CanActivate {
     }
 
     const access = await this.access.forUser(session.userId);
+    const expectedScope = request.headers["x-rom-scope"];
+    if (expectedScope !== undefined && expectedScope !== workspaceScope(access)) {
+      throw new ForbiddenException({ code: "WORKSPACE_CHANGED", message: "Workspace access has changed." });
+    }
     const required = metadata<string[]>(REQUIRED_PERMISSIONS, context);
     if (!required || !required.every(permission => access.permissions.includes(permission))) {
       throw new ForbiddenException({ code: "PERMISSION_REQUIRED", message: "Required permission is missing." });

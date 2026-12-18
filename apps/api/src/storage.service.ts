@@ -16,11 +16,13 @@ export class StorageService {
     if (size <= 0 || size > maxBytes) throw new BadRequestException("Image size must be between 1 byte and 5 MiB.");
   }
 
+  private s3?: S3Client;
+
   client() {
     if (!this.config.S3_ENDPOINT || !this.config.S3_BUCKET || !this.config.S3_ACCESS_KEY_ID || !this.config.S3_SECRET_ACCESS_KEY) {
       throw new ServiceUnavailableException("Object storage is not configured in this environment.");
     }
-    return new S3Client({
+    return this.s3 ??= new S3Client({
       endpoint: this.config.S3_ENDPOINT,
       region: this.config.S3_REGION,
       forcePathStyle: this.config.S3_FORCE_PATH_STYLE === "true",

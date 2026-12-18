@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "@testing-library/react";
+import { reconcileBackground, scheduleSync, stopBackground, watchBackground } from "./background-client";
+import { replay } from "./background-replay";
+import { binding, carts, syncTag } from "./background-store";
+import { CART_PREFIX, CART_UPDATED } from "./cart-storage";
+import { drafts, pages, pending } from "./offline-db";
+
+const actor = crypto.randomUUID(), branchId = crypto.randomUUID(), id = crypto.randomUUID();
+const scope = "c".repeat(64), branch = { id: branchId };
+const owner = { actor, scope, cart: false, expires: Date.now() + 3600000 };
+const me = { id: actor, workspaceScope: scope };
+const op = { key: crypto.randomUUID(), kind: "add", line: { branchItemId: crypto.randomUUID(),
+  itemUnitId: crypto.randomUUID(), requestedQuantity: "1", unit: {code:"EA"}, lineStatus:"active" } };
+const draft = { id, branch, status: "draft", rowVersion: 1, items: [{...op.line, id:crypto.randomUUID()}], firstLineSaved:true };
+const submitKey = crypto.randomUUID();
+const cartKey = CART_PREFIX + actor + ":" + branchId;
+const detail = "/api/v1/manager/requests/" + id;
+const work = { key: crypto.randomUUID(), scope, resource: id, method: "POST", path: detail + "/approve",
+  body: { expectedRowVersion: 2 }, label: "QA", created: 1 };
+const register = vi.fn(async (_tag: string) => {});
+const http = vi.fn<(path: string, init: RequestInit) => Promise<Response>>();
+const closed = async () => false;
+let stop: (() => void) | undefined;
+const respond = (data: unknown, status = 200) => http.mockResolvedValueOnce(Response.json(data, {status}));
+function session(pos = false) {
+  respond({user: pos ? {...me, posBranchId: branchId} : me});
+  respond({csrfToken: "ephemeral"});
+}
+async function stage(submit = true) {
+  stop = watchBackground({...me, posBranchId: branchId, permissions:["request.submit"]});
+  const raw = JSON.stringify({ pending: [op], branch, base: null, ...(submit ? {submitKey} : {}) });
+  localStorage.setItem(cartKey, raw);
+  window.dispatchEvent(new Event(CART_UPDATED));
+  await waitFor(() => expect(register).toHaveBeenCalledWith(syncTag));
+  stop?.();
+  return raw;
+}
+
+beforeEach(async () => {
+  vi.stubGlobal("SyncManager", class {});
+  Object.defineProperty(navigator, "locks", {configurable:true, value:{request: (_name:string, run:()=>unknown) => run()}});
+  Object.defineProperty(navigator, "serviceWorker", {configurable:true, value:{ready: Promise.resolve({sync:{ register }})}});
+  vi.stubGlobal("fetch", http);
+  await binding.put(owner, "current");
+});
+afterEach(async () => {
+  stop?.();
+  await Promise.all([binding.clear(), carts.clear(), pending.clear(), pages.clear(), drafts.clear()]);
+  localStorage.clear();
+  Reflect.deleteProperty(navigator,"locks");
+  Reflect.deleteProperty(navigator,"serviceWorker");
+  vi.unstubAllGlobals();
+  register.mockClear();
+  http.mockReset();
+});
+
+describe("one-shot background sync", () => {
+  it("keeps foreground-only operation when the browser does not implement SyncManager", async () => {
+    Reflect.deleteProperty(window, "SyncManager");
+    scheduleSync();
+    await Promise.resolve();
+    expect(register).not.toHaveBeenCalled();
+  });
+  it("does not send alongside an open application", async () => {
+    await pending.put(work);
+    await expect(replay(async () => true)).rejects.toThrow("Retry");
+    expect(http).not.toHaveBeenCalled();
+    expect(await pending.count()).toBe(1);
+  });
+  it.each([{...me,id:crypto.randomUUID()}, {...me,workspaceScope:"changed"},null])("stops for changed access or account %j", async user => {
+    await pending.put(work);
+    respond({user});
+    await replay(closed);
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(await binding.get("current")).toBeUndefined();
+    expect(await pending.count()).toBe(1);
+  });
+  it("does not run after logout or expiry", async () => {
+    await pending.put(work);
+    stopBackground(actor);
+    await replay(closed);
+    await binding.put({...owner,expires:0}, "current");
+    await replay(closed);
+    expect(http).not.toHaveBeenCalled();
+  });
+  it("blocks unsupported paths, preserves conflicts and continues the queue with scoped writes", async () => {
+    const other = crypto.randomUUID();
+    await pending.bulkAdd([{...work,key:"bad",resource:"bad",path:"/api/v1/auth/logout",created:0},
+      work, {...work,key:other,created:2,resource:other,path:work.path.replace(id,other)}]);
+    const key = scope + ":" + detail.replace(id,other);
+    await pages.put({json:"{}",time:Date.now()},key);
+    session();
+    respond({},409);
+    respond({success:true});
+    await replay(closed);
+    expect(http).toHaveBeenCalledTimes(4);
+    const [,init] = http.mock.calls[2]!;
+    expect((init.headers as Headers).get("X-ROM-Scope")).toBe(scope);
+    expect((init.headers as Headers).get("X-CSRF-Token")).toBe("ephemeral");
+    expect(await pending.get(other)).toBeUndefined();
+    expect(await pages.get(key)).toBeUndefined();
+    expect((await pending.get("bad"))?.problem).toBe(400);
+    expect((await pending.get(work.key))?.problem).toBe(409);
+  });
+  it("keeps the same purchasing operation ID after a lost response and sends a unique admin code", async () => {
+    const receipt = {...work, path: "/api/v1/warehouse/requests/" + id + "/purchasing/receipts",
+      body: {operationId: crypto.randomUUID(), quantity: "2"}};
+    const path = "/api/v1/admin/categories";
+    await pending.bulkAdd([receipt, {...work, path, key: crypto.randomUUID(), resource: path + ":qa",
+      body: {code:"QA"}, created:2}]);
+    session();
+    http.mockRejectedValueOnce(new TypeError("Network unavailable"));
+    await expect(replay(closed)).rejects.toThrow("Network unavailable");
+    expect(await pending.count()).toBe(2);
+    session();
+    respond({success:true});
+    respond({success:true});
+    await replay(closed);
+    const writes = http.mock.calls.filter(([,init]) => init.method);
+    expect(writes.map(([url]) => url)).toEqual([receipt.path, receipt.path, path]);
+    expect(writes[1]?.[1].body).toBe(JSON.stringify(receipt.body));
+    expect(await pending.count()).toBe(0);
+  });
+  it("rechecks the binding after obtaining a token and skips work on logout", async () => {
+    await pending.put(work);
+    respond({user:me});
+    http.mockImplementationOnce(async () => {
+      await binding.delete("current");
+      return Response.json({csrfToken:"old"});
+    });
+    await replay(closed);
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(await pending.get(work.key)).toEqual(work);
+  });
+  it("preserves a cart when authentication expires during submission", async () => {
+    await stage();
+    session(true);
+    respond(draft);
+    respond({},401);
+    await replay(closed);
+    await reconcileBackground();
+    expect(await binding.get("current")).toBeUndefined();
+    const saved = JSON.parse(localStorage.getItem(cartKey)!);
+    expect(saved.pending).toEqual([]);
+    expect(saved.base.id).toBe(id);
+    expect(saved.submitKey).toBe(submitKey);
+  });
+  it("keeps the queue when scope changes between verification and writing", async () => {
+    await pending.put(work);
+    session();
+    respond({code:"WORKSPACE_CHANGED"},403);
+    await replay(closed);
+    expect(await binding.get("current")).toBeUndefined();
+    expect(await pending.get(work.key)).toEqual(work);
+  });
+  it("retries only unconfirmed steps, using the original operation key, then reconciles on startup", async () => {
+    const raw = await stage();
+    session(true);
+    respond(draft);
+    respond({},503);
+    await expect(replay(closed)).rejects.toThrow("Retry");
+    expect((await carts.get(cartKey))?.remaining.pending).toHaveLength(0);
+    expect(localStorage.getItem(cartKey)).toBe(raw);
+    session(true);
+    respond({...draft,rowVersion:2,status:"pending_approval"});
+    await replay(closed);
+    await replay(closed);
+    const writes = http.mock.calls.filter(([,init]) => init.method);
+    expect(writes.map(([,init]) => (init.headers as Headers).get("X-Cart-Operation"))).toEqual([op.key,submitKey,submitKey]);
+    expect(writes[2]?.[0]).toBe("/api/v1/requisitions/" + id + "/submit");
+    expect((writes[2]?.[1].headers as Headers).get("X-Cart-Actor")).toBe(actor);
+    await reconcileBackground();
+    expect(localStorage.getItem(cartKey)).toBeNull();
+    expect(await carts.count()).toBe(0);
+  });
+  it("saves only a draft unless the user submitted", async () => {
+    await stage(false);
+    session(true);
+    respond(draft);
+    await replay(closed);
+    await reconcileBackground();
+    expect(http).toHaveBeenCalledTimes(3);
+    expect(await drafts.get(actor + ":" + branchId)).toEqual(draft);
+    expect(localStorage.getItem(cartKey)).toBeNull();
+  });
+  it("never overwrites newer local edits", async () => {
+    await stage(false);
+    session(true);
+    respond(draft);
+    await replay(closed);
+    localStorage.setItem(cartKey,"newer");
+    await reconcileBackground();
+    expect(localStorage.getItem(cartKey)).toBe("newer");
+  });
+  it("does not merge an unseen cart from another device or submit its lines", async () => {
+    const raw = await stage();
+    session(true);
+    respond({...draft,firstLineSaved:false});
+    await replay(closed);
+    await replay(closed);
+    await reconcileBackground();
+    expect(http).toHaveBeenCalledTimes(3);
+    expect(localStorage.getItem(cartKey)).toBe(raw);
+  });
+});

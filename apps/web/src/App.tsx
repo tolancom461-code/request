@@ -1,3 +1,5 @@
+import { stopBackground, watchBackground } from "./background-client";
+import { BackupDialog } from "./backup-dialog";
 import { clearPages, PageProgress } from "./data-pages";
 import { lazy, Suspense, useLayoutEffect, type FormEvent, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -58,6 +60,9 @@ import {
 import { resolveLocale } from "./theme";
 import { accountDisabled, endSession, notifySessionExpired, PAGE_PERMISSION_DENIED_EVENT, SESSION_EXPIRED_EVENT, watchSession } from "./session-events";
 import { brand } from "./brand";
+import { SyncNotice, useWorkspaceSync } from "./workspace-sync";
+import { revokeWorkspace, storedGrant } from "./workspace-store";
+import { branchAccess, forgetAccess } from "./branch-cache";
 import { resolveWorkspaceAccess } from "./workspace-access";
 import { AuditActivityWorkspace, Phase8NotificationButton } from "./components/notifications-audit";
 
@@ -74,7 +79,7 @@ function RouteLoading() {
 
 type ApiState = "checking" | "ready" | "unavailable";
 type AuthState = "checking" | "anonymous" | "authenticated" | "error" | "signingOut" | "logoutFailed";
-type SessionUser = { id: string; username: string; email: string | null; permissions?: string[]; roles?: string[] };
+type SessionUser = { workspaceScope?: string; posBranchId?: string; offlineBoot?: boolean; id: string; username: string; email: string | null; permissions?: string[]; roles?: string[] };
 
 const workspaceIcons = {
   dashboard: DashboardOutlinedIcon,
@@ -86,6 +91,18 @@ const workspaceIcons = {
   audit: HistoryOutlinedIcon,
   admin: SettingsOutlinedIcon,
 };
+
+// Keep a failed sign-out closed across reloads even if the session cookie is still valid.
+const signOutKey = "rom.signout.pending";
+function pendingSignOut() {
+  try { return localStorage.getItem(signOutKey) === "1"; } catch { return false; }
+}
+function markSignOut(pending: boolean) {
+  try {
+    if (pending) localStorage.setItem(signOutKey, "1");
+    else localStorage.removeItem(signOutKey);
+  } catch { /* No persistent offline storage in this browser. */ }
+}
 
 async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", ...init });
@@ -164,19 +181,31 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const [branchSlot, setBranchSlot] = useState<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [languageAnchor, setLanguageAnchor] = useState<HTMLElement | null>(null);
+  const [backupOpen, showBackup] = useState(false);
   const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null);
   const [requestedPath, setRequestedPath] = useState(() => window.location.hash);
   const [online, setOnline] = useState(() => navigator.onLine);
-  const [apiState, setApiState] = useState<ApiState>("checking");
+  const [apiState, setApiState] = useState<ApiState>(user.offlineBoot ? "unavailable" : "checking");
   const [lastChecked, setLastChecked] = useState("");
   const locale = resolveLocale(i18n.language);
   const permissions = user.permissions ?? [];
   const { allowedRoutes, activeRoute, path } = resolveWorkspaceAccess(requestedPath, permissions);
   const branchOnly = user.roles?.includes("branch_employee") && allowedRoutes.length === 1 && activeRoute?.view === "requisitions";
+  const dedicated = !!branchOnly && user.roles?.length === 1 && !!user.posBranchId;
+  useLayoutEffect(() => {
+    if (dedicated || !user.workspaceScope) revokeWorkspace();
+    const cached = branchAccess();
+    if (!dedicated || (cached && (cached.actor !== user.id || cached.branchId !== user.posBranchId))) forgetAccess();
+  }, [dedicated, user.id, user.posBranchId]);
+  useLayoutEffect(() => watchBackground(user), [user]);
   const sidebarTools = branchOnly && !compact;
   const drawerWidth = sidebarTools ? 228 : 292;
   const title = t(activeRoute?.key ?? "workspace");
   const serviceOnline = online && apiState !== "unavailable";
+  const workspace = useWorkspaceSync(user, dedicated, serviceOnline);
+  const available = workspace.live || workspace.enabled;
+  const backupScope = dedicated ? "pos:" + user.id + ":" + user.posBranchId : user.workspaceScope;
+  const pendingRequest = workspace.rows.some(row => path.split("/").includes(row.resource));
 
   useEffect(() => {
     const syncPath = () => setRequestedPath(window.location.hash);
@@ -184,7 +213,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
     return () => window.removeEventListener("hashchange", syncPath);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!path || requestedPath === path || window.location.hash !== requestedPath) return;
     window.history.replaceState(window.history.state, "", path);
     setRequestedPath(path);
@@ -193,7 +222,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const checkApi = useCallback(async () => {
     if (!navigator.onLine) { setApiState("unavailable"); return; }
     try {
-      await getJson<{ status: string }>("/api/v1/health/live", { cache: "no-store" });
+      await getJson<{ status: string }>("/api/v1/health/live", { cache: "no-store", signal: AbortSignal.timeout(5000) });
       setApiState("ready");
       setLastChecked(new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(new Date()));
     } catch {
@@ -230,12 +259,14 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
 
   useEffect(() => {
     void checkApi();
-    const timer = window.setInterval(() => void checkApi(), 30_000);
-    return () => window.clearInterval(timer);
   }, [checkApi]);
+  useEffect(() => {
+    const timer = window.setInterval(() => void checkApi(), apiState === "unavailable" ? 5000 : 30000);
+    return () => window.clearInterval(timer);
+  }, [checkApi, dedicated, apiState]);
 
   const accountTools = <>
-    <Phase8NotificationButton online={serviceOnline} />
+    <Phase8NotificationButton online={workspace.live} />
     {!sidebarTools && <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>}
     <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34, fontSize: sidebarTools ? 14 : undefined }}>{user.username.slice(0, sidebarTools ? 3 : 1).toUpperCase()}</Avatar></IconButton>
   </>;
@@ -313,15 +344,21 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
         {!sidebarTools && <Toolbar />}
         <Box id="dashboard" sx={{ maxWidth: activeRoute?.view === "requisitions" ? "none" : 1220, mx: "auto" }}>
           {activeRoute && activeRoute.key !== "requisitions" && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
-          {!online && <OfflineNotice message={t("offlineBanner")} />}
+          {backupScope && <BackupDialog key={backupScope} scope={backupScope} actor={user.id}
+            branch={dedicated ? user.posBranchId : undefined} cart={permissions.includes("request.submit")}
+            open={backupOpen} show={showBackup} live={workspace.live} />}
+          <SyncNotice state={workspace} />
+          {!online && !dedicated && !workspace.enabled && <OfflineNotice message={t("offlineBanner")} />}
           <Suspense fallback={<RouteLoading />}>
-          {renderWorkspace()}
+          {workspace.ready && renderWorkspace()}
           </Suspense>
         </Box>
       </PageContainer>
       </Box>
       <LanguageMenu anchor={languageAnchor} onClose={() => setLanguageAnchor(null)} />
-      <Menu anchorEl={accountAnchor} open={Boolean(accountAnchor)} onClose={() => setAccountAnchor(null)}><MenuItem disabled>{user.email}</MenuItem><MenuItem onClick={() => { setAccountAnchor(null); void onLogout(); }}><ListItemIcon><LogoutOutlinedIcon fontSize="small" /></ListItemIcon>{t("signOut")}</MenuItem></Menu>
+      <Menu anchorEl={accountAnchor} open={Boolean(accountAnchor)} onClose={() => setAccountAnchor(null)}><MenuItem disabled>{user.email}</MenuItem>
+        {backupScope && <MenuItem onClick={() => { setAccountAnchor(null); showBackup(true); }}>{t("backupTitle")}</MenuItem>}
+        <MenuItem onClick={() => { setAccountAnchor(null); void onLogout(); }}><ListItemIcon><LogoutOutlinedIcon fontSize="small" /></ListItemIcon>{t("signOut")}</MenuItem></Menu>
     </Box>
   );
 
@@ -329,13 +366,13 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
     if (!activeRoute || !path) return <SectionCard><ErrorState message={t("noWorkspaceAccessDescription")} title={t("noWorkspaceAccess")} /></SectionCard>;
     const navigate = (next: string) => { window.location.hash = next; };
     switch (activeRoute.view) {
-      case "requisitions": return <RequisitionPage key={user.id} actor={user.id} online={serviceOnline} sidebarTarget={branchOnly ? branchSlot : undefined} />;
-      case "manager": return <ManagerApprovalPage online={serviceOnline} onNavigate={navigate} path={path} permissions={permissions} />;
-      case "warehouse": return <WarehouseOperationsPage online={serviceOnline} onNavigate={navigate} path={path} permissions={permissions} />;
-      case "reports": return <ReportsDashboardPage canExport={permissions.includes("reports.export")} online={serviceOnline} path={path} />;
-      case "items": return <ItemsPage online={serviceOnline} />;
-      case "audit": return <AuditActivityWorkspace online={serviceOnline} path={path} />;
-      case "admin": return <AdministrationWorkspace online={serviceOnline} path={path} />;
+      case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;
+      case "manager": return <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
+      case "warehouse": return <WarehouseOperationsPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
+      case "reports": return <ReportsDashboardPage canExport={workspace.live && permissions.includes("reports.export")} online={available} path={path} />;
+      case "items": return <ItemsPage cached={workspace.enabled} online={workspace.live} />;
+      case "audit": return <AuditActivityWorkspace online={available} path={path} />;
+      case "admin": return <AdministrationWorkspace online={available} live={workspace.live} path={path} />;
       case "dashboard": return (
             <>
               <PageHeader title={t("welcome", { name: user.username })} />
@@ -372,9 +409,15 @@ export function App() {
   const loadSession = useCallback(async () => {
     clearPages();
     setState("checking");
+    let unreachable = true;
     try {
-      const response = await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin" });
+      if (!navigator.onLine && (storedGrant() || branchAccess())) throw new TypeError("offline");
+      const response = await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(8000) });
+      unreachable = response.status >= 500;
       if (response.status === 401 || response.status === 403) {
+        stopBackground();
+        forgetAccess();
+        revokeWorkspace();
         if (accountDisabled(await response.json().catch(() => null))) setLoginError("accountDisabled");
         setUser(null);
         setState("anonymous");
@@ -382,15 +425,28 @@ export function App() {
       }
       if (!response.ok) throw new Error("session unavailable");
       const result = (await response.json()) as { user: SessionUser | null };
-      if (!result.user) { setUser(null); setState("anonymous"); return; }
+      if (!result.user) { stopBackground(); forgetAccess(); revokeWorkspace(); setUser(null); setState("anonymous"); return; }
       setUser(result.user);
       setState("authenticated");
     } catch {
+      const access = unreachable && storedGrant();
+      if (access) {
+        setUser({ ...access.user, email: null, offlineBoot: true });
+        setState("authenticated");
+        return;
+      }
+      const cached = unreachable && branchAccess();
+      if (cached) {
+        // A local workspace never inherits any additional privileges.
+        setUser({ id: cached.actor, username: cached.username, email: null, offlineBoot: true, posBranchId: cached.branchId,
+          permissions: ["branch.read", "request.submit"], roles: ["branch_employee"] });
+        setState("authenticated");
+        return;
+      }
       setState("error");
     }
   }, []);
 
-  useEffect(() => { void loadSession(); }, [loadSession]);
 
   // Once the shell unmounts, remove any queries recreated by its last render.
   useEffect(() => {
@@ -399,6 +455,10 @@ export function App() {
 
   useEffect(() => {
     const expired = (event: Event) => {
+      if (state === "signingOut") markSignOut(false);
+      if (user) stopBackground(user.id);
+      if (storedGrant()?.user.id === user?.id) revokeWorkspace();
+      if (branchAccess()?.actor === user?.id) forgetAccess();
       clearPages();
       setUser(null);
       const disabled = (event as CustomEvent).detail?.disabled;
@@ -407,7 +467,7 @@ export function App() {
     };
     window.addEventListener(SESSION_EXPIRED_EVENT, expired);
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
-  }, []);
+  }, [user?.id, state]);
 
   useLayoutEffect(() => {
     if (state !== "authenticated") return;
@@ -427,6 +487,7 @@ export function App() {
           const { user: updatedUser } = await response.json() as { user: SessionUser | null };
           if (!controller.signal.aborted) {
             if (!updatedUser || updatedUser.id !== user?.id) return endSession();
+            if (updatedUser.workspaceScope !== user.workspaceScope) return endSession();
             setUser(updatedUser);
           }
         }
@@ -446,10 +507,14 @@ export function App() {
   }, [state, user?.id]);
 
   const submitLogin = async (username: string, password: string) => {
+    stopBackground();
+    forgetAccess();
+    revokeWorkspace();
     setSubmitting(true);
     setLoginError(null);
     try {
       const result = await getJson<{ user: SessionUser }>("/api/v1/auth/login", { body: JSON.stringify({ username, password }), headers: { "Content-Type": "application/json" }, method: "POST" });
+      markSignOut(false);
       if (Array.isArray(result?.user?.permissions)) {
         setUser(result.user);
         clearPages();
@@ -465,25 +530,45 @@ export function App() {
     }
   };
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
+    markSignOut(true);
+    stopBackground();
+    forgetAccess();
+    revokeWorkspace();
     setState("signingOut");
     setUser(null);
     clearPages();
     try {
-      const csrf = await getJson<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" });
+      const csrf = await getJson<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store", signal: AbortSignal.timeout(8000) });
       if (!csrf?.csrfToken) throw new Error("Missing CSRF token");
-      const result = await getJson<{ success: true }>("/api/v1/auth/logout", { headers: { "x-csrf-token": csrf.csrfToken }, method: "POST" });
+      const result = await getJson<{ success: true }>("/api/v1/auth/logout", { signal: AbortSignal.timeout(8000), headers: { "x-csrf-token": csrf.csrfToken }, method: "POST" });
       if (result?.success !== true) throw new Error("Unconfirmed logout");
+      markSignOut(false);
       setState("anonymous");
     } catch {
       // An authentication failure may already have ended the session.
       setState(current => current === "signingOut" ? "logoutFailed" : current);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (pendingSignOut()) void logout();
+    else void loadSession();
+  }, [loadSession, logout]);
+
+  useEffect(() => {
+    if (state !== "logoutFailed") return;
+    const retry = () => {
+      if (pendingSignOut()) void logout();
+      else setState("anonymous");
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [state, logout]);
 
   if (state === "checking") return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><LoadingState message={t("loadingDescription")} title={t("loadingTitle")} /></Box></Box>;
   if (state === "anonymous") return <LoginScreen busy={submitting} error={loginError ? t(loginError) : null} onSubmit={submitLogin} />;
-  if (state === "authenticated" && user) return <ApplicationShell onLogout={logout} user={user} />;
+  if (state === "authenticated" && user) return <ApplicationShell key={user.workspaceScope ?? user.id} onLogout={logout} user={user} />;
   const failedLogout = state === "logoutFailed";
   return (
     <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}>

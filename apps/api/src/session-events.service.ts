@@ -9,7 +9,8 @@ const disabledEvent = "event: account-disabled\ndata: {}\n\n";
 
 @Injectable()
 export class SessionEvents implements OnModuleDestroy {
-  private readonly clients = new Map<PassThrough, Pick<SessionRecord, "id" | "userId">>();
+  private readonly clients = new Map<PassThrough, Pick<SessionRecord, "id" | "userId"> & {grants: string[]}>();
+  private readonly reminders = new Map<string, NodeJS.Timeout>();
   private timer?: NodeJS.Timeout;
   private checking = false;
 
@@ -18,17 +19,37 @@ export class SessionEvents implements OnModuleDestroy {
     @Inject(SessionService) private readonly sessions: SessionService,
   ) {}
 
-  open({ id, userId }: SessionRecord) {
+  open({ id, userId }: SessionRecord, grants: string[] = []) {
     const stream = new PassThrough();
     stream.write("retry: 5000\n: connected\n\n");
     if (this.sessions.wasDisabled(id)) return stream.end(disabledEvent);
-    this.clients.set(stream, { id, userId });
+    this.clients.set(stream, { id, userId, grants });
     stream.once("close", () => {
       this.clients.delete(stream);
       if (!this.clients.size) this.stopTimer();
     });
     this.timer ??= setInterval(() => void this.checkClients(), 5000).unref();
     return stream;
+  }
+
+  // Coalesce bursts. Clients re-read with current permissions, never receive
+  // actual documents, actor IDs or branch IDs over this stream.
+  notifyChange(route: string) {
+    if (!this.clients.size) return;
+    const catalog = /^\/api\/v1\/admin\/(items|item-setup|categories|branches|units|suppliers)(\/|$)/.test(route);
+    const workflow = /^\/api\/v1\/(manager|warehouse)\/requests\//.test(route)
+      || /^\/api\/v1\/requisitions\/[^/]+\/(submit|resubmit)$/.test(route);
+    if (!catalog && !workflow) return;
+    const kind = catalog ? "catalog-changed" : "workflow-changed";
+    if (this.reminders.has(kind)) return;
+    const grants = catalog ? ["request.submit","admin.manage"] : ["request.review","warehouse.process","reports.view"];
+    this.reminders.set(kind,setTimeout(() => {
+      this.reminders.delete(kind);
+      for (const [stream,client] of this.clients) {
+        if (stream.destroyed || stream.writableEnded || !grants.some(grant => client.grants.includes(grant))) continue;
+        if (!stream.write(`event: ${kind}\ndata: {}\n\n`)) stream.destroy();
+      }
+    },1000).unref());
   }
 
   disabled(userId: string, revokedIds: string[]) {
@@ -77,6 +98,8 @@ export class SessionEvents implements OnModuleDestroy {
 
   onModuleDestroy() {
     this.stopTimer();
+    for (const timer of this.reminders.values()) clearTimeout(timer);
+    this.reminders.clear();
     for (const stream of this.clients.keys()) stream.destroy();
     this.clients.clear();
   }
@@ -89,7 +112,7 @@ export class SessionEventsController {
 
   @Get("events")
   listen(@Req() request: AuthenticatedRequest, @Res() reply: FastifyReply) {
-    const stream = this.events.open(request.restaurantSession);
+    const stream = this.events.open(request.restaurantSession, request.restaurantAccess.permissions);
     reply.raw.once("close", () => stream.destroy());
     return reply.type("text/event-stream").header("Cache-Control", "no-store, no-transform")
       .header("X-Accel-Buffering", "no").send(stream);

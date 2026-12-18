@@ -307,7 +307,7 @@ function DocumentWorkspace({ kind, online, active, revision, onDocument }: {
   </SectionCard>;
 }
 
-export function HistoricalRecordsPage({ online }: { online: boolean }) {
+export function HistoricalRecordsPage({ online, live = online }: { online: boolean; live?: boolean }) {
   const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<WorkspaceTab>("item");
   const [revision, setRevision] = useState(0);
@@ -323,7 +323,7 @@ export function HistoricalRecordsPage({ online }: { online: boolean }) {
   ] as const;
   return <Stack spacing={2} sx={{ "--history-back-direction": i18n.dir() === "rtl" ? -1 : 1 }}>
     <PageHeader title={t("historicalRecords")} actions={<Stack direction="row" spacing={1}>
-      <Button startIcon={<UploadFileOutlinedIcon />} variant="outlined" onClick={() => setImportsOpen(true)} disabled={!online}>{t("h.importManagement")}</Button>
+      <Button startIcon={<UploadFileOutlinedIcon />} variant="outlined" onClick={() => setImportsOpen(true)} disabled={!live}>{t("h.importManagement")}</Button>
       <Button disabled={!online} onClick={refresh}>{t("h.refresh")}</Button>
     </Stack>} />
     {!online && <Alert severity="warning">{t("h.offline")}</Alert>}
@@ -346,7 +346,7 @@ export function HistoricalRecordsPage({ online }: { online: boolean }) {
     </Box>)}
     {importsOpen && <Dialog open fullWidth maxWidth="xl" onClose={() => { if (!importBusy) setImportsOpen(false); }}>
       <DialogTitle>{t("h.importManagement")}</DialogTitle>
-      <DialogContent><HistoricalImportPanel online={online} onChanged={refresh} onBusyChange={setImportBusy} /></DialogContent>
+      <DialogContent><HistoricalImportPanel online={live} onChanged={refresh} onBusyChange={setImportBusy} /></DialogContent>
       <DialogActions><Button disabled={importBusy} onClick={() => setImportsOpen(false)}>{t("h.close")}</Button></DialogActions>
     </Dialog>}
     {documentId && <HistoricalDocumentDialog key={documentId} id={documentId} online={online} onClose={() => setDocumentId(null)} />}

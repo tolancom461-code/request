@@ -1,3 +1,4 @@
+import { CatalogChanges } from "./catalog-changes.js";
 import { cartReceipt } from "./cart-receipt.js";
 import { catalogPageIds, popularLinks, readBranchPos, requestableItem, visibleLinks } from "./branch-pos.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
@@ -91,7 +92,39 @@ export class RequisitionService {
       if (ids) rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
       return { total, ordered: popular ? rows.slice(offset, offset + input.pageSize) : rows };
     });
-    const data = await Promise.all(ordered.map(async (row) => {
+    const data = await this.catalogData(ordered);
+    return { page: input.page, pageSize: input.pageSize, total, data };
+  }
+
+  private readonly catalogChanges = new CatalogChanges();
+
+  async offlineCatalog(actor: string, username: string, branchId: string, cursor?: string) {
+    const { id, code, nameAr, nameEn, nameUr } = await this.assertBranch(actor, branchId);
+    const branch = { id, code, nameAr, nameEn, nameUr };
+    const { pos, popular, rows, draft } = await this.prisma.$transaction(async tx => {
+      const pos = await readBranchPos(tx, branchId);
+      const popular = await popularLinks(tx, branchId);
+      const rows = await tx.branchItem.findMany({
+        where: this.catalogWhere(branchId),
+        include: { item: { include: { itemUnits: { where: { status: "active" }, include: { unit: true } } } } },
+      });
+      const current = await tx.requestRecord.findFirst({
+        where: { branchId, createdByUserId: actor, status: "draft" },
+        orderBy: { updatedAt: "desc" }, select: { id: true },
+      });
+      const draft = current ? await this.detailInTransaction(tx, current.id) : null;
+      return { pos, popular, rows, draft };
+    }, { maxWait: 10000, timeout: 30000 });
+    // Compare before generating short-lived image URLs.
+    const changes = this.catalogChanges.diff(actor, branchId, rows, cursor);
+    const items = await this.catalogData(changes.rows);
+    return { actor, username, delta: changes.delta, catalog: { cursor: changes.cursor, branch, pos: { ...pos, popularCount: popular.length }, items, popular, draft } };
+  }
+
+  private catalogData(ordered: Prisma.BranchItemGetPayload<{
+    include: { item: { include: { itemUnits: { include: { unit: true } } } } }
+  }>[]) {
+    return Promise.all(ordered.map(async (row) => {
       const baseUnit = row.item.itemUnits.find((entry) => entry.isBaseUnit) ?? row.item.itemUnits[0];
       return {
         branchItemId: row.id,
@@ -112,7 +145,6 @@ export class RequisitionService {
         ...this.localized(row.item),
       };
     }));
-    return { page: input.page, pageSize: input.pageSize, total, data };
   }
 
   async units(userId: string, branchItemId: string) {
@@ -238,12 +270,22 @@ export class RequisitionService {
     return this.submissions.submitFirstTime(requestId, userId, expectedRowVersion);
   }
 
-  async submit(userId: string, requestId: string, expectedRowVersion?: number) {
+  async submit(userId: string, requestId: string, expectedRowVersion?: number, operationId?: string) {
+    if (operationId) {
+      await this.assertOwnedRequest(userId, requestId);
+      await this.submissions.submitFirstTime(requestId, userId, expectedRowVersion, operationId);
+      return this.requestDetail(userId, requestId);
+    }
     await this.submitDraft(userId, requestId, expectedRowVersion);
     return this.requestDetail(userId, requestId);
   }
 
-  async resubmit(userId: string, requestId: string, expectedRowVersion?: number) {
+  async resubmit(userId: string, requestId: string, expectedRowVersion?: number, operationId?: string) {
+    if (operationId) {
+      await this.assertOwnedRequest(userId, requestId);
+      await this.submissions.resubmitReturned(requestId, userId, expectedRowVersion, operationId);
+      return this.requestDetail(userId, requestId);
+    }
     const request = await this.assertOwnedRequest(userId, requestId);
     if (request.status !== RequestStatus.returned) throw new BadRequestException("Only a returned request may be resubmitted.");
     if (expectedRowVersion !== undefined && request.rowVersion !== expectedRowVersion) throw new ConflictException("Request changed concurrently; reload it before resubmitting.");
