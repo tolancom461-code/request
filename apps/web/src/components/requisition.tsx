@@ -14,7 +14,7 @@ import { resolveLocale } from "../theme";
 import { useTranslation } from "react-i18next";
 import { endSession, notifyApiAccess } from "../session-events";
 import { Alert, Badge, Box, Button, Card, CardActionArea, InputAdornment, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, InputLabel, MenuItem, Paper, Select, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from "@mui/material";
-import AddShoppingCartOutlinedIcon from "@mui/icons-material/AddShoppingCartOutlined";
+import { QuantityDialog, validQuantity } from "./quantity-dialog";
 import { CatalogImage } from "./catalog-image";
 import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
@@ -135,6 +135,11 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
     ? "/api/v1/requisition/branches/" + branchId + categoryPath + "/items?" + params : null, pos?.revision, readable);
   const items = useMemo(() => snapshot ? localPage(snapshot, categoryId, term, locale, catalogPage, POS_PAGE_SIZE)
     : catalog.data, [snapshot, categoryId, term, locale, catalogPage, catalog.data]);
+  const editItem = editingLine && (snapshot?.items ?? items?.data)?.find(item => item.branchItemId === editingLine.branchItemId);
+  const editLookup = usePageData<CatalogPage>("catalog", editingLine && !editItem && !snapshot && online && branchId
+    ? "/api/v1/requisition/branches/" + branchId + "/items?" + new URLSearchParams({
+      page: "1", pageSize: String(POS_PAGE_SIZE), locale, search: editingLine.sku,
+    }) : null, pos?.revision, readable);
   useEffect(() => {
     if (snapshot && !online) setActiveTab("catalog");
   }, [snapshot, online]);
@@ -420,10 +425,19 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
           </>}
         </div>
       </div>
-      {selection && <QuantityDialog error={error} syncError={syncError} busy={busy || hardFailure} item={selection} language={i18n.language} onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
+      {selection && <QuantityDialog title={t("chooseQuantityUnit")} name={localized(selection, i18n.language)}
+        item={selection} error={error} syncError={syncError} busy={busy || hardFailure}
+        onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()}
+        quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} unitId={unitId} units={units} />}
       {cartOpen && displayedRequest && <CartDialog submissionQueued={sync.submitting} error={error} local={localCart} blocked={localCart ? hardFailure : blocked} syncNotice={<>{indicator}{queued}{syncError}</>} busy={busy || hardFailure} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={snapshot ? { ...displayedRequest, items: displayedRequest.items.map(line => ({ ...line,
         units: line.units ?? snapshot.items.find(item => item.branchItemId === line.branchItemId)?.units })) } : displayedRequest} t={t} />}
-      {editingLine && <CartLineEditDialog error={correcting ? failure?.message ?? null : error} syncError={!correcting && syncError} busy={busy || (hardFailure && !correcting)} language={i18n.language} line={editingLine} onClose={() => { setError(null); setCorrecting(false); setEditingLine(null); }} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}
+      {editingLine && <QuantityDialog editing title={t("editRecord", { name: t("quantity") })}
+        name={localized(editingLine.item, i18n.language)}
+        item={editItem ?? editLookup.data?.data.find(item => item.branchItemId === editingLine.branchItemId)}
+        error={correcting ? failure?.message ?? null : error} syncError={!correcting && syncError}
+        busy={busy || (hardFailure && !correcting)}
+        onClose={() => { setError(null); setCorrecting(false); setEditingLine(null); }} onSave={() => void saveLineEdit()}
+        quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} unitId={editUnitId} units={editUnits} />}
       {discardOpen && <Dialog open onClose={busy ? undefined : () => setDiscardOpen(false)}>
         <DialogTitle>{t("cartRevert")}</DialogTitle>
         <DialogContent>{t("cartRevertNotice", { count: pending })}</DialogContent>
@@ -442,20 +456,6 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
       </Dialog>}
     </Box>
   );
-}
-
-function validQuantity(value: string) {
-  return /^\d+(\.\d{1,6})?$/.test(value) && Number(value) > 0 && Number(value) < 1e12;
-}
-
-function QuantityDialog({ syncError, error, item, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { syncError: React.ReactNode; error: string | null; item: CatalogItem; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
-  const invalid = !validQuantity(quantity);
-  return <Dialog transitionDuration={0} fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("chooseQuantityUnit")}</DialogTitle><DialogContent>{syncError}{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(item, language)}</Typography><TextField autoFocus onFocus={e => e.target.select()} slotProps={{ htmlInput: { inputMode: "decimal" } }} label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} />{units.length === 1 && units[0]?.id === unitId ? <Typography>{t("unit")} · {localized(units[0], language)}</Typography> : <FormControl><InputLabel id="request-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="request-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl>}</Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} startIcon={<AddShoppingCartOutlinedIcon />} variant="contained">{t("addToCart")}</BusyButton></DialogActions></Dialog>;
-}
-
-function CartLineEditDialog({ syncError, error, line, units, unitId, setUnitId, quantity, setQuantity, busy, language, onClose, onSave, t }: { syncError: React.ReactNode; error: string | null; line: RequestLine; units: ItemUnit[]; unitId: string; setUnitId: (value: string) => void; quantity: string; setQuantity: (value: string) => void; busy: boolean; language: string; onClose: () => void; onSave: () => void; t: (key: string, values?: Record<string, unknown>) => string }) {
-  const invalid = !validQuantity(quantity);
-  return <Dialog transitionDuration={0} fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("editRecord", { name: localized(line.item, language) })}</DialogTitle><DialogContent>{syncError}{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(line.item, language)}</Typography><TextField autoFocus onFocus={e => e.target.select()} slotProps={{ htmlInput: { inputMode: "decimal" } }} label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} />{units.length === 1 && units[0]?.id === unitId ? <Typography>{t("unit")} · {localized(units[0], language)}</Typography> : <FormControl><InputLabel id="cart-edit-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="cart-edit-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl>}</Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} variant="contained">{t("save")}</BusyButton></DialogActions></Dialog>;
 }
 
 function CartDialog({ submissionQueued, local, blocked, syncNotice, error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { submissionQueued: boolean; local: boolean; blocked: boolean; syncNotice: React.ReactNode; error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {

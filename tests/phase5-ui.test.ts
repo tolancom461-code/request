@@ -33,7 +33,7 @@ describe("Phase 5 requisition UI contract", () => {
 
   it("exposes an explicit cart edit flow with the existing protected PATCH contract", async () => {
     const ui = await read("apps/web/src/components/requisition.tsx");
-    expect(ui).toContain("CartLineEditDialog");
+    expect(ui).toContain("<QuantityDialog editing");
     const sync = await read("apps/web/src/components/cart-commands.ts");
     expect(sync).toContain('"PATCH"');
     expect(ui).toContain("expectedRowVersion: request.rowVersion");

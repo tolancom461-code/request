@@ -108,6 +108,7 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     const actor = "photo-worker", scope = scopeKey(actor, branch.id);
     const remote = "https://images.example.test/items/abc/webp-v1/abc-pos.webp?signature=temporary";
     const item = { branchItemId:"photo", sku:"OFFLINE", nameAr:"أرز",nameEn:"Rice",nameUr:"چاول",barcode:null,
+      units:[{ ...initialRequest.items[0]!.unit, id:"unit-piece", isBaseUnit:true }],
       categoryId:"category-dom",imageAvailable:true,imageUrl:remote,localImage:photoKey(scope,remote),baseUnit:null };
     const other = {...item,branchItemId:"missing",sku:"SECOND",imageUrl:remote.replace("abc-pos","def-pos"),
       localImage:photoKey(scope,remote.replace("abc-pos","def-pos"))};
@@ -137,6 +138,12 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       </I18nextProvider>);
       await screen.findByText(i18n.t("cachePhotos"));
       await waitFor(()=>expect(view.container.querySelector(".pos-photo img")?.getAttribute("src")).toBe("blob:local-webp"));
+      const user = userEvent.setup();
+      await user.click(view.container.querySelector<HTMLImageElement>(".pos-photo img")!);
+      const dialog = within(await screen.findByRole("dialog"));
+      await waitFor(() => expect(dialog.getByRole("img", {name:"Rice"}).getAttribute("src")).toBe("blob:local-webp"));
+      await user.click(dialog.getByRole("button", {name:"Increase quantity"}));
+      expect(dialog.getByRole("button", {name:"Quantity"}).textContent).toBe("2");
       expect(fetch).not.toHaveBeenCalled();
       view.unmount();
       vi.mocked(fetch).mockResolvedValueOnce(photo());
@@ -342,6 +349,62 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(writes()[0]?.[0]).toBe("/api/v1/requisitions");
   });
 
+  test("steps once per press, keeps the device keyboard closed and saves fractional quantities", async () => {
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const button = (name: string) => dialog.getByRole("button", { name });
+    const quantity = button("Quantity");
+    const plus = button("Increase quantity");
+    const minus = button("Decrease quantity");
+    expect(quantity.textContent).toBe("1");
+    expect(minus).toHaveProperty("disabled", true);
+    await user.pointer({ keys: "[MouseLeft>]", target: plus });
+    await new Promise(resolve => setTimeout(resolve, 750));
+    expect(quantity.textContent).toBe("1");
+    await user.pointer("[/MouseLeft]");
+    expect(quantity.textContent).toBe("2");
+    await user.click(plus);
+    await user.click(plus);
+    expect(quantity.textContent).toBe("4");
+    await user.click(minus);
+    expect(quantity.textContent).toBe("3");
+    await user.click(quantity);
+    expect(dialog.queryByRole("textbox")).toBeNull();
+    expect(dialog.queryByRole("spinbutton")).toBeNull();
+    for (const digit of ["2", ".", "4", "Delete last digit", "5"]) await user.click(button(digit));
+    expect(quantity.textContent).toBe("2.5");
+    await user.click(plus);
+    expect(quantity.textContent).toBe("3.5");
+    await user.click(minus);
+    await user.click(button("Add to cart"));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/requisitions", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ branchId: branch.id, firstLine: { branchItemId: "branch-item-dom", itemUnitId: "unit-piece", requestedQuantity: "2.5" } }),
+    })));
+  });
+
+  test.each(["ar", "ur"])("handles localized digits, valid limits and exact steps in %s", async locale => {
+    await i18n.changeLanguage(locale);
+    const user = userEvent.setup();
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: /SKU-DOM/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const button = (key: string) => dialog.getByRole("button", {name: i18n.t(key)});
+    const quantity = button("quantity");
+    await user.keyboard("٠");
+    expect(button("addToCart")).toHaveProperty("disabled", true);
+    await user.keyboard("٫۵");
+    expect(quantity.textContent).toBe("0.5");
+    expect(button("qtyMinus")).toHaveProperty("disabled", true);
+    await user.click(button("qtyPlus"));
+    expect(quantity.textContent).toBe("1.5");
+    await user.keyboard("999999999999.000001");
+    expect(button("qtyPlus")).toHaveProperty("disabled", true);
+    await user.click(button("qtyMinus"));
+    expect(quantity.textContent).toBe("999999999998.000001");
+  });
+
   test("edits a draft cart line through the real CSRF-protected PATCH contract", async () => {
     const user = userEvent.setup();
     render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
@@ -349,11 +412,13 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     await user.click(await screen.findByRole("button", { name: "Add to cart" }));
     await user.click(await screen.findByRole("button", { name: /^Cart/ }));
     await user.click(await screen.findByRole("button", { name: /Edit Rice/ }));
-    const quantity = await screen.findByRole("spinbutton", { name: "Quantity" });
-    await user.clear(quantity); await user.type(quantity, "0.0000001");
+    const quantity = await screen.findByRole("button", { name: "Quantity" });
+    await user.click(quantity);
+    await user.keyboard("0.0000001");
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
     expect(quantity.getAttribute("aria-invalid")).toBe("true");
-    await user.clear(quantity); await user.type(quantity, "2");
+    await user.click(quantity);
+    await user.keyboard("2");
     await user.click(screen.getByRole("combobox", { name: "Unit" }));
     await user.click(await screen.findByRole("option", { name: /BOX.*Box/ }));
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -505,7 +570,7 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     await user.click(await screen.findByRole("button", { name: "Close" }));
     await user.click(await screen.findByRole("button", { name: "Catalog" }));
     await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
-    await screen.findByRole("spinbutton", { name: "Quantity" });
+    await screen.findByRole("button", { name: "Quantity" });
     await user.click(screen.getByRole("button", { name: "Add to cart" }));
     expect(fetch).toHaveBeenCalledWith("/api/v1/requisitions", expect.objectContaining({
       method: "POST", body: JSON.stringify({ branchId: branch.id, firstLine: { branchItemId: "branch-item-dom", itemUnitId: "unit-piece", requestedQuantity: "1" } }),
@@ -552,16 +617,15 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     });
     render(<I18nextProvider i18n={i18n}><RequisitionPage online actor="worker-1" /></I18nextProvider>);
     await user.click(await screen.findByRole("button", { name: /Rice.*SKU-DOM/ }));
-    expect(screen.getByRole("spinbutton")).toBe(document.activeElement);
+    expect(screen.getByRole("button", { name: "Quantity" })).toBe(document.activeElement);
     expect(screen.queryByRole("combobox")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Add to cart" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: /^Cart/ }));
     expect(screen.getByRole("button", { name: "Submit for approval" })).toHaveProperty("disabled", true);
     await user.click(screen.getByRole("button", { name: "Edit Rice" }));
-    const field = screen.getByRole("spinbutton");
-    await user.clear(field);
-    await user.type(field, "7");
+    await user.click(screen.getByRole("button", { name: "Quantity" }));
+    await user.click(screen.getByRole("button", { name: "7" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("7")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Remove" }));
@@ -645,10 +709,9 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       init?.method === "POST" && String(url).endsWith("/requisitions"))).toBe(true));
     expect((await screen.findByRole("alert")).textContent).toContain("Quantity outside range");
     await user.click(screen.getByRole("button", { name: "Edit Rice" }));
-    const field = await screen.findByRole("spinbutton");
-    expect(field).toHaveProperty("value", "1");
-    await user.clear(field);
-    await user.type(field, "2");
+    const field = await screen.findByRole("button", { name: "Quantity" });
+    expect(field.textContent).toBe("1");
+    await user.click(screen.getByRole("button", { name: "Increase quantity" }));
     vi.mocked(fetch).mockImplementation(original);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Saved");
