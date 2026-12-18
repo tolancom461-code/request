@@ -233,7 +233,11 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
   const submit = async () => {
     if (!request || !isEditable(request) || busy || hardFailure) return;
     if (localCart) {
-      sync.queueSubmit();
+      const saved = sync.queueSubmit();
+      if (saved && (!online || sync.transient)) {
+        setCartOpen(false);
+        setError(null);
+      }
       setConfirmOpen(false);
       return;
     }
@@ -260,11 +264,14 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
   const banner = <PosBanner name={selectedBranch ? branchName(selectedBranch, i18n.language) : ""} logo={pos?.logoDataUrl} />;
   const hardFailure = sync.submitting || (!!failure && !sync.transient);
   const blocked = !!pending || !!failure;
-  const status = localCart ? (failure && !sync.transient ? "cartSyncFailed" : !pending ? "cartSynced"
+  const waitingToSubmit = sync.submitting && (!online || sync.transient) && (!failure || sync.transient);
+  const status = waitingToSubmit ? "submitWaiting" : localCart ? (failure && !sync.transient ? "cartSyncFailed" : !pending ? "cartSynced"
     : !online || sync.transient ? "cartLocal" : "cartSaving") : failure ? "cartSyncFailed" : pending ? online ? "cartSaving" : "cartWaiting" : "cartSaved";
   const indicator = (snapshot || request || failure) && <Chip size="small" role="status" variant="outlined"
     color={status === "cartSyncFailed" ? "error" : pending ? "warning" : "success"} label={t(status)} />;
-  const queued = sync.submitting && <Alert severity="info">{t("queuedSubmit")}</Alert>;
+  const queued = sync.submitting && (!failure || sync.transient) && (
+    <Alert severity="info">{t(waitingToSubmit ? "submitSavedLocally" : "queuedSubmit")}</Alert>
+  );
   const syncError = failure && <Alert severity="error" sx={{ mb: 1 }}>
     {sync.failedLine && <strong>{localized(sync.failedLine.item, i18n.language)} · {sync.failedLine.requestedQuantity} </strong>}
     {failure.status === 409 ? t("cartConflict") : failure.status === -1 ? t("cartStorage") :
@@ -332,7 +339,7 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
           {!cartOpen && !selection && !editingLine && syncError}
           {!cartOpen && queued}
           {sync.storageWarning && <Alert severity="warning">{t("cartStorage")}</Alert>}
-          {!online && !cached && <Alert severity="warning" sx={{ mb: 2 }}>{t(snapshot ? "localMode" : "requisitionOffline")}</Alert>}
+          {!online && !cached && !waitingToSubmit && <Alert severity="warning" sx={{ mb: 2 }}>{t(snapshot ? "localMode" : "requisitionOffline")}</Alert>}
           {error && !cartOpen && !selection && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}
           {(historyList.error || catalog.error || branchList.error || categoryList.error) && <Alert severity="error">{t("requisitionLoadFailed")}</Alert>}
           {activeTab === "history" ? <>
@@ -410,7 +417,7 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
         </div>
       </div>
       {selection && <QuantityDialog error={error} syncError={syncError} busy={busy || hardFailure} item={selection} language={i18n.language} onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()} quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} t={t} unitId={unitId} units={units} />}
-      {cartOpen && displayedRequest && <CartDialog error={error} local={localCart} blocked={localCart ? hardFailure : blocked} syncNotice={<>{indicator}{queued}{syncError}</>} busy={busy || hardFailure} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={snapshot ? { ...displayedRequest, items: displayedRequest.items.map(line => ({ ...line,
+      {cartOpen && displayedRequest && <CartDialog submissionQueued={sync.submitting} error={error} local={localCart} blocked={localCart ? hardFailure : blocked} syncNotice={<>{indicator}{queued}{syncError}</>} busy={busy || hardFailure} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={snapshot ? { ...displayedRequest, items: displayedRequest.items.map(line => ({ ...line,
         units: line.units ?? snapshot.items.find(item => item.branchItemId === line.branchItemId)?.units })) } : displayedRequest} t={t} />}
       {editingLine && <CartLineEditDialog error={correcting ? failure?.message ?? null : error} syncError={!correcting && syncError} busy={busy || (hardFailure && !correcting)} language={i18n.language} line={editingLine} onClose={() => { setError(null); setCorrecting(false); setEditingLine(null); }} onSave={() => void saveLineEdit()} quantity={editQuantity} setQuantity={setEditQuantity} setUnitId={setEditUnitId} t={t} unitId={editUnitId} units={editUnits} />}
       {discardOpen && <Dialog open onClose={busy ? undefined : () => setDiscardOpen(false)}>
@@ -470,17 +477,17 @@ function CartLineEditDialog({ syncError, error, line, units, unitId, setUnitId, 
   return <Dialog transitionDuration={0} fullWidth maxWidth="xs" onClose={onClose} open><DialogTitle>{t("editRecord", { name: localized(line.item, language) })}</DialogTitle><DialogContent>{syncError}{error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}<Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(line.item, language)}</Typography><TextField autoFocus onFocus={e => e.target.select()} slotProps={{ htmlInput: { inputMode: "decimal" } }} label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} error={invalid} helperText={invalid ? t("invalidRequestQuantity") : undefined} />{units.length === 1 && units[0]?.id === unitId ? <Typography>{t("unit")} · {localized(units[0], language)}</Typography> : <FormControl><InputLabel id="cart-edit-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="cart-edit-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, language)}</MenuItem>)}</Select></FormControl>}</Box></DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || invalid} onClick={onSave} variant="contained">{t("save")}</BusyButton></DialogActions></Dialog>;
 }
 
-function CartDialog({ local, blocked, syncNotice, error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { local: boolean; blocked: boolean; syncNotice: React.ReactNode; error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
-  const active = request.items.filter((line) => line.lineStatus === "active"); const editable = isEditable(request); const statusKey = request.status === "ready" ? "request_ready" : request.status;
+function CartDialog({ submissionQueued, local, blocked, syncNotice, error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { submissionQueued: boolean; local: boolean; blocked: boolean; syncNotice: React.ReactNode; error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
+  const active = request.items.filter((line) => line.lineStatus === "active"); const editable = isEditable(request) && !submissionQueued; const statusKey = request.status === "ready" ? "request_ready" : request.status;
   return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t(editable ? "cartReview" : "requestNumber")}{request.requestNumber && " · " + request.requestNumber}</DialogTitle><DialogContent>
-    {editable && syncNotice}
+    {isEditable(request) && syncNotice}
     {request.decisionReason && (request.status === "returned" || request.status === "rejected") && (
       <Alert severity={request.status === "returned" ? "warning" : "error"} sx={{ mb: 2, overflowWrap: "anywhere" }}>
         <strong>{t(request.status === "returned" ? "returnReason" : "rejectionReason")}</strong>
         <div dir="auto">{request.decisionReason}</div>
       </Alert>
     )}
-    {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}{!online && <Alert severity="warning" sx={{ mb: 2 }}>{t(local ? "localMode" : "requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, language)}<Typography color="text.secondary" variant="caption" sx={{ display: "block" }}>{line.sku}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || (!online && !line.units)} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy} disabled={blocked || !active.length || (!local && !online)} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
+    {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}{!online && !submissionQueued && <Alert severity="warning" sx={{ mb: 2 }}>{t(local ? "localMode" : "requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, language)}<Typography color="text.secondary" variant="caption" sx={{ display: "block" }}>{line.sku}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || (!online && !line.units)} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy && !blocked} disabled={blocked || !active.length || (!local && !online)} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
 }
 
 function RequestHistory({ history, loading, onOpen, language, t }: { history: RequestList | null; loading: boolean; onOpen: (id: string) => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {

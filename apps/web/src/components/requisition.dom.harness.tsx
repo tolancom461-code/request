@@ -40,6 +40,70 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     }));
   });
 
+  test.each([false, true])("offline submission closes only on local save, then syncs once (storage failure %s)", async storageFailure => {
+    const actor = "offline-confirm";
+    const key = cartKey(actor, branch.id);
+    const user = userEvent.setup();
+    const page = (online: boolean) => <I18nextProvider i18n={i18n}>
+      <RequisitionPage branchMode actor={actor} online={online} expectedBranch={branch.id} />
+    </I18nextProvider>;
+    vi.mocked(fetch).mockResolvedValueOnce(json({actor, username:"test",
+      catalog:{branch, items:[], pos, popular:[], draft:initialRequest}}));
+    const {rerender} = render(page(true));
+    try {
+      const cart = await screen.findByRole("button", {name: /^Cart/});
+      await waitFor(() => expect(cart).toHaveProperty("disabled", false));
+      rerender(page(false));
+      vi.mocked(fetch).mockClear();
+      await user.click(cart);
+      await user.click(await screen.findByRole("button", {name:i18n.t("submit")}));
+      const dialog = await screen.findByRole("dialog", {name:i18n.t("confirmSubmit")});
+      if (storageFailure) {
+        const set = Storage.prototype.setItem;
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(this: Storage, k, v) {
+          if (k === key) throw new DOMException("Full", "QuotaExceededError");
+          return set.call(this, k, v);
+        });
+      }
+      await user.click(within(dialog).getByRole("button", {name:i18n.t("submit")}));
+      if (storageFailure) {
+        const review = within(await screen.findByRole("dialog", {name:/DOM-REQ-001/}));
+        expect(await review.findByText(i18n.t("cartStorage"))).toBeTruthy();
+        expect(review.queryByText(i18n.t("submitSavedLocally"))).toBeNull();
+        expect(review.queryByRole("progressbar")).toBeNull();
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByText(i18n.t("submitWaiting"))).toBeTruthy();
+      expect(screen.getByText(i18n.t("submitSavedLocally"))).toBeTruthy();
+      const saved = localStorage.getItem(key);
+      expect(JSON.parse(saved!).submitKey).toBeTruthy();
+      await user.click(cart);
+      const review = within(await screen.findByRole("dialog"));
+      expect(review.getByText("Rice")).toBeTruthy();
+      expect(review.queryByRole("progressbar")).toBeNull();
+      expect(review.queryByRole("button", {name:i18n.t("submit")})).toBeNull();
+      expect(localStorage.getItem(key)).toBe(saved);
+      expect(fetch).not.toHaveBeenCalled();
+      const original = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        if (String(input).endsWith("/requisition/offline")) return json({actor, username:"test",
+          catalog:{branch, items:[], pos, popular:[], draft:initialRequest}});
+        if (String(input).endsWith("/request-dom/submit")) return json({...initialRequest, status:"pending_approval", rowVersion:8});
+        return original(input, init);
+      });
+      rerender(page(true));
+      await screen.findByText("Pending approval");
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/request-dom/submit"))).toHaveLength(1);
+    } finally {
+      localStorage.removeItem(key);
+      localStorage.removeItem(ACCESS_KEY);
+    }
+  });
+
   test("uses one catalog for category paging and partial multilingual searches even offline", async () => {
     const units = [{ id: "unit-piece", code: "PCS", nameAr: "قطعة", nameEn: "Piece", isBaseUnit: true }];
     const items = Array.from({length: 20}, (_, i) => ({
