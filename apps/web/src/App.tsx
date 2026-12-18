@@ -41,6 +41,7 @@ import LanguageOutlinedIcon from "@mui/icons-material/LanguageOutlined";
 import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
 import MenuIcon from "@mui/icons-material/Menu";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
+import PhotoCameraOutlinedIcon from "@mui/icons-material/PhotoCameraOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
 import AssignmentTurnedInOutlinedIcon from "@mui/icons-material/AssignmentTurnedInOutlined";
@@ -67,6 +68,7 @@ import { resolveWorkspaceAccess } from "./workspace-access";
 import { AuditActivityWorkspace, Phase8NotificationButton } from "./components/notifications-audit";
 
 const AdministrationWorkspace = lazy(async () => ({ default: (await import("./components/admin")).AdministrationWorkspace }));
+const PhotoWorkspace = lazy(() => import("./components/photo-workspace"));
 const ItemsPage = lazy(async () => ({ default: (await import("./components/items")).ItemsPage }));
 const RequisitionPage = lazy(async () => ({ default: (await import("./components/requisition")).RequisitionPage }));
 const ManagerApprovalPage = lazy(async () => ({ default: (await import("./components/manager-approval")).ManagerApprovalPage }));
@@ -87,6 +89,7 @@ const workspaceIcons = {
   manager: AssignmentTurnedInOutlinedIcon,
   warehouse: WarehouseOutlinedIcon,
   reports: AssessmentOutlinedIcon,
+  photos: PhotoCameraOutlinedIcon,
   items: SettingsOutlinedIcon,
   audit: HistoryOutlinedIcon,
   admin: SettingsOutlinedIcon,
@@ -266,7 +269,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   }, [checkApi, dedicated, apiState]);
 
   const accountTools = <>
-    <Phase8NotificationButton online={workspace.live} />
+    {!user.roles?.includes("restaurant_assistant") && <Phase8NotificationButton online={workspace.live} />}
     {!sidebarTools && <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>}
     <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34, fontSize: sidebarTools ? 14 : undefined }}>{user.username.slice(0, sidebarTools ? 3 : 1).toUpperCase()}</Avatar></IconButton>
   </>;
@@ -370,6 +373,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
       case "manager": return <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
       case "warehouse": return <WarehouseOperationsPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
       case "reports": return <ReportsDashboardPage canExport={workspace.live && permissions.includes("reports.export")} online={available} path={path} />;
+      case "photos": return <PhotoWorkspace key={user.workspaceScope} online={workspace.live} pending={workspace.rows} />;
       case "items": return <ItemsPage cached={workspace.enabled} online={workspace.live} />;
       case "audit": return <AuditActivityWorkspace online={available} path={path} />;
       case "admin": return <AdministrationWorkspace online={available} live={workspace.live} path={path} />;

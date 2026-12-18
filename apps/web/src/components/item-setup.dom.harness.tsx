@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
 import { current, rememberWorkspace, revokeWorkspace, listWork, syncWork, discardWork } from "../workspace-store";
+import { SyncNotice, useWorkspaceSync } from "../workspace-sync";
 import { ItemSetupWorkspace } from "./item-setup";
 import { SESSION_EXPIRED_EVENT } from "../session-events";
 
@@ -239,6 +240,61 @@ function renderSetup(online = true) {
 }
 
 describe("Restaurant setup interactive workflow", () => {
+  test("device and camera share the size limit and show progress until server confirmation", async () => {
+    const scope = "a".repeat(64);
+    const id = crypto.randomUUID();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let save!: (res: Response) => void;
+    let finish!: (res: Response) => void;
+    const details = new Promise<Response>(resolve => { save = resolve; });
+    const photo = new Promise<Response>(resolve => { finish = resolve; });
+    const received: RequestInit[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/item-setup/items/rice") && init?.method === "PATCH") return details;
+      if (String(input).endsWith("/items/" + id + "/image") && init?.method === "POST") {
+        received.push(init);
+        return photo;
+      }
+      return original(input, init);
+    });
+    function Workspace() {
+      const state = useWorkspaceSync({id:"admin", username:"admin", workspaceScope:scope, permissions:["admin.manage"]}, false, true);
+      return <><SyncNotice state={state} /><ItemSetupWorkspace online={state.live} /></>;
+    }
+    const view = render(<I18nextProvider i18n={i18n}><Workspace /></I18nextProvider>);
+    try {
+      const user = userEvent.setup();
+      const row = (await screen.findByText("Rice")).closest("tr")!;
+      await user.click(within(row).getByRole("button", {name:"Manage"}));
+      const dialog = within(await screen.findByRole("dialog"));
+      const device = dialog.getByLabelText("Item image");
+      const camera = dialog.getByLabelText("Take a photo");
+      expect(device.hasAttribute("capture")).toBe(false);
+      expect(camera.getAttribute("capture")).toBe("environment");
+      expect(camera.getAttribute("accept")).toBe("image/*");
+      const size = 10 * 1024 * 1024;
+      await user.upload(device, new File([new Uint8Array(size + 1)], "large.jpg", {type:"image/jpeg"}));
+      expect(dialog.getByRole("alert").textContent).toContain("10 MiB");
+      await user.upload(device, new File([new Uint8Array(size)], "exact.jpg", {type:"image/jpeg"}));
+      expect(dialog.getByText("exact.jpg")).toBeTruthy();
+      await user.upload(camera, new File(["camera"], "shot.jpg", {type:"image/jpeg"}));
+      expect(dialog.getByText("shot.jpg")).toBeTruthy();
+      await user.click(dialog.getByRole("button", {name:"Save item"}));
+      await dialog.findByRole("progressbar", {name:/Preparing photo/});
+      save(json({id, imageObjectKey:null}));
+      await waitFor(() => expect(received.length).toBe(1));
+      expect(((received[0]!.body as FormData).get("image") as File).size).toBe(6);
+      await screen.findByRole("progressbar", {name:/Uploading and saving photo/});
+      finish(json({imageObjectKey:"items/"+id+"/webp-v1/abc.webp"}));
+      await waitFor(() => expect(screen.queryByRole("progressbar", {name:/Uploading and saving photo/})).toBeNull());
+      expect(await listWork(scope)).toEqual([]);
+    } finally {
+      view.unmount();
+      revokeWorkspace();
+      for (const work of await listWork(scope)) await discardWork(work.key);
+    }
+  });
+
   test("saves item details before queuing the photo and sending its multipart file on reconnect", async () => {
     const scope = "b".repeat(64);
     const id = crypto.randomUUID();

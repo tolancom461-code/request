@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
+import { resourceFor, wireBody } from "../apps/web/src/sync-contract";
 import { posKey, webpPair } from "../apps/api/src/item-images";
 import { ItemsService } from "../apps/api/src/items.service";
 import { StorageService } from "../apps/api/src/storage.service";
@@ -21,6 +22,20 @@ describe("centrally generated image pairs", () => {
     const encoded = await source(120,60).jpeg().withMetadata({orientation:6}).toBuffer();
     const result = await webpPair(encoded);
     expect(await sharp(result.pos).metadata()).toMatchObject({width:60,height:120});
+  });
+  it("converts and replays a 10 MiB photo but rejects one extra byte even with the same base64 length", async () => {
+    const bytes = Buffer.alloc(10 * 1024 * 1024 + 1);
+    (await source(80, 60).jpeg().toBuffer()).copy(bytes);
+    const exact = bytes.subarray(0, -1);
+    const {pos} = await webpPair(exact, "image/jpeg");
+    expect((await sharp(pos).metadata()).format).toBe("webp");
+    await expect(webpPair(bytes, "image/jpeg")).rejects.toThrow();
+    const path = "/api/v1/admin/items/" + crypto.randomUUID() + "/image";
+    const body = {operationId: crypto.randomUUID(), mime:"image/jpeg", previous:null, base64:exact.toString("base64")};
+    expect(resourceFor(path, "POST", body)).toBe(path);
+    const form = wireBody(path, body, new Headers()) as FormData;
+    expect((form.get("image") as Blob).size).toBe(exact.length);
+    expect(resourceFor(path, "POST", {...body, base64:bytes.toString("base64")})).toBeUndefined();
   });
   it("rejects invalid data and spoofed MIME labels",async () => {
     await expect(webpPair(Buffer.from("fake"),"image/webp")).rejects.toThrow();

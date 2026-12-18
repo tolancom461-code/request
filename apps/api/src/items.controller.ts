@@ -3,6 +3,7 @@ import { RecordStatus } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ItemsService, type ItemListQuery } from "./items.service.js";
+import { readImageUpload } from "./item-photos.controller.js";
 import { Permissions } from "./security.js";
 import type { SessionRecord } from "./session.service.js";
 
@@ -29,20 +30,8 @@ export class ItemsController {
   @Post(":id/status") setStatus(@Param("id") rawId: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.items.setStatus(this.id(rawId), z.object({ status }).parse(body).status, this.actor(request)); }
   @Get(":id/image") image(@Param("id") rawId: string) { return this.items.imageUrl(this.id(rawId)); }
   @Post(":id/image") async uploadImage(@Param("id") rawId: string, @Req() request: RequestWithSession) {
-    const file = await request.file();
-    if (!file) throw new BadRequestException("An image file is required.");
-    const bytes = await file.toBuffer();
-    if (file.file.truncated) throw new BadRequestException("Image exceeds the 5 MiB limit.");
-    const operation = request.headers["x-rom-image-operation"];
-    const base = request.headers["x-rom-image-base"];
-    if (operation === undefined && base === undefined)
-      return this.items.replaceImage(this.id(rawId), bytes, file.mimetype, bytes.byteLength, this.actor(request));
-    const expected = z.string().max(6000).parse(base);
-    let previous: string | null;
-    try { previous = expected === "-" ? null : decodeURIComponent(expected); }
-    catch { throw new BadRequestException("Invalid previous image."); }
-    return this.items.replaceImage(this.id(rawId), bytes, file.mimetype, bytes.byteLength, this.actor(request),
-      {id: id.parse(operation), previous});
+    const { bytes, mime, operation } = await readImageUpload(request);
+    return this.items.replaceImage(this.id(rawId), bytes, mime, bytes.byteLength, this.actor(request), operation);
   }
   @Delete(":id/image") removeImage(@Param("id") rawId: string, @Req() request: RequestWithSession) { return this.items.removeImage(this.id(rawId), this.actor(request)); }
   @Get(":id/units") units(@Param("id") rawId: string) { return this.items.listUnits(this.id(rawId)); }

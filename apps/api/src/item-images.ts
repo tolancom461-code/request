@@ -1,7 +1,12 @@
 import { BadRequestException } from "@nestjs/common";
 import sharp from "sharp";
 
-export const maxImageBytes = 5 * 1024 * 1024;
+export const maxImageBytes = 10 * 1024 * 1024;
+// The multipart parser may mark a file truncated as soon as the limit is reached.
+// Read one extra byte so a file of exactly 10 MiB is accepted.
+export const itemUploadLimits = { files: 1, fileSize: maxImageBytes + 1, parts: 10 };
+export const itemUploadOptions = { limits: itemUploadLimits, throwFileSizeLimit: false };
+export const imageSizeError = "Image size must be between 1 byte and 10 MiB.";
 export const itemFormats: Record<string, string> = {
   "image/jpeg": "jpeg", "image/png": "png", "image/webp": "webp",
   "image/avif": "heif", "image/tiff": "tiff", "image/gif": "gif",

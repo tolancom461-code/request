@@ -4,6 +4,7 @@ import { secureMysqlUrl } from "../apps/api/src/config.js";
 const prisma = new PrismaClient({ datasources: { db: { url: secureMysqlUrl(process.env.DATABASE_URL ?? "") } } });
 
 const permissions = [
+  ["item.photos.manage", "Manage assigned branches’ item photos"],
   ["profile.read", "Read own profile"],
   ["branch.read", "Read an assigned branch catalog"],
   ["request.submit", "Create and submit own-branch requests"],
@@ -22,13 +23,15 @@ const permissions = [
 ] as const;
 
 const rolePermissions: Record<string, string[]> = {
-  system_admin: permissions.map(([code]) => code),
+  system_admin: permissions.map(([code]) => code).filter(code => code !== "item.photos.manage"),
+  restaurant_assistant: ["item.photos.manage"],
   branch_employee: ["profile.read", "branch.read", "request.submit"],
   branch_manager: ["profile.read", "branch.read", "request.manager.review", "request.review", "request.approve", "request.return", "request.reject", "reports.view", "reports.export"],
   warehouse_manager: ["profile.read", "branch.read", "warehouse.process", "purchase.prepare", "purchase.issue", "purchase.record", "reports.view", "reports.export"],
 };
 
 const roles = [
+  ["restaurant_assistant", "مساعد مدير المطاعم"],
   ["system_admin", "System Admin"],
   ["branch_employee", "Branch Employee"],
   ["branch_manager", "Restaurant / Branch Manager"],

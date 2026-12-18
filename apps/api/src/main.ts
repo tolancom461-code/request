@@ -8,6 +8,7 @@ import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import multipart from "@fastify/multipart";
+import { itemUploadLimits } from "./item-images.js";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import { AppModule } from "./app.module.js";
@@ -40,7 +41,7 @@ export async function createApplication() {
     keyGenerator: (request: FastifyRequest) => (isStatic(request) ? "assets:" : "api:") + request.ip,
     errorResponseBuilder: () => new HttpException({ code: "RATE_LIMITED", message: "Too many requests. Try again later." }, 429),
   });
-  await app.register(multipart as never, { limits: { files: 1, fileSize: 5 * 1024 * 1024, parts: 10 } });
+  await app.register(multipart as never, { limits: itemUploadLimits });
   await app.register(cors as never, {
     origin: (origin: string | undefined, callback: (error: Error | null, allowedOrigin?: boolean | string) => void) => callback(null, !origin || origin === config.PUBLIC_APP_ORIGIN),
     credentials: true,

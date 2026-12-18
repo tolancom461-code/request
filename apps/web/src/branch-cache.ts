@@ -55,7 +55,8 @@ export function mergeCatalog(base: Snapshot | undefined, update: Snapshot, delta
   return {...update,items:[...items.values()]};
 }
 
-export async function missingPhotos(items: CatalogItem[]) {
+type Photo = Pick<CatalogItem, "imageAvailable" | "imageUrl" | "localImage">;
+export async function missingPhotos(items: Photo[]) {
   const images = items.filter(item => item.imageAvailable);
   if (!images.length) return 0;
   const cache = await caches.open(photoCache);
@@ -117,7 +118,7 @@ async function thumbnail(src: string, signal: AbortSignal) {
   } finally { bitmap.close(); }
 }
 
-export async function cachePhotos(scope: string, items: CatalogItem[], signal: AbortSignal,
+export async function cachePhotos(scope: string, items: Photo[], signal: AbortSignal,
   progress?: (done: number, total: number) => void) {
   const prefix = "/_rom_photo/" + encodeURIComponent(scope) + "/";
   if (!("caches" in window) && !items.some(item => item.imageAvailable)) return 0;

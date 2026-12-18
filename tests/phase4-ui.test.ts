@@ -14,10 +14,20 @@ describe("Phase 4 items administration UI contract", () => {
     expect(resolveWorkspaceAccess("#/admin/items", ["reports.view"]).path).toBe("#dashboard");
   });
 
+  it("limits the photo assistant to a single workspace even for a direct admin URL", () => {
+    const routes = resolveWorkspaceAccess("#/admin/items", ["item.photos.manage"]);
+    expect(routes.allowedRoutes.map(r => r.path)).toEqual(["#/item-photos"]);
+    expect(routes.path).toBe("#/item-photos");
+    expect(resolveWorkspaceAccess("#/item-photos", ["request.submit","branch.read"]).path).toBe("#/requisitions");
+  });
+
   it("renders item-first setup with supplier selection before restaurant assignment", () => {
     const items = read("apps/web/src/components/item-setup.tsx");
     for (const endpoint of ["/api/v1/admin/item-setup/items", "/api/v1/admin/item-setup/restaurants/", "/supplier", "/units", "/image"]) expect(items).toContain(endpoint);
-    expect(items).toContain('accept={imageTypes.join(",")}');
+    expect(items).toContain("<PhotoPicker");
+    const picker = read("apps/web/src/components/photo-picker.tsx");
+    expect(picker).toContain('accept={imageTypes.join(",")}');
+    expect(picker).toContain('capture="environment"');
     expect(read("apps/web/src/sync-contract.ts")).toContain('"image/jpeg", "image/png", "image/webp"');
     expect(items).toContain('itemImagePreview');
     expect(items).toContain("itemsOffline");

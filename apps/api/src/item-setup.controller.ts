@@ -13,6 +13,7 @@ import {
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ItemSetupService, type SetupImage } from "./item-setup.service.js";
+import { imageSizeError, itemUploadOptions, maxImageBytes } from "./item-images.js";
 import { Permissions } from "./security.js";
 import type { SessionRecord } from "./session.service.js";
 
@@ -71,13 +72,13 @@ export class ItemSetupController {
     let image: SetupImage | undefined;
     if (request.isMultipart()) {
       let dataSeen = false;
-      for await (const part of request.parts()) {
+      for await (const part of request.parts(itemUploadOptions)) {
         if (part.type === "file") {
           if (part.fieldname !== "image" || image)
             throw new BadRequestException("Only one item image is permitted.");
           const bytes = await part.toBuffer();
-          if (part.file.truncated)
-            throw new BadRequestException("Image exceeds the 5 MiB limit.");
+          if (part.file.truncated || bytes.byteLength > maxImageBytes)
+            throw new BadRequestException(imageSizeError);
           image = { bytes, contentType: part.mimetype };
         } else if (part.fieldname === "data" && !dataSeen) {
           dataSeen = true;

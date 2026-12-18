@@ -1,7 +1,8 @@
 import { renewBackground } from "./background-client";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Alert, Box, Button, Typography } from "@mui/material";
+import { imagePath } from "./sync-contract";
+import { Alert, Box, Button, LinearProgress, Snackbar, Typography } from "@mui/material";
 import { useTranslation } from "react-i18next";
 import { CATALOG_CHANGED, WORKFLOW_CHANGED, endSession } from "./session-events";
 import { clearPages, invalidatePages, pageClient } from "./data-pages";
@@ -168,7 +169,21 @@ export function SyncNotice({ state }: {state: ReturnType<typeof useWorkspaceSync
   const { rows, live, busy, failed } = state;
   const problem = rows.some(row => row.problem);
   if (!state.enabled || (live && !rows.length && !current.storageError && !current.stale)) return null;
-  return <Alert sx={{mb: 1}} severity={problem || failed || current.storageError ? "warning" : "info"}>
+  const head = rows.find(row => !row.problem);
+  const photo = rows.find(row => !row.problem && imagePath.test(row.path));
+  const uploading = photo && photo === head && live && !failed;
+  const rejected = rows.find(row => row.problem && imagePath.test(row.path));
+  return <>
+    {uploading && <Snackbar open anchorOrigin={{vertical: "bottom", horizontal: "center"}}>
+      <Box role="status" sx={{ bgcolor: "background.paper", color: "text.primary", borderRadius: 2, p: 2, boxShadow: 5,
+        width: 360, maxWidth: "100%", overflowWrap: "anywhere" }}>
+        <Typography variant="body2">{t("photoUploading")} <bdi>{photo.label}</bdi></Typography>
+        <LinearProgress aria-label={t("photoUploading")} sx={{mt:1}} />
+      </Box>
+    </Snackbar>}
+    <Alert sx={{mb: 1}} severity={problem || failed || current.storageError ? "warning" : "info"}>
+    {rejected && <div>{t("photoRejected")} <bdi>{rejected.label}</bdi></div>}
+    {photo && !uploading && <div>{t("photoWaiting")} · <bdi>{photo.label}</bdi></div>}
     {current.storageError && <div>{t("cartStorage")}</div>}
     {(!live || current.stale) && <div>{t("offlineWorkspace")}</div>}
     {rows.length > 0 && <>
@@ -192,5 +207,6 @@ export function SyncNotice({ state }: {state: ReturnType<typeof useWorkspaceSync
       </Box>)}
     </>}
     {!busy && (!live || failed || current.stale) && <Button onClick={state.retry}>{t("retry")}</Button>}
-  </Alert>;
+    </Alert>
+  </>;
 }

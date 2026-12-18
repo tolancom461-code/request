@@ -1,5 +1,5 @@
 import { scheduleSync } from "./background-client";
-import { resourceFor, wireBody } from "./sync-contract";
+import { imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 export { resourceFor } from "./sync-contract";
 import { pages, pending, requestStorageOnce } from "./offline-db";
 import { offlineWindow } from "./branch-cache";
@@ -97,7 +97,7 @@ export function scopedHeaders(scope: string, init?: HeadersInit) {
   return headers;
 }
 
-const readable = /^\/api\/v1\/(manager\/requests|warehouse\/requests|notifications|reports|requisitions?|admin\/(branches|suppliers|units|categories|history|document-numbering|audit-logs|users|permissions|roles|items|item-setup))(\/|\?|$)/;
+const readable = /^\/api\/v1\/(item-photos\/branches|manager\/requests|warehouse\/requests|notifications|reports|requisitions?|admin\/(branches|suppliers|units|categories|history|document-numbering|audit-logs|users|permissions|roles|items|item-setup))(\/|\?|$)/;
 export function cacheable(path: string) {
   return readable.test(path) && !path.includes("..") && !/\/(export|image|download)(\?|\/|$)/.test(path);
 }
@@ -200,7 +200,7 @@ export async function syncWork(scope: string, signal: AbortSignal) {
   if (!work.resource || work.resource !== resourceFor(work.path, work.method, work.body)) throw new Error("Invalid operation");
   const headers = scopedHeaders(scope);
   const options = { credentials: "same-origin", cache: "no-store", headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]) } as const;
+    signal: AbortSignal.any([signal, AbortSignal.timeout(imagePath.test(work.path) ? imageTimeoutMs : 60000)]) } as const;
   const token = await fetch("/api/v1/auth/csrf", options);
   if (!active()) return;
   if ([401,403].includes(token.status)) return endSession();
@@ -224,7 +224,7 @@ export async function syncWork(scope: string, signal: AbortSignal) {
       changed();
     } else {
       if (!response.headers.get("content-type")?.includes("application/json")) throw new Error("Unconfirmed response");
-      await response.json();
+      if (!photoConfirmed(work.path, await response.json())) throw new Error("Unconfirmed image");
       await forgetDetail(scope, work.path);
       await discardWork(work.key);
       window.dispatchEvent(new Event(SYNCED));

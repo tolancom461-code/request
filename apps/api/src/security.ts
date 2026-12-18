@@ -78,6 +78,10 @@ export class AccessService {
       if (row.permissionCode) permissions.add(row.permissionCode);
       if (row.branchId) branchIds.add(row.branchId);
     }
+    // An assistant account stays photo-only even if legacy grants are accidentally combined.
+    if (roles.has("restaurant_assistant")) {
+      for (const permission of permissions) if (permission !== "item.photos.manage") permissions.delete(permission);
+    }
     const access: UserAccess = {
       id: user.id, username: user.username, email: user.email, status: "active",
       roles: [...roles], permissions: [...permissions], branchIds: [...branchIds],

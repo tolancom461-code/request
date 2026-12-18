@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { itemFormats, maxImageBytes, posKey, webpPair } from "./item-images.js";
+import { imageSizeError, itemFormats, maxImageBytes, posKey, webpPair } from "./item-images.js";
 import { createHash, randomUUID } from "node:crypto";
 import { loadConfig } from "./config.js";
 
@@ -12,7 +12,7 @@ export class StorageService {
 
   validateImage(contentType: string, size: number) {
     if (!Object.hasOwn(itemFormats, contentType)) throw new BadRequestException("Unsupported item image format.");
-    if (size <= 0 || size > maxImageBytes) throw new BadRequestException("Image size must be between 1 byte and 5 MiB.");
+    if (size <= 0 || size > maxImageBytes) throw new BadRequestException(imageSizeError);
   }
 
   private s3?: S3Client;

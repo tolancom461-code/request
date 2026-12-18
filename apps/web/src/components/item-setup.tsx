@@ -1,5 +1,5 @@
 import { current, Queued, withQueue } from "../workspace-store";
-import { imageTypes } from "../sync-contract";
+import { encodePhoto, PhotoPicker } from "./photo-picker";
 import { branchName, type BranchNames } from "../branch-name";
 import { useLookup, PAGE_SIZE, PageNav, PageProgress, invalidatePages, usePage, usePageData, useSearchTerm } from "../data-pages";
 import { IconButton, Tooltip } from "@mui/material";
@@ -24,6 +24,7 @@ import {
   DialogTitle,
   FormControl,
   InputLabel,
+  LinearProgress,
   MenuItem,
   Paper,
   Select,
@@ -732,12 +733,7 @@ function ItemEditor({
       const form = new FormData();
       form.append("data", JSON.stringify({ ...fields, removeImage }));
       const scope = current.scope;
-      const upload = image && scope ? await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error(t("imageRules")));
-        reader.onload = () => resolve(String(reader.result).split(",")[1]!);
-        reader.readAsDataURL(image);
-      }) : null;
+      const upload = image && scope ? await encodePhoto(image) : null;
       if (scope !== current.scope) throw new Error(t("sessionExpired"));
       if (image && !scope) form.append("image", image);
       const result = await mutate<{ id: string; imageObjectKey: string | null }>(
@@ -822,36 +818,8 @@ function ItemEditor({
               </Select>
             </FormControl>
             <Box>
-              <Button
-                component="label"
-                variant="outlined"
-                disabled={!online || busy}
-              >
-                {t("uploadImage")}
-                <input
-                  aria-label={t("itemImage")}
-                  accept={imageTypes.join(",")}
-                  type="file"
-                  hidden
-                  onChange={event => {
-                    const file = event.target.files?.[0];
-                    if (!file) return;
-                    if (
-                      !imageTypes.includes(file.type) ||
-                      file.size <= 0 ||
-                      file.size > 5 * 1024 * 1024
-                    ) {
-                      setImage(null);
-                      setError(t("imageRules"));
-                      event.target.value = "";
-                      return;
-                    }
-                    setImage(file);
-                    setRemoveImage(false);
-                    setError(null);
-                  }}
-                />
-              </Button>
+              <PhotoPicker disabled={!online || busy} setError={setError}
+                onSelect={file => { setImage(file); setRemoveImage(false); }} />
               {item?.imageObjectKey && !removeImage && (
                 <Button
                   color="warning"
@@ -890,6 +858,12 @@ function ItemEditor({
             />
           )}
         </DialogContent>
+        {busy && image && (
+          <Box sx={{ px: 3, pt: 1 }} role="status">
+            <Typography variant="body2">{t("photoPreparing")}</Typography>
+            <LinearProgress aria-label={t("photoPreparing")} sx={{ mt: 1 }} />
+          </Box>
+        )}
         <DialogActions>
           <Button disabled={busy} onClick={onClose}>
             {t("cancel")}

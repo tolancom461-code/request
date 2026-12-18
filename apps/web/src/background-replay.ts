@@ -2,14 +2,14 @@ import { binding, carts, syncLock, type Binding, type Replica } from "./backgrou
 import { CART_PREFIX } from "./cart-storage";
 import { acknowledge, sendHead, type Reply, type Send } from "./components/cart-commands";
 import { pages, pending } from "./offline-db";
-import { cartSize, isId, resourceFor, wireBody } from "./sync-contract";
+import { cartSize, imagePath, imageTimeoutMs, isId, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 import type { Work } from "./workspace-store";
 
 class SessionEnded extends Error {}
 const conflict = () => Object.assign(new Error("Unconfirmed cart"), { status: 409 });
 const retry = () => new Error("Retry pending operations");
-const options = () => ({ credentials: "same-origin", mode: "same-origin", cache: "no-store",
-  redirect: "error", signal: AbortSignal.timeout(12000) } as const);
+const options = (timeout = 12000) => ({ credentials: "same-origin", mode: "same-origin", cache: "no-store",
+  redirect: "error", signal: AbortSignal.timeout(timeout) } as const);
 
 async function authenticate(owner: Binding) {
   const me = await fetch("/api/v1/auth/me", options());
@@ -33,7 +33,7 @@ async function write(owner: Binding, token: string, path: string, method: string
     headers.set("X-Cart-Operation", key);
   }
   const payload = wireBody(path, body, headers);
-  const res = await fetch(path, { ...options(), method, headers, body: payload });
+  const res = await fetch(path, { ...options(imagePath.test(path) ? imageTimeoutMs : undefined), method, headers, body: payload });
   if (res.status === 401) throw new SessionEnded();
   if (res.status === 403) {
     const code = (await res.json().catch(() => null))?.code;
@@ -43,7 +43,7 @@ async function write(owner: Binding, token: string, path: string, method: string
   if (!res.ok) throw Object.assign(new Error("Needs review"), { status: res.status });
   if (!res.headers.get("content-type")?.includes("application/json")) throw retry();
   const data = await res.json();
-  if (!data || typeof data !== "object") throw retry();
+  if (!data || typeof data !== "object" || !photoConfirmed(path, data)) throw retry();
   return data;
 }
 

@@ -9,6 +9,7 @@ import { RequestLinePreparationService } from "./request-line-preparation.servic
 import { MasterDataIntegrityService } from "./master-data-integrity.service.js";
 import { AdminController } from "./admin.controller.js";
 import { AdminService } from "./admin.service.js";
+import { ItemPhotosController } from "./item-photos.controller.js";
 import { ItemsController } from "./items.controller.js";
 import { ItemsService } from "./items.service.js";
 import { ItemSetupController } from "./item-setup.controller.js";
@@ -164,7 +165,7 @@ class FoundationController {
 }
 
 @Module({
-  controllers: [AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemsController, RequisitionController, ManagerApprovalController, WarehouseOperationsController, PurchaseController, PurchaseHistoryController, NotificationController],
+  controllers: [AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, WarehouseOperationsController, PurchaseController, PurchaseHistoryController, NotificationController],
   providers: [
     PrismaService,
     SessionService,

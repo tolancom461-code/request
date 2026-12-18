@@ -1,6 +1,13 @@
 import type { Owner } from "./pending-backup";
 
-const imagePath = /^\/api\/v1\/admin\/items\/([a-f\d-]{36})\/image$/i;
+export const maxImageBytes = 10 * 1024 * 1024;
+export const imagePath = /^\/api\/v1\/(?:admin|item-photos\/branches\/([a-f\d-]{36}))\/items\/([a-f\d-]{36})\/image$/i;
+export const imageTimeoutMs = 180_000;
+export function photoConfirmed(path: string, response: unknown) {
+  if (!imagePath.test(path)) return true;
+  const key = (response as {imageObjectKey?: unknown} | null)?.imageObjectKey;
+  return typeof key === "string" && key.startsWith("items/");
+}
 export const imageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif", "image/tiff"];
 
 // Store a serializable payload for encrypted backups. Send multipart data
@@ -12,7 +19,10 @@ export function wireBody(path: string, body: unknown, headers: Headers) {
   }
   const image = body as Record<string, unknown>;
   if (!resourceFor(path, "POST", image)) throw new Error("Invalid image operation");
-  const bytes = Uint8Array.from(atob(image.base64 as string), ch => ch.charCodeAt(0));
+  // Avoid building an intermediate array of millions of characters on mobile.
+  const binary = atob(image.base64 as string);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
   const form = new FormData();
   form.append("image", new Blob([bytes], {type: image.mime as string}), "image");
   headers.set("X-ROM-Image-Operation", String(image.operationId));
@@ -22,11 +32,12 @@ export function wireBody(path: string, body: unknown, headers: Headers) {
 
 export function resourceFor(path: string, method: string, body: Record<string, unknown>) {
   const upload = imagePath.exec(path);
-  if (upload && method === "POST" && isId(upload[1]) && isId(body.operationId) &&
+  if (upload && method === "POST" && (!upload[1] || isId(upload[1])) && isId(upload[2]) && isId(body.operationId) &&
       (body.previous === null || (typeof body.previous === "string" && body.previous.startsWith("items/") && body.previous.length <= 500)) &&
       imageTypes.includes(String(body.mime)) && typeof body.base64 === "string" &&
-      body.base64.length > 0 && body.base64.length <= 6990508 && body.base64.length % 4 === 0 &&
-      /^[A-Za-z0-9+/]+={0,2}$/.test(body.base64)) return path;
+      body.base64.length > 0 && body.base64.length % 4 === 0 &&
+      body.base64.length / 4 * 3 - (body.base64.endsWith("==") ? 2 : body.base64.endsWith("=") ? 1 : 0) <= maxImageBytes &&
+      /^[A-Za-z0-9+/]+={0,2}$/.test(body.base64)) return upload[1] ? "item-photo:" + upload[2] : path;
   const request = /^\/api\/v1\/(manager|warehouse)\/requests\/([a-f\d-]{36})\/(.+)$/i.exec(path);
   if (request) {
     const [, area, id, action] = request;

@@ -24,6 +24,9 @@ type UserInput = { username: string; email?: string | null; status?: RecordStatu
 type Assignments = { roleIds?: string[]; branchIds?: string[] };
 
 function requireEmployeeBranch(roles: { code: string }[], hasBranch: boolean) {
+  if (roles.some(role => role.code === "restaurant_assistant") && (roles.length !== 1 || !hasBranch)) {
+    throw new BadRequestException("The photo assistant requires a dedicated account and at least one active branch.");
+  }
   if (!hasBranch && roles.some(role => role.code === "branch_employee") && !roles.some(role => role.code === "system_admin")) {
     throw new BadRequestException("Select at least one active branch for a branch employee.");
   }
@@ -31,7 +34,7 @@ function requireEmployeeBranch(roles: { code: string }[], hasBranch: boolean) {
 type RoleInput = { code: string; name: string; description?: string | null };
 
 const txOptions = { maxWait: 10_000, timeout: 60_000 };
-const builtInRoleCodes = new Set(["system_admin", "branch_employee", "branch_manager", "warehouse_manager"]);
+const builtInRoleCodes = new Set(["system_admin", "branch_employee", "branch_manager", "warehouse_manager", "restaurant_assistant"]);
 
 const toUser = (user: { id: string; username: string; email: string | null; status: RecordStatus; deletedAt: Date | null; createdAt: Date; updatedAt: Date }) => ({
   id: user.id,
@@ -356,6 +359,7 @@ export class AdminService {
       ? await tx.branch.count({ where: { id: { in: branchIds }, status: RecordStatus.active } })
       : before.branchScopes.filter(entry => entry.branch.status === RecordStatus.active).length;
     if (branchIds && activeCount !== branchIds.length) throw new BadRequestException("One or more branch scopes do not exist or are inactive.");
+    if (roles.some(role => role.code === "restaurant_assistant") && roles.length !== 1) throw new BadRequestException("The photo assistant cannot have additional roles.");
     const wasAdmin = before.roles.some(entry => entry.role.code === "system_admin");
     const isAdmin = roles.some(role => role.code === "system_admin");
     if (id === actorUserId && wasAdmin && !isAdmin) throw new ForbiddenException("You cannot remove your own System Admin role.");
@@ -438,6 +442,7 @@ export class AdminService {
     return this.prisma.$transaction(async (tx) => {
       const role = await tx.role.findUnique({ where: { id }, include: { permissions: true } });
       if (!role) throw new NotFoundException("Role was not found.");
+      if (role.code === "restaurant_assistant") throw new ForbiddenException("The photo assistant permissions are fixed.");
       const permissions = await tx.permission.findMany({ where: { id: { in: permissionIds } } });
       if (permissions.length !== permissionIds.length) throw new BadRequestException("One or more permissions do not exist.");
       if (role.code === "system_admin" && !permissions.some((permission) => permission.code === "admin.manage")) throw new ConflictException("system_admin must retain admin.manage.");

@@ -1,3 +1,4 @@
+import { requestableItem } from "./branch-pos.js";
 import { createHash } from "node:crypto";
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, Prisma, RecordStatus } from "@prisma/client";
@@ -9,6 +10,12 @@ export type ItemListQuery = { page: number; pageSize: number; search?: string; s
 export type ItemInput = { sku: string; barcode?: string | null; categoryId: string; nameAr: string; nameEn?: string | null; nameUr?: string | null; status?: RecordStatus };
 export type ItemUnitInput = { unitId: string; conversionFactorToBase: string; isBaseUnit?: boolean; status?: RecordStatus };
 export type BranchItemInput = { branchId: string; status?: RecordStatus };
+
+export const photoItemFilter = (branchId: string, actor: string) => ({
+  ...requestableItem,
+  branchItems: {some:{branchId, status:"active", deletedAt:null,
+    branch:{status:"active", scopes:{some:{userId:actor}}}}},
+}) satisfies Prisma.ItemWhereInput;
 
 const txOptions = { maxWait: 10_000, timeout: 60_000 };
 const unitTxOptions = { ...txOptions, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
@@ -112,8 +119,9 @@ export class ItemsService {
     return { imageObjectKey: item.imageObjectKey, url: await this.storage.signedItemImageUrl(item.imageObjectKey) };
   }
 
-  async replaceImage(id: string, bytes: Uint8Array, contentType: string, size: number, actorUserId: string, operation?: {id:string;previous:string|null}) {
-    const before = await this.prisma.item.findUnique({ where: { id }, select: { imageObjectKey: true } });
+  async replaceImage(id: string, bytes: Uint8Array, contentType: string, size: number, actorUserId: string, operation?: {id:string;previous:string|null}, branchId?: string) {
+    const filter = branchId ? photoItemFilter(branchId, actorUserId) : {};
+    const before = await this.prisma.item.findUnique({ where: { id, ...filter }, select: { imageObjectKey: true } });
     if (!before) throw new NotFoundException("Item was not found.");
     const fingerprint = operation && createHash("sha256").update(JSON.stringify([actorUserId,id,operation.id,operation.previous,contentType])).update(bytes).digest("hex");
     const replay = (key: string | null) => !!fingerprint && key?.startsWith(`items/${id}/webp-v1/${fingerprint}-`);
@@ -122,9 +130,9 @@ export class ItemsService {
     const nextKey = await this.storage.putItemImage(id, bytes, contentType, size, fingerprint);
     try {
       await this.prisma.$transaction(async (tx) => {
-        const changed = await tx.item.updateMany({ where: { id, imageObjectKey: before.imageObjectKey }, data: { imageObjectKey: nextKey } });
+        const changed = await tx.item.updateMany({ where: { id, ...filter, imageObjectKey: before.imageObjectKey }, data: { imageObjectKey: nextKey } });
         if (changed.count !== 1) throw new ConflictException("Item image changed.");
-        await this.audit(tx, actorUserId, "item", id, "image_replaced", { imageObjectKey: before.imageObjectKey ? "present" : null }, { imageObjectKey: "present" });
+        await this.audit(tx, actorUserId, "item", id, "image_replaced", { imageObjectKey: before.imageObjectKey ? "present" : null }, { imageObjectKey: "present", ...(branchId ? {branchId} : {}) });
       }, txOptions);
     } catch (error) {
       // A lost DB acknowledgement must never delete a successfully published image.

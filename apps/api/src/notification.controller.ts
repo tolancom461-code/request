@@ -1,11 +1,11 @@
-import { Body, Controller, Get, Inject, Param, Post, Query, Req } from "@nestjs/common";
+import { ForbiddenException, Body, Controller, Get, Inject, Param, Post, Query, Req } from "@nestjs/common";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { NotificationService } from "./notification.service.js";
 import type { SessionRecord } from "./session.service.js";
 import { Permissions } from "./security.js";
 
-type RequestWithSession = FastifyRequest & { restaurantSession?: SessionRecord };
+type RequestWithSession = FastifyRequest & { restaurantSession?: SessionRecord; restaurantAccess?: {roles: string[]} };
 const id = z.string().uuid();
 const list = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -18,7 +18,10 @@ const list = z.object({
 @Permissions()
 export class NotificationController {
   constructor(@Inject(NotificationService) private readonly notifications: NotificationService) {}
-  private user(request: RequestWithSession) { return request.restaurantSession!.userId; }
+  private user(request: RequestWithSession) {
+    if (request.restaurantAccess?.roles.includes("restaurant_assistant")) throw new ForbiddenException();
+    return request.restaurantSession!.userId;
+  }
 
   @Get()
   list(@Req() request: RequestWithSession, @Query() query: unknown) { return this.notifications.list(this.user(request), list.parse(query)); }
