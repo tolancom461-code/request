@@ -145,9 +145,14 @@ describe("Phase 5 branch requisition workflow", () => {
 
   it("replays acknowledged cart operations once, rejects stale versions and isolates actors", async () => {
     const server = app.getHttpServer();
-    const headers = (key: string) => ({ ...mutate(ownerCookie, ownerCsrf), "X-Cart-Actor": ownerId, "X-Cart-Operation": key });
+    const headers = (key: string) => ({ ...mutate(ownerCookie, ownerCsrf), "X-Cart-Actor": ownerId, "X-Cart-Generation": "2", "X-Cart-Operation": key });
     const first = crypto.randomUUID();
     const data = { branchItemId, itemUnitId, requestedQuantity: "2" };
+    const before = await prisma.requestRecord.count({where:{branchId}});
+    await request(server).post(url("/requisitions"))
+      .set({...mutate(ownerCookie,ownerCsrf),"X-Cart-Actor":ownerId,"X-Cart-Operation":first})
+      .send({branchId,firstLine:data}).expect(410);
+    expect(await prisma.requestRecord.count({where:{branchId}})).toBe(before);
     const create = () => request(server).post(url("/requisitions")).set(headers(first)).send({ branchId, firstLine: data });
     const result = await create();
     expect(result.status).toBe(201);

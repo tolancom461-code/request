@@ -150,7 +150,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     const commands = [{ id: branchItemId, itemUnitId: baseUnitId }, ...extra].map(x => ({
       kind: "add", key: randomUUID(), branchItemId: x.id, itemUnitId: x.itemUnitId, requestedQuantity: "2",
     }));
-    const headers = (key: string) => ({ ...mutationHeaders(employeeLogin), "X-Cart-Actor": employeeId, "X-Cart-Operation": key });
+    const headers = (key: string) => ({ ...mutationHeaders(employeeLogin), "X-Cart-Actor": employeeId, "X-Cart-Generation": "2", "X-Cart-Operation": key });
     const save = (ops: typeof commands) => request(app.getHttpServer()).post(url(root + "/cart-batch"))
       .set(headers(ops[0]!.key)).send({ status: "draft", commands: ops, expectedRowVersion: rowVersion });
     expect((await save([...commands.slice(0, -1), { ...commands[19]!, itemUnitId: foreignUnitId }])).status).toBe(400);
@@ -299,6 +299,12 @@ describe("Phase 6 branch manager approval workflow", () => {
   });
 
   it("routes by kind, protects counts, preserves the approval and issues only the shortage once", async () => {
+    // Earlier approval fixtures now enter the daily board too. Close only those
+    // test requests before measuring this scenario's two orders and shortage.
+    await prisma.requestRecord.updateMany({
+      where: { id: { in: requestIds }, branchId, status: RequestStatus.sent_to_warehouse },
+      data: { status: RequestStatus.completed },
+    });
     const worker=await login((await createUser("warehouse_worker",[branchId])).username);
     const other=await login((await createUser("warehouse_worker",[otherBranchId])).username);
     const read=(who:Login,area:string)=>request(app.getHttpServer()).get(url("/operations/"+area)).set("Cookie",who.cookie);

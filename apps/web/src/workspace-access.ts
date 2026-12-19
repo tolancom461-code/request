@@ -24,7 +24,7 @@ export const workspaceRoutes: readonly WorkspaceRoute[] = [
   { path: "#/requisitions", key: "requisitions", permissions: ["branch.read", "request.submit"], view: "requisitions" },
   { path: "#/manager/requisitions", key: "managerInbox", permissions: ["request.review"], view: "manager", matches: path => managerDetail.test(path) },
   { path: "#/warehouse/inspection", key: "stockInspection", permissions: ["warehouse.inspect"], view: "inspect" },
-  { path: "#/warehouse/requests", key: "warehouseQueue", permissions: ["warehouse.process"], view: "warehouse", matches: path => path === "#/warehouse/legacy" || warehouseDetail.test(path) },
+  { path: "#/warehouse/requests", key: "warehouseQueue", permissions: ["warehouse.process", "purchase.prepare"], view: "warehouse", matches: path => warehouseDetail.test(path) },
   { path: "#/reports", key: "reports", permissions: ["reports.view"], view: "reports", matches: path => reportPaths.has(path) },
   { path: "#/item-photos", key: "photoWorkspace", permissions: ["item.photos.manage"], view: "photos" },
   { path: "#/admin/items", key: "items", permissions: ["admin.manage"], view: "items", administration: true },

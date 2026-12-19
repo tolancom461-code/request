@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
-import { WarehouseOperationsPage } from "./warehouse-operations";
+import { WarehousePurchasing } from "./warehouse-purchasing";
 
 const request = {
   id: "10000000-0000-4000-8000-000000000001",
@@ -39,9 +39,19 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init);
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.message), {status:response.status});
+  return data as T;
+}
+async function mutate<T>(path: string, body: unknown) {
+  const { csrfToken } = await api<{csrfToken:string}>("/api/v1/auth/csrf");
+  return api<T>(path, {method:"POST",headers:{"X-CSRF-Token":csrfToken,"Content-Type":"application/json"},body:JSON.stringify(body)});
+}
 function mount(permissions = allPermissions) {
   return render(<I18nextProvider i18n={i18n}>
-    <WarehouseOperationsPage online onNavigate={vi.fn()} path={`#/warehouse/requests/${request.id}`} permissions={permissions} />
+    <WarehousePurchasing requestId={request.id} requestNumber={request.requestNumber} permissions={permissions} api={api} mutate={mutate} />
   </I18nextProvider>);
 }
 
@@ -59,20 +69,15 @@ describe("Warehouse purchasing", () => {
   });
 
   test.each([
-    ["ar", "تحويل تلقائي بعد الاعتماد", "حبة"],
-    ["en", "Automatic transfer after approval", "Piece"],
-    ["ur", "منظوری کے بعد خودکار منتقلی", "عدد"],
-  ] as const)("localizes the handoff and the printed piece unit in %s", async (locale, reason, unit) => {
+    ["ar", "حبة"], ["en", "Piece"], ["ur", "عدد"],
+  ] as const)("localizes the printed piece unit in %s", async (locale, unit) => {
     await i18n.changeLanguage(locale);
     const user = userEvent.setup();
-    const history = [{ id: "h", actorType: "system", fromStatus: "approved", toStatus: "sent_to_warehouse",
-      occurredAt: "2026-12-15T08:00:00Z", reason: "manager_approval_auto_handoff" }];
     const code = "HIST-SUP-abcdef012345678901234567";
-    vi.stubGlobal("fetch", vi.fn(async path => path === endpoint ? json({...request, statusHistory: history}) :
+    vi.stubGlobal("fetch", vi.fn(async path => path === endpoint ? json(request) :
       json({...issued, lines: [{...line, unitCode: "PC", unitNameAr: "حبة", unitNameEn: "Piece"}],
         sheets: [{...sheets[0], supplierCode: code}, sheets[1]]})));
     mount();
-    await screen.findByText(reason);
     await user.click((await screen.findAllByRole("button", {name: i18n.t("purchasing.printPreview")}))[0]!);
     const sheet = await screen.findByRole("dialog");
     expect(sheet.textContent).toContain(unit);

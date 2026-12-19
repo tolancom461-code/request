@@ -1,5 +1,5 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
-import { Prisma, RecordStatus, RequestStatus } from "@prisma/client";
+import { Prisma, RecordStatus } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
 
 type Tx = Prisma.TransactionClient;
@@ -90,13 +90,6 @@ export class NotificationService {
       this.create(tx, "warehouse.request_available", warehouseRecipients, this.payload(request, "sent_to_warehouse", occurredAt, `#/warehouse/requests/${request.id}`), occurredAt),
     ]);
     return creatorCount + warehouseCount;
-  }
-
-  async warehouseStatusInTransaction(tx: Tx, requestId: string, status: "ready" | "dispatched" | "completed", occurredAt: Date) {
-    const request = await this.requestWithBranch(tx, requestId);
-    const owner = await this.activeOwner(tx, request.createdByUserId);
-    const type = status === RequestStatus.ready ? "warehouse.ready" : status === RequestStatus.dispatched ? "warehouse.dispatched" : "warehouse.completed";
-    return this.create(tx, type, owner ? [owner] : [], this.payload(request, status, occurredAt, "#/requisitions"), occurredAt);
   }
 
   async list(userId: string, input: NotificationListInput) {

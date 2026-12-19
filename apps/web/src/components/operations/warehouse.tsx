@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect } from "react";
 import {
   Banner,
   Grid,
@@ -106,7 +106,7 @@ function Quantity({
     />
   );
 }
-export function WarehousePage(p: Props & { legacy: ReactNode; detail?: string }) {
+export function WarehousePage(p: Props & { detail?: string }) {
   const { t, kind, name } = useText(),
     w = useWork(),
     { portal, print } = usePrint();
@@ -189,7 +189,14 @@ export function WarehousePage(p: Props & { legacy: ReactNode; detail?: string })
         <Loading failed={failed} retry={w.refresh} />
       </div>
     );
-  if (p.detail && !current) return <>{p.legacy}</>;
+  if (p.detail && !current) return (
+    <div className="rom-ops area">
+      <p role="status">{t("الطلب غير متاح", "Request unavailable", "درخواست دستیاب نہیں ہے")}</p>
+      <a className="link" href="#/warehouse/requests">
+        {t("العودة للطلبات المفتوحة", "Open requests", "کھلی درخواستیں")}
+      </a>
+    </div>
+  );
   const busy = w.busy || saving;
   const close = () => {
     if (busy) return;
@@ -546,9 +553,6 @@ export function WarehousePage(p: Props & { legacy: ReactNode; detail?: string })
           <button className="link" onClick={() => logs(true)}>
             {t("سجل التعديلات", "Adjustments", "تبدیلیاں")}
           </button>
-          <a className="link" href="#/warehouse/legacy">
-            {t("طلبات النظام السابق", "Legacy requests", "پرانی درخواستیں")}
-          </a>
         </div>
       </div>
       {log && <Adjustments close={() => logs(false)} />}

@@ -144,20 +144,18 @@ describe("Phase 8 notifications, audit and activity", () => {
     expect(await prisma.notification.count({ where: { recipientUserId: manager.userId, type: { in: ["request.returned", "request.rejected"] } } })).toBe(0);
   });
 
-  it("TC-P8-03 approves/handoffs and warehouse lifecycle atomically with creator and scoped warehouse notifications", async () => {
+  it("TC-P8-03 approves and hands off to the operations center with creator and scoped warehouse notifications", async () => {
     const sent = await approve(await createPending());
     expect(await prisma.notification.count({ where: { recipientUserId: employee.userId, type: "request.approved" } })).toBeGreaterThan(0);
     expect(await prisma.notification.count({ where: { recipientUserId: warehouse.userId, type: "warehouse.request_available" } })).toBeGreaterThan(0);
     expect(await prisma.notification.count({ where: { recipientUserId: outsideWarehouse.userId, type: "warehouse.request_available" } })).toBe(0);
-    const start = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/start-preparation`)).set(headers(warehouse)).send({ expectedRowVersion: sent.rowVersion });
-    const ready = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/mark-ready`)).set(headers(warehouse)).send({ expectedRowVersion: start.body.rowVersion });
-    const dispatched = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/dispatch`)).set(headers(warehouse)).send({ expectedRowVersion: ready.body.rowVersion });
-    const completed = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/complete`)).set(headers(warehouse)).send({ expectedRowVersion: dispatched.body.rowVersion });
-    expect([start.status, ready.status, dispatched.status, completed.status]).toEqual([201, 201, 201, 201]);
-    expect(await prisma.notification.count({ where: { recipientUserId: employee.userId, type: { in: ["warehouse.ready", "warehouse.dispatched", "warehouse.completed"] } } })).toBeGreaterThanOrEqual(3);
-    const stale = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/complete`)).set(headers(warehouse)).send({ expectedRowVersion: completed.body.rowVersion });
-    expect(stale.status).toBe(409);
-    expect(await prisma.notification.count({ where: { recipientUserId: employee.userId, type: "warehouse.completed", payload: { path: "$.requestId", equals: sent.id } } })).toBe(1);
+    const alerts = await prisma.notification.findMany({where:{ recipientUserId: warehouse.userId,
+      type:"warehouse.request_available",payload:{path:"$.requestId",equals:sent.id} }});
+    expect(alerts).toHaveLength(1);
+    expect(JSON.stringify(alerts[0].payload)).toContain("#/warehouse/requests/" + sent.id);
+    const board = await request(app.getHttpServer()).get(url("/operations/warehouse")).set("Cookie", warehouse.cookie);
+    expect(board.status).toBe(200);
+    expect(board.body.batches.flatMap((b: any) => b.orders)).toContainEqual(expect.objectContaining({id:sent.id,kind:"daily"}));
   });
 
   it("TC-P8-04 enforces recipient ownership, CSRF and idempotent notification reads", async () => {

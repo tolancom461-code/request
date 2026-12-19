@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { useLiveQuery } from "dexie-react-hooks";
 
-import { pages, pending } from "./offline-db";
+import { pageKey, pages, pending, removeTrialPages } from "./offline-db";
 import { usePageData } from "./data-pages";
 import { useBranchWorkspace } from "./components/branch-workspace";
 import { CATALOG_CHANGED } from "./session-events";
@@ -90,9 +90,13 @@ describe("Existing storage and local-first sync", () => {
     expect(() => mergeCatalog(base,next,{...patch,total:10})).toThrow();
   });
 
-  it("preserves catalogs, drafts, scoped pages and pending records created before Dexie",async () => {
+  it("retires trial drafts while preserving catalogs, unrelated pages and pending records",async () => {
     const grant = {actor:"user",branchId:"A",username:"user",expires:Date.now()+1000};
-    expect(await readSnapshot(grant)).toMatchObject({items:[{sku:"milk"}],draft:{id:"draft"}});
+    expect(await readSnapshot(grant)).toMatchObject({items:[{sku:"milk"}],draft:null});
+    const fresh = {id:"new", branch:{id:"A",code:"A",nameAr:"أ",nameEn:"A"},items:[],
+      requestNumber:"Req-2026-0031",status:"draft" as const,rowVersion:1,submittedAt:null};
+    await saveDraft("user","A",fresh);
+    expect((await readSnapshot(grant))?.draft).toEqual(fresh);
     await saveDraft("user","A",null);
     expect((await readSnapshot(grant))?.draft).toBeNull();
     expect(await readSnapshot({...grant,actor:"other"})).toBeUndefined();
@@ -106,6 +110,17 @@ describe("Existing storage and local-first sync", () => {
     expect(await listWork(scope)).toEqual([row]);
     expect(await listWork("other")).toEqual([]);
     revokeWorkspace();
+  });
+
+  it("removes unversioned order previews but preserves new ones",async () => {
+    const path = "/api/v1/requisitions?page=1";
+    const old = scope + ":" + path;
+    const next = pageKey(scope,path);
+    await pages.put({time:Date.now(),json:"old"},old);
+    await pages.put({time:Date.now(),json:"new"},next);
+    await removeTrialPages();
+    expect(await pages.get(old)).toBeUndefined();
+    expect((await pages.get(next))?.json).toBe("new");
   });
 
   it("rolls back the entire restore if a record already exists",async () => {

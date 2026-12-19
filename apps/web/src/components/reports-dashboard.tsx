@@ -1,8 +1,10 @@
+import { current, workspaceFetch } from "../workspace-store";
+import { endSession, notifyApiAccess } from "../session-events";
 import { supplierDisplayCode } from "../request-display";
 import { branchName, type BranchNames } from "../branch-name";
 import { usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, normalizeSearch } from "../data-pages";
 import { DataGrid } from "./data-grid";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { reportTabs, reportTabPath, type ReportTab } from "../workspace-access";
 import {
@@ -69,10 +71,65 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
   const error = report.error ? "reportLoadFailed" : null;
   const refresh = () => { void report.refresh(); void filters.refresh(); };
   const updateTab = (_: unknown, next: TabKey) => { window.location.hash = reportTabPath(next); };
-  const exportCurrent = () => {
-    if (!canExport || !online || tab === "dashboard") return;
-    const params = new URLSearchParams(query); params.set("report", tab);
-    window.location.assign(`/api/v1/reports/export?${params.toString()}`);
+  const download = useRef<AbortController | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  useEffect(() => {
+    setExportError(null);
+    setExporting(false);
+    return () => {
+      download.current?.abort();
+      download.current = null;
+    };
+  }, [tab, query, canExport, online]);
+  const exportCurrent = async () => {
+    if (!canExport || !online || tab === "dashboard" || download.current) return;
+    const params = new URLSearchParams(query);
+    params.set("report", tab);
+    const scope = current.scope;
+    const controller = new AbortController();
+    download.current = controller;
+    setExporting(true);
+    setExportError(null);
+    try {
+      const response = await workspaceFetch(`/api/v1/reports/export?${params}`, {
+        credentials: "same-origin", cache: "no-store", redirect: "error",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
+      });
+      if (controller.signal.aborted || current.scope !== scope) return;
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        if (controller.signal.aborted || current.scope !== scope) return;
+        if (response.status === 403 && error?.code === "WORKSPACE_CHANGED") return endSession();
+        notifyApiAccess(response.status, error);
+        setExportError(response.status === 403 ? "report.exportDenied" : "report.exportFailed");
+        return;
+      }
+      if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/csv") {
+        throw new Error("Unexpected export format");
+      }
+      const file = await response.blob();
+      if (controller.signal.aborted || current.scope !== scope) return;
+      const link = document.createElement("a");
+      const url = URL.createObjectURL(file);
+      try {
+        const name = response.headers.get("content-disposition")?.match(/filename="?([a-zA-Z0-9_-]+\.csv)"?/i)?.[1];
+        link.download = name ?? `restaurant-reports-${tab}.csv`;
+        link.href = url;
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        window.setTimeout(URL.revokeObjectURL.bind(URL, url), 1000);
+      }
+    } catch {
+      if (!controller.signal.aborted && current.scope === scope) setExportError("report.exportFailed");
+    } finally {
+      if (download.current === controller) {
+        download.current = null;
+        setExporting(false);
+      }
+    }
   };
   const dashboard = tab === "dashboard" ? data as Dashboard | null : null;
   const list = tab === "dashboard" ? null : data as ReportResponse | null;
@@ -85,8 +142,9 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
     <PageHeader
       title={t("report.title")}
       help={t("report.metricNote")}
-      actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}><Button disabled={loading || !online} onClick={refresh} startIcon={<RefreshOutlinedIcon />} variant="outlined">{t("retry")}</Button>{tab !== "dashboard" && <Button disabled={!canExport || !online} onClick={exportCurrent} startIcon={<DownloadOutlinedIcon />} variant="contained">{t("report.exportCsv")}</Button>}</Box>}
+      actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}><Button disabled={loading || !online} onClick={refresh} startIcon={<RefreshOutlinedIcon />} variant="outlined">{t("retry")}</Button>{tab !== "dashboard" && <Button disabled={!canExport || !online || exporting} onClick={exportCurrent} startIcon={<DownloadOutlinedIcon />} variant="contained">{t(exporting ? "report.exporting" : "report.exportCsv")}</Button>}</Box>}
     />
+    {exportError && <Alert severity="error" onClose={() => setExportError(null)}>{t(exportError)}</Alert>}
     {!online && <OfflineNotice message={t("report.offline")} />}
     <Box sx={{ mt: 2 }}><SectionCard title={t("report.filters")}>
       <Box component="form" onSubmit={(event) => { event.preventDefault(); if (from && to) setQuery(reportQuery(from, to, branchId, statuses, search)); }} sx={{ display: "grid", gap: 1.25, gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", lg: "repeat(5, minmax(0, 1fr))" } }}>

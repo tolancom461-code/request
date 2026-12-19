@@ -153,9 +153,20 @@ it("checks hidden pages and moves to the first missing item", async () => {
   fireEvent.click(screen.getByText("حفظ واعتماد الفحص"));
   await waitFor(() => expect((posts[0] as { counts: unknown[] }).counts).toHaveLength(16));
 });
+it("keeps both registers and never loads the former queue for an unavailable request", async () => {
+  const view = render(<WarehousePage {...p} />);
+  expect(await screen.findByText("سجل القوائم الصادرة")).toBeTruthy();
+  expect(screen.getByText("سجل التعديلات")).toBeTruthy();
+  expect(screen.queryByText("طلبات النظام السابق")).toBeNull();
+  view.unmount();
+  render(<WarehousePage {...p} detail="deleted" />);
+  expect(await screen.findByText("الطلب غير متاح")).toBeTruthy();
+  expect(screen.getByRole("link").getAttribute("href")).toBe("#/warehouse/requests");
+  expect(vi.mocked(workspaceFetch).mock.calls.some(([url]) => String(url).includes("/api/v1/warehouse/"))).toBe(false);
+});
 it("prints a branch list without issuing or changing an order", async () => {
   const print = vi.spyOn(window, "print").mockImplementation(() => {});
-  render(<WarehousePage {...p} legacy={null} />);
+  render(<WarehousePage {...p} />);
   fireEvent.click(await screen.findByText("حسب الفروع"));
   fireEvent.click(screen.getByText("احتياجات المطعم"));
   fireEvent.click(screen.getByText("طباعة"));
@@ -164,7 +175,7 @@ it("prints a branch list without issuing or changing an order", async () => {
   expect(posts).toHaveLength(0);
 });
 it("opens an order and splits the selected supplier quantity by touch controls", async () => {
-  render(<WarehousePage {...p} legacy={null} />);
+  render(<WarehousePage {...p} />);
   fireEvent.click(await screen.findByText(order.number));
   const btn = await screen.findByText("مقارنة الأسعار");
   await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));

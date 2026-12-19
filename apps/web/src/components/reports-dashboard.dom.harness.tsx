@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
+import { PAGE_PERMISSION_DENIED_EVENT } from "../session-events";
+import { current } from "../workspace-store";
 import { ReportsDashboardPage } from "./reports-dashboard";
 
 const response = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
@@ -15,6 +17,53 @@ beforeEach(async () => {
 });
 
 describe("Report loading behavior", () => {
+  test("keeps the report open and rechecks permissions if export is refused", async () => {
+    const denied = vi.fn();
+    window.addEventListener(PAGE_PERMISSION_DENIED_EVENT, denied);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      renderPage();
+      await screen.findByText("B1 · B1");
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ code: "PERMISSION_REQUIRED" }, { status: 403 }));
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("report.exportCsv") }));
+      expect(await screen.findByText(i18n.t("report.exportDenied"))).toBeTruthy();
+      expect(denied).toHaveBeenCalledOnce();
+      expect(click).not.toHaveBeenCalled();
+      expect(screen.getByText("B1 · B1")).toBeTruthy();
+    } finally {
+      window.removeEventListener(PAGE_PERMISSION_DENIED_EVENT, denied);
+    }
+  });
+
+  test("downloads a CSV with the original filters and active account scope", async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const old = { ...current };
+    const OriginalURL = URL;
+    vi.stubGlobal("URL", class extends OriginalURL {
+      static createObjectURL() { return "blob:reports"; }
+      static revokeObjectURL() {}
+    });
+    try {
+      renderPage();
+      await screen.findByText("B1 · B1");
+      current.scope = "report-scope";
+      current.connected = true;
+      vi.mocked(fetch).mockResolvedValueOnce(new Response("branch,count", { headers: {
+        "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="branches.csv"',
+      } }));
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("report.exportCsv") }));
+      await waitFor(() => expect(click).toHaveBeenCalledOnce());
+      const [path, init] = vi.mocked(fetch).mock.calls.at(-1)!;
+      expect(String(path)).toContain("/reports/export?from=");
+      expect(String(path)).toContain("report=branches");
+      expect(new Headers(init?.headers).get("X-ROM-Scope")).toBe("report-scope");
+      expect((click.mock.instances[0] as unknown as HTMLAnchorElement).download).toBe("branches.csv");
+    } finally {
+      Object.assign(current, old);
+      vi.stubGlobal("URL", OriginalURL);
+    }
+  });
+
   test("distinguishes requested and purchased base quantities by supplier", async () => {
     vi.stubGlobal("fetch", vi.fn(async path => String(path).includes("/reports/filters")
       ? response({ branches: [], statuses: [] })

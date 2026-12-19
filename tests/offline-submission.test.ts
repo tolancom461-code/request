@@ -52,6 +52,15 @@ describe("Branch submission replay", () => {
     expect(offlineCatalog).toHaveBeenCalledWith("user", "test", "A");
   });
 
+  it("refuses a trial cart from an old tab before creating or submitting a request", () => {
+    const controller = new RequisitionController({} as never);
+    const req = { restaurantSession: { userId: "actor" },
+      headers: { "x-cart-actor": "actor", "x-cart-operation": "f9120a27-955e-4c55-9fec-d3003ae53fd3" } };
+    const id = "a980e799-816d-4434-8553-e77bccc99620";
+    expect(() => controller.create(req as never, {branchId:id})).toThrow("السلال التجريبية");
+    expect(() => controller.submit(req as never, id, {expectedRowVersion:1})).toThrow("السلال التجريبية");
+  });
+
   it("rejects a queued submit from a different actor before writing", () => {
     const controller = new RequisitionController({} as never);
     const request = { restaurantSession: { userId: "other" },

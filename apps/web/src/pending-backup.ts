@@ -1,10 +1,10 @@
-import { CART_PREFIX, CART_UPDATED } from "./cart-storage";
+import { CART_GENERATION, CART_PREFIX, CART_UPDATED } from "./cart-storage";
 import { cartSize, isId } from "./sync-contract";
 import { listWork, resourceFor, restoreWork, type Work } from "./workspace-store";
 
 export type Owner = { actor: string; scope: string; branch?: string; cart: boolean };
 type Cart = { branch: { id: string }; raw: string };
-export type Snapshot = { owner: Owner; carts: Cart[]; work: Work[]; count: number };
+export type Snapshot = { generation?: string; owner: Owner; carts: Cart[]; work: Work[]; count: number };
 const prefix = (owner: Owner) => CART_PREFIX + owner.actor + ":";
 const magic = new TextEncoder().encode("ROM-Q1");
 const maxBytes = 32 * 1024 * 1024;
@@ -12,6 +12,7 @@ export function validateSnapshot(data: Snapshot, owner: Owner) {
   if (data.owner.actor !== owner.actor || data.owner.scope !== owner.scope ||
       data.owner.branch !== owner.branch || !Array.isArray(data.carts) || !Array.isArray(data.work) ||
       (owner.branch && data.work.length)) throw new Error("Wrong account");
+  if (data.carts.length && data.generation !== CART_GENERATION) throw new Error("Retired cart backup");
   const branches = new Set<string>();
   let count = data.work.length;
   for (const cart of data.carts) {
@@ -46,7 +47,7 @@ export async function collectPending(owner: Owner): Promise<Snapshot> {
     }
     carts.sort((a,b) => a.branch.id.localeCompare(b.branch.id));
   }
-  return { owner, work, carts, count };
+  return { owner, work, carts, count, generation: CART_GENERATION };
 }
 
 export async function restorePending(data: Snapshot, owner: Owner, active: () => boolean) {

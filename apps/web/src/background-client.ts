@@ -1,6 +1,6 @@
-import { binding, carts, syncLock, syncTag, type Binding } from "./background-store";
-import { CART_PREFIX, CART_UPDATED } from "./cart-storage";
-import { drafts, pending } from "./offline-db";
+import { binding, carts, removeTrialReplicas, syncLock, syncTag, type Binding } from "./background-store";
+import { CART_PREFIX, CART_UPDATED, removeTrialCarts } from "./cart-storage";
+import { draftKey, drafts, pending, removeTrialDrafts, removeTrialPages } from "./offline-db";
 import { cartSize } from "./sync-contract";
 import { offlineWindow } from "./branch-cache";
 
@@ -38,13 +38,16 @@ export function stopBackground(actor?: string) {
 
 // Complete the handoff before React restores a cart, even on an offline boot.
 export async function reconcileBackground() {
-  if (!navigator.locks || !window.indexedDB) return;
+  removeTrialCarts();
+  if (!window.indexedDB) return;
+  await Promise.allSettled([removeTrialReplicas(), removeTrialDrafts(), removeTrialPages()]);
+  if (!navigator.locks) return;
   await navigator.locks.request(syncLock, async () => {
     for (const row of await carts.toArray()) {
       if (!row.progressed) continue;
       if (row.id === CART_PREFIX + row.actor + ":" + row.branchId && localStorage.getItem(row.id) === row.source) {
         const q = row.remaining;
-        await drafts.put(q.base, row.actor + ":" + row.branchId);
+        await drafts.put(q.base, draftKey(row.actor + ":" + row.branchId));
         if (localStorage.getItem(row.id) !== row.source) continue;
         if (q.pending.length || q.submitKey) localStorage.setItem(row.id, JSON.stringify(q));
         else localStorage.removeItem(row.id);

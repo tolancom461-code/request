@@ -16,7 +16,8 @@ describe("Phase 9 reports dashboard UI contract", () => {
 
   it("TC-P9-UI-02 binds server-backed dashboard, report surfaces, date/scope/status filters and export", async () => {
     const component = await read("apps/web/src/components/reports-dashboard.tsx");
-    for (const marker of ["/api/v1/reports/filters", "/api/v1/reports/${tab}", "/api/v1/reports/export", "from", "to", "branchId", "statuses", "canExport", "window.location.assign"]) expect(component).toContain(marker);
+    for (const marker of ["/api/v1/reports/filters", "/api/v1/reports/${tab}", "/api/v1/reports/export", "from", "to", "branchId", "statuses", "canExport", "workspaceFetch", "URL.createObjectURL"]) expect(component).toContain(marker);
+    expect(component).not.toContain("window.location.assign");
     for (const tab of ["dashboard", "requests", "branches", "items", "suppliers", "status-lifecycle", "approvals", "warehouse"]) expect(component).toContain(tab);
   });
 

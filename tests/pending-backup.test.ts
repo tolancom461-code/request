@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { decryptBackup, deriveSecret, encryptBackup, restorePending, validateSnapshot, type Snapshot } from "../apps/web/src/pending-backup";
 import { updateFile, type Setting } from "../apps/web/src/backup-folder";
-import { CART_PREFIX } from "../apps/web/src/cart-storage";
+import { CART_GENERATION, CART_PREFIX } from "../apps/web/src/cart-storage";
 
 const branch = "10000000-0000-4000-8000-000000000001";
 const key = "20000000-0000-4000-8000-000000000001";
@@ -9,7 +9,7 @@ const owner = { actor:"user", scope:"pos:user:" + branch, branch, cart:true };
 const raw = JSON.stringify({branch:{id:branch}, base:null, pending:[
   {key, kind:"add", line:{branchItemId:key,itemUnitId:branch,unit:{code:"secret-item"}}}
 ],submitKey:branch});
-const pending: Snapshot = {owner,carts:[{branch:{id:branch},raw}],work:[],count:2};
+const pending: Snapshot = {generation:CART_GENERATION,owner,carts:[{branch:{id:branch},raw}],work:[],count:2};
 const empty = {...pending,carts:[],count:0};
 const phrase = "a test password 123";
 const secret = deriveSecret(phrase);
@@ -28,6 +28,10 @@ function directory() {
 }
 afterEach(() => vi.unstubAllGlobals());
 describe("Encrypted pending operation backups", () => {
+  it("rejects pre-cutover cart backups even after a site data reset", async () => {
+    const old = {...pending,generation:undefined};
+    await expect(restorePending(old,owner,()=>true)).rejects.toThrow("Retired cart backup");
+  });
   it("preserves cart and submit identifiers, cannot decrypt with wrong phrase and rejects tampering",async () => {
     const file = await encryptBackup(pending,await secret);
     expect(await file.text()).not.toContain("secret-item");

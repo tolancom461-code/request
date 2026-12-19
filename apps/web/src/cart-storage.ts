@@ -1,4 +1,16 @@
-export const CART_PREFIX = "rom.cart.v1:";
+// Fixed cutover from trial carts. This is NOT the application build number.
+export const CART_GENERATION = "2";
+export const CART_PREFIX = "rom.cart.v" + CART_GENERATION + ":";
+export const TRIAL_CART_PREFIX = "rom.cart.v1:";
+
+export function removeTrialCarts() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(TRIAL_CART_PREFIX)) localStorage.removeItem(key);
+    }
+  } catch { /* Blocked storage cannot be replayed. Retry at the next boot. */ }
+}
 export const CART_UPDATED = "rom:cart-updated";
 export const CART_DRAINED = "rom:cart-drained";
 export const CART_RETRY = "rom:cart-retry";

@@ -1,4 +1,4 @@
-import { catalog as catalogs, drafts, localCatalog } from "./offline-db";
+import { catalog as catalogs, draftKey, drafts, localCatalog } from "./offline-db";
 import type { Branch, CatalogItem, RequestDetail } from "./components/cart-sync";
 import type { BranchPos } from "./components/pos";
 
@@ -34,7 +34,7 @@ export async function readSnapshot(access: BranchSession) {
 }
 
 export function saveDraft(actor: string, branchId: string, draft: RequestDetail | null) {
-  return drafts.put(draft, scopeKey(actor, branchId));
+  return drafts.put(draft, draftKey(scopeKey(actor, branchId)));
 }
 
 // Signed object URLs and session secrets never go into the catalog.

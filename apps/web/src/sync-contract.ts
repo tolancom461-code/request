@@ -47,7 +47,6 @@ export function resourceFor(path: string, method: string, body: Record<string, u
       : method === "PATCH" ? /^items\/[a-f\d-]{36}$/i : null;
     if (area === "manager" && versioned && manager?.test(action!)) return id;
     if (area === "warehouse" && method === "POST") {
-      if (versioned && /^(start-preparation|mark-ready|dispatch|complete)$/.test(action!)) return id;
       if (/^purchasing\/(plan|issue)$/.test(action!) && Number.isSafeInteger(body.expectedRevision) && Number(body.expectedRevision) >= 0) return id;
       if (action === "purchasing/receipts" && typeof body.operationId === "string" && body.operationId) return id;
     }

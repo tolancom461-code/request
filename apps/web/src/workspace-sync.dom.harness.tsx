@@ -31,10 +31,9 @@ describe("Shared offline workspace", () => {
   });
 
   it("requires a version or a receipt operation identifier and groups transitions by request", () => {
-    for (const path of [manager + "/approve", warehouse + "/mark-ready"]) {
-      expect(resourceFor(path, "POST", {})).toBeUndefined();
-      expect(resourceFor(path, "POST", { expectedRowVersion: 3 })).toBe(id);
-    }
+    expect(resourceFor(manager + "/approve", "POST", {})).toBeUndefined();
+    expect(resourceFor(manager + "/approve", "POST", {expectedRowVersion:3})).toBe(id);
+    expect(resourceFor(warehouse + "/mark-ready", "POST", {expectedRowVersion:3})).toBeUndefined();
     expect(resourceFor(warehouse + "/purchasing/plan", "POST", { expectedRevision: 0 })).toBe(id);
     expect(resourceFor(warehouse + "/purchasing/receipts", "POST", {})).toBeUndefined();
     expect(resourceFor(warehouse + "/purchasing/receipts", "POST", { operationId: id })).toBe(id);

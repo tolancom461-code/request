@@ -649,6 +649,7 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     const keys: string[] = [];
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (init?.method === "POST") {
+        expect(new Headers(init.headers).get("x-cart-generation")).toBe("2");
         keys.push(new Headers(init.headers).get("x-cart-operation")!);
         if (keys.length === 1) throw new TypeError("lost response");
       }

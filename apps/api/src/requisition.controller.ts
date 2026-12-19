@@ -1,4 +1,4 @@
-import { ForbiddenException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query, Req } from "@nestjs/common";
+import { GoneException, ForbiddenException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query, Req } from "@nestjs/common";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { Permissions, type UserAccess } from "./security.js";
@@ -22,6 +22,10 @@ export class RequisitionController {
     if (!operationId) return undefined;
     if (request.headers["x-cart-actor"] !== this.user(request)) {
       throw new ForbiddenException("Cart belongs to a different session user.");
+    }
+    // Older clients can reconnect before they have downloaded the new service worker.
+    if (request.headers["x-cart-generation"] !== "2") {
+      throw new GoneException("تم إلغاء السلال التجريبية. أغلق روم وأعد فتحه مع الاتصال بالإنترنت لتحديثه.");
     }
     return id.parse(operationId);
   }

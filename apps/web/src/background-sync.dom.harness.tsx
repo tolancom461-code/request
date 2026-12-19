@@ -4,7 +4,7 @@ import { reconcileBackground, scheduleSync, stopBackground, watchBackground } fr
 import { replay } from "./background-replay";
 import { binding, carts, syncTag } from "./background-store";
 import { CART_PREFIX, CART_UPDATED } from "./cart-storage";
-import { drafts, pages, pending } from "./offline-db";
+import { draftKey, drafts, pageKey, pages, pending } from "./offline-db";
 
 const actor = crypto.randomUUID(), branchId = crypto.randomUUID(), id = crypto.randomUUID();
 const scope = "c".repeat(64), branch = { id: branchId };
@@ -56,6 +56,33 @@ afterEach(async () => {
 });
 
 describe("one-shot background sync", () => {
+  it("removes only trial carts and drafts for all users, even without browser locks", async () => {
+    Reflect.deleteProperty(navigator, "locks");
+    const old = "rom.cart.v1:" + actor + ":" + branchId;
+    localStorage.setItem(old, "old submission");
+    localStorage.setItem("rom.cart.v1:other:branch", "old edits");
+    localStorage.setItem(cartKey, "current");
+    localStorage.setItem("language", "ar");
+    await drafts.put(null, actor + ":" + branchId);
+    await drafts.put(null, draftKey(actor + ":" + branchId));
+    await pending.put(work);
+    await reconcileBackground();
+    await reconcileBackground();
+    expect(localStorage.length).toBe(2);
+    expect(localStorage.getItem(cartKey)).toBe("current");
+    expect(localStorage.getItem("language")).toBe("ar");
+    expect(await drafts.toCollection().primaryKeys()).toEqual([draftKey(actor + ":" + branchId)]);
+    expect(await pending.count()).toBe(1);
+  });
+  it("retires an old background submission before any network request", async () => {
+    await stage();
+    const row = (await carts.get(cartKey))!;
+    await carts.delete(cartKey);
+    await carts.put({...row,id:"rom.cart.v1:" + actor + ":" + branchId});
+    await replay(closed);
+    expect(await carts.count()).toBe(0);
+    expect(http).not.toHaveBeenCalled();
+  });
   it("keeps foreground-only operation when the browser does not implement SyncManager", async () => {
     Reflect.deleteProperty(window, "SyncManager");
     scheduleSync();
@@ -88,7 +115,7 @@ describe("one-shot background sync", () => {
     const other = crypto.randomUUID();
     await pending.bulkAdd([{...work,key:"bad",resource:"bad",path:"/api/v1/auth/logout",created:0},
       work, {...work,key:other,created:2,resource:other,path:work.path.replace(id,other)}]);
-    const key = scope + ":" + detail.replace(id,other);
+    const key = pageKey(scope, detail.replace(id,other));
     await pages.put({json:"{}",time:Date.now()},key);
     session();
     respond({},409);
@@ -186,6 +213,7 @@ describe("one-shot background sync", () => {
     await replay(closed);
     await replay(closed);
     const writes = http.mock.calls.filter(([,init]) => init.method);
+    expect(writes.every(([,init]) => (init.headers as Headers).get("X-Cart-Generation") === "2")).toBe(true);
     expect(writes.map(([,init]) => (init.headers as Headers).get("X-Cart-Operation"))).toEqual([op.key,submitKey,submitKey]);
     expect(writes[2]?.[0]).toBe("/api/v1/requisitions/" + id + "/submit");
     expect((writes[2]?.[1].headers as Headers).get("X-Cart-Actor")).toBe(actor);
@@ -200,7 +228,7 @@ describe("one-shot background sync", () => {
     await replay(closed);
     await reconcileBackground();
     expect(http).toHaveBeenCalledTimes(3);
-    expect(await drafts.get(actor + ":" + branchId)).toEqual(draft);
+    expect(await drafts.get(draftKey(actor + ":" + branchId))).toEqual(draft);
     expect(localStorage.getItem(cartKey)).toBeNull();
   });
   it("never overwrites newer local edits", async () => {

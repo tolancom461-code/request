@@ -77,7 +77,7 @@ const InboxPage = lazy(async () => ({ default: (await import("./components/opera
 const InspectionPage = lazy(async () => ({ default: (await import("./components/operations/inspection")).InspectionPage }));
 const WarehousePage = lazy(async () => ({ default: (await import("./components/operations/warehouse")).WarehousePage }));
 const ManagerApprovalPage = lazy(async () => ({ default: (await import("./components/manager-approval")).ManagerApprovalPage }));
-const WarehouseOperationsPage = lazy(async () => ({ default: (await import("./components/warehouse-operations")).WarehouseOperationsPage }));
+
 const ReportsDashboardPage = lazy(async () => ({ default: (await import("./components/reports-dashboard")).ReportsDashboardPage }));
 
 function RouteLoading() {
@@ -389,11 +389,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
       case "inspect": return <InspectionPage {...ops} key={ops.scope} />;
       case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;
       case "manager": return path === "#/manager/requisitions" ? <InboxPage {...ops} key={ops.scope} /> : <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
-      case "warehouse": {
-        const legacy = <WarehouseOperationsPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
-        return path === "#/warehouse/legacy" || !permissions.includes("purchase.prepare") ? legacy :
-          <WarehousePage {...ops} key={ops.scope + path} legacy={legacy} detail={path.split("/")[3]} />;
-      }
+      case "warehouse": return <WarehousePage {...ops} key={ops.scope + path} detail={path.split("/")[3]} />;
       case "reports": return <ReportsDashboardPage canExport={workspace.live && permissions.includes("reports.export")} online={available} path={path} />;
       case "photos": return <PhotoWorkspace key={user.workspaceScope} online={workspace.live} pending={workspace.rows} />;
       case "items": return <ItemsPage cached={workspace.enabled} online={workspace.live} />;

@@ -1,7 +1,7 @@
 import { scheduleSync } from "./background-client";
 import { imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 export { resourceFor } from "./sync-contract";
-import { pages, pending, requestStorageOnce } from "./offline-db";
+import { pageKey, pages, pending, requestStorageOnce } from "./offline-db";
 import { offlineWindow } from "./branch-cache";
 import { endSession } from "./session-events";
 import i18n from "./i18n";
@@ -40,7 +40,7 @@ export async function restoreWork(scope: string, rows: Work[]) {
 }
 
 // Limit background traffic to the first three visible records.
-export function prefetchRequests(area: "manager" | "warehouse", entries?: { id: string }[]) {
+export function prefetchRequests(area: "manager", entries?: { id: string }[]) {
   const scope = current.scope;
   if (!scope || !current.connected || !entries?.length) return;
   const cancel = new AbortController();
@@ -86,7 +86,7 @@ export async function prunePages() {
 
 export async function cachedPage(scope: string, path: string) {
   if (!scope || !cacheable(path) || current.scope !== scope) return;
-  const page = await pages.get(scope + ":" + path).catch(storageFailed);
+  const page = await pages.get(pageKey(scope, path)).catch(storageFailed);
   if (current.scope === scope && storedGrant()?.user.workspaceScope === scope &&
       page && page.time + offlineWindow > Date.now()) return page;
 }
@@ -110,7 +110,7 @@ export async function workspaceFetch(path: string, init: RequestInit = {}): Prom
     return fetch(path, { ...init, headers: scopedHeaders(scope, init.headers),
       signal: init.signal ?? AbortSignal.timeout(60000) });
   }
-  const key = scope + ":" + path;
+  const key = pageKey(scope, path);
   if (current.connected) {
     let response: Response | undefined;
     try {
@@ -150,7 +150,7 @@ export async function workspaceFetch(path: string, init: RequestInit = {}): Prom
 async function forgetDetail(scope: string, path: string) {
   const match = /^\/api\/v1\/(?:manager|warehouse)\/requests\/[a-f\d-]{36}/i.exec(path);
   if (!match) return;
-  const key = scope + ":" + match[0];
+  const key = pageKey(scope, match[0]);
   await pages.bulkDelete([key, key + "/purchasing"]).catch(storageFailed);
 }
 

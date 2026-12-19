@@ -69,11 +69,16 @@ async function progressToCompleted(pending: Detail) {
   const approved = await request(app.getHttpServer()).post(url(`/manager/requests/${pending.id}/approve`)).set(headers(manager)).send({ expectedRowVersion: pending.rowVersion });
   expect(approved.status).toBe(201);
   expect(approved.body.status).toBe(RequestStatus.sent_to_warehouse);
-  const preparing = await request(app.getHttpServer()).post(url(`/warehouse/requests/${pending.id}/start-preparation`)).set(headers(warehouse)).send({ expectedRowVersion: approved.body.rowVersion });
-  const ready = await request(app.getHttpServer()).post(url(`/warehouse/requests/${pending.id}/mark-ready`)).set(headers(warehouse)).send({ expectedRowVersion: preparing.body.rowVersion });
-  const dispatched = await request(app.getHttpServer()).post(url(`/warehouse/requests/${pending.id}/dispatch`)).set(headers(warehouse)).send({ expectedRowVersion: ready.body.rowVersion });
-  const completed = await request(app.getHttpServer()).post(url(`/warehouse/requests/${pending.id}/complete`)).set(headers(warehouse)).send({ expectedRowVersion: dispatched.body.rowVersion });
-  expect([preparing.status, ready.status, dispatched.status, completed.status]).toEqual([201, 201, 201, 201]);
+  // Completed documents are historical report fixtures. The operations center
+  // no longer exposes the former delivery transitions.
+  const states = [RequestStatus.sent_to_warehouse, RequestStatus.preparing, RequestStatus.ready, RequestStatus.dispatched, RequestStatus.completed];
+  await prisma.$transaction(async tx => {
+    await tx.requestRecord.update({where:{id:pending.id}, data:{status:RequestStatus.completed, rowVersion:{increment:4}}});
+    for (const [i,toStatus] of states.slice(1).entries()) {
+      await tx.requestStatusHistory.create({data:{requestId:pending.id,actorType:"user",actorUserId:warehouse.userId,
+        fromStatus:states[i],toStatus,occurredAt:new Date()}});
+    }
+  });
 }
 async function cleanup() {
   await prisma.notification.deleteMany({ where: { recipientUserId: { in: userIds } } });
@@ -192,6 +197,15 @@ describe("Phase 9 reports and dashboards", () => {
   });
 
   it("TC-P9-04 exports only authorized scoped rows with CSV escaping and no mutable payloads", async () => {
+    const branches = url("/reports/export?from=2026-11-18T21%3A00%3A00.000Z&to=2026-12-19T20%3A59%3A59.999Z&page=1&pageSize=15&sort=submittedAt&direction=desc&report=branches");
+    for (const account of [manager, warehouse, admin]) {
+      const response = await request(app.getHttpServer()).get(branches).set("Cookie", account.cookie);
+      expect(response.status).toBe(200);
+      expect(response.headers["content-type"]).toContain("text/csv");
+    }
+    const forbidden = await request(app.getHttpServer()).get(branches).set("Cookie", employee.cookie);
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe("PERMISSION_REQUIRED");
     const denied = await request(app.getHttpServer()).get(url("/reports/export?report=requests")).set("Cookie", employee.cookie);
     expect(denied.status).toBe(403);
     const foreign = await request(app.getHttpServer()).get(url(`/reports/export?report=requests&branchId=${otherBranchId}`)).set("Cookie", manager.cookie);

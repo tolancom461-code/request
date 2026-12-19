@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import argon2 from "argon2";
 import request from "supertest";
-import { ActorType, PrismaClient, RequestStatus } from "@prisma/client";
+import { PrismaClient, RequestStatus } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { createApplication } from "../apps/api/src/main.js";
@@ -18,6 +18,7 @@ let branchId = "";
 let otherBranchId = "";
 let employeeLogin: Login;
 let managerLogin: Login;
+let workerLogin: Login;
 let warehouseLogin: Login;
 let otherWarehouseLogin: Login;
 let branchItemAId = "";
@@ -61,7 +62,7 @@ async function createPending(withSecondLine = false) {
   return detail.body as RequestDetail;
 }
 
-async function approveToWarehouse(pending: RequestDetail, excludeSecond = false) {
+async function approveToWarehouse(pending: RequestDetail, excludeSecond = false, fulfillmentKind?: "monthly" | "daily") {
   let rowVersion = pending.rowVersion;
   if (excludeSecond) {
     const second = pending.items.find((line) => line.branchItemId === branchItemBId);
@@ -70,15 +71,12 @@ async function approveToWarehouse(pending: RequestDetail, excludeSecond = false)
     expect(excluded.status).toBe(201);
     rowVersion = excluded.body.rowVersion;
   }
-  const approved = await request(app.getHttpServer()).post(url(`/manager/requests/${pending.id}/approve`)).set(mutationHeaders(managerLogin)).send({ expectedRowVersion: rowVersion });
+  const approved = await request(app.getHttpServer()).post(url(`/manager/requests/${pending.id}/approve`)).set(mutationHeaders(managerLogin)).send({ expectedRowVersion: rowVersion, fulfillmentKind });
   expect(approved.status).toBe(201);
   expect(approved.body).toMatchObject({ status: RequestStatus.sent_to_warehouse, warehouseAvailableAt: expect.any(String) });
   const lastStatuses = (body: { statusHistory: Array<{ toStatus: string }> }) =>
     body.statusHistory.slice(-2).map(event => event.toStatus);
   expect(lastStatuses(approved.body)).toEqual(["approved", "sent_to_warehouse"]);
-  const warehouseDetail = await request(app.getHttpServer()).get(url(`/warehouse/requests/${pending.id}`)).set("Cookie", warehouseLogin.cookie);
-  expect(warehouseDetail.status).toBe(200);
-  expect(lastStatuses(warehouseDetail.body)).toEqual(["approved", "sent_to_warehouse"]);
   return approved.body as { id: string; requestNumber: string; rowVersion: number; warehouseAvailableAt: string; items: Array<{ id: string; lineStatus: string; supplierSnapshot: { id: string } }> };
 }
 
@@ -91,7 +89,10 @@ async function cleanup() {
     await prisma.requestItem.deleteMany({ where: { requestId } });
     await prisma.requestRecord.deleteMany({ where: { id: requestId } });
   }
-  const users = await prisma.user.findMany({ where: { email: { contains: `p7-` } } });
+  const users = await prisma.user.findMany({ where: { email: { startsWith:"p7-", contains: "-" + suffix + "-", endsWith:"@example.test" } } });
+  const runs = await prisma.warehouseRun.findMany({where:{createdByUserId:{in:users.map(u=>u.id)}}});
+  await prisma.auditLog.deleteMany({where:{entityType:"warehouse_run",entityId:{in:runs.map(r=>r.id)}}});
+  await prisma.warehouseRun.deleteMany({where:{id:{in:runs.map(r=>r.id)}}});
   for (const user of users) {
     await prisma.notification.deleteMany({ where: { recipientUserId: user.id } });
     await prisma.userBranchScope.deleteMany({ where: { userId: user.id } });
@@ -131,6 +132,7 @@ beforeAll(async () => {
   await prisma.item.update({ where: { id: (await prisma.branchItem.findUniqueOrThrow({ where: { id: branchItemBId } })).itemId }, data: { defaultSupplierId: originalSupplier.id } });
   const employee = await createUser("branch_employee", [branchId]);
   const manager = await createUser("branch_manager", [branchId]);
+  const worker = await createUser("warehouse_worker", [branchId]);
   const warehouse = await createUser("warehouse_manager", [branchId]);
   const otherWarehouse = await createUser("warehouse_manager", [otherBranchId]);
   app = await createApplication();
@@ -138,85 +140,67 @@ beforeAll(async () => {
   await app.getHttpAdapter().getInstance().ready();
   employeeLogin = await login(employee.username);
   managerLogin = await login(manager.username);
+  workerLogin = await login(worker.username);
   warehouseLogin = await login(warehouse.username);
   otherWarehouseLogin = await login(otherWarehouse.username);
 });
 
 afterAll(async () => { await cleanup(); await app?.close(); await prisma.$disconnect(); });
 
-describe("Phase 7 warehouse operations", () => {
-  it("TC-P7-01 enforces warehouse.process, persisted branch scope, CSRF, and Phase 6 automatic handoff", async () => {
-    const pending = await createPending();
-    const sent = await approveToWarehouse(pending);
-    expect((await request(app.getHttpServer()).get(url("/warehouse/requests"))).status).toBe(401);
-    expect((await request(app.getHttpServer()).get(url("/warehouse/requests")).set("Cookie", employeeLogin.cookie)).status).toBe(403);
-    expect((await request(app.getHttpServer()).get(url("/warehouse/requests")).set("Cookie", managerLogin.cookie)).status).toBe(403);
-    const queue = await request(app.getHttpServer()).get(url("/warehouse/requests?page=1&pageSize=20")).set("Cookie", warehouseLogin.cookie);
-    expect(queue.status).toBe(200);
-    expect(queue.body.data.some((entry: { id: string; status: string; warehouseAvailableAt: string | null }) => entry.id === sent.id && entry.status === RequestStatus.sent_to_warehouse && entry.warehouseAvailableAt)).toBe(true);
-    expect((await request(app.getHttpServer()).get(url(`/warehouse/requests/${sent.id}`)).set("Cookie", otherWarehouseLogin.cookie)).status).toBe(403);
-    expect((await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/start-preparation`)).set("Cookie", warehouseLogin.cookie).send({ expectedRowVersion: sent.rowVersion })).status).toBe(401);
-  });
-
-  it("TC-P7-02 groups active frozen snapshots by request, branch, supplier and item while excluding manager-excluded lines", async () => {
-    const pending = await createPending(true);
-    const sent = await approveToWarehouse(pending, true);
-    const replacement = await prisma.supplier.create({ data: { supplierCode: `P7-SUP-${suffix}-CURRENT`, supplierName: "مورد حالي بعد اللقطة" } });
-    await prisma.item.update({ where: { id: (await prisma.branchItem.findUniqueOrThrow({ where: { id: branchItemAId } })).itemId }, data: { defaultSupplierId: replacement.id } });
-    for (const groupBy of ["request", "branch", "supplier", "item"]) {
-      const grouped = await request(app.getHttpServer()).get(url(`/warehouse/requests/groups?groupBy=${groupBy}&status=sent_to_warehouse&search=${encodeURIComponent(sent.requestNumber)}`)).set("Cookie", warehouseLogin.cookie);
-      expect(grouped.status).toBe(200);
-      expect(grouped.body.data.length).toBeGreaterThan(0);
-    }
-    const supplierGroups = await request(app.getHttpServer()).get(url(`/warehouse/requests/groups?groupBy=supplier&status=sent_to_warehouse&search=${encodeURIComponent(sent.requestNumber)}`)).set("Cookie", warehouseLogin.cookie);
-    const originalGroup = supplierGroups.body.data.find((entry: { key: string }) => entry.key === originalSupplierId);
-    expect(originalGroup).toBeTruthy();
-    expect(originalGroup.label.code).toBe(`P7-SUP-${suffix}-ORIGINAL`);
-    expect(originalGroup.totalBaseQuantity).toBe("24");
-    expect(originalGroup.lines).toHaveLength(1);
-    expect(originalGroup.lines[0].requestId).toBe(sent.id);
-    expect((await request(app.getHttpServer()).get(url(`/warehouse/requests/groups?groupBy=supplier&branchId=${otherBranchId}`)).set("Cookie", warehouseLogin.cookie)).status).toBe(403);
-  });
-
-  it("TC-P7-03 executes all strict warehouse transitions atomically with history, audit, one version bump, and terminal completed behavior", async () => {
+describe("Warehouse operations center", () => {
+  const read = (account: Login, path = "/operations/warehouse") =>
+    request(app.getHttpServer()).get(url(path)).set("Cookie",account.cookie);
+  it("gates the operations board, enforces branch scope and requires CSRF", async () => {
     const sent = await approveToWarehouse(await createPending());
-    const start = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/start-preparation`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: sent.rowVersion });
-    expect(start.status).toBe(201);
-    expect(start.body).toMatchObject({ status: RequestStatus.preparing, rowVersion: sent.rowVersion + 1 });
-    expect((await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/dispatch`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: start.body.rowVersion })).status).toBe(409);
-    expect((await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/start-preparation`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: sent.rowVersion })).status).toBe(409);
-    const ready = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/mark-ready`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: start.body.rowVersion });
-    expect(ready.status).toBe(201);
-    const dispatched = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/dispatch`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: ready.body.rowVersion });
-    expect(dispatched.status).toBe(201);
-    const completed = await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/complete`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: dispatched.body.rowVersion });
-    expect(completed.status).toBe(201);
-    expect(completed.body.status).toBe(RequestStatus.completed);
-    expect((await request(app.getHttpServer()).post(url(`/warehouse/requests/${sent.id}/start-preparation`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: completed.body.rowVersion })).status).toBe(409);
-    const history = await prisma.requestStatusHistory.findMany({ where: { requestId: sent.id, actorType: ActorType.user }, orderBy: { occurredAt: "asc" } });
-    expect(history.slice(-4).map((entry) => `${entry.fromStatus}->${entry.toStatus}`)).toEqual(["sent_to_warehouse->preparing", "preparing->ready", "ready->dispatched", "dispatched->completed"]);
-    expect(await prisma.auditLog.count({ where: { entityId: sent.id, action: { in: ["warehouse_preparation_started", "warehouse_request_marked_ready", "warehouse_request_dispatched", "warehouse_request_completed"] } } })).toBe(4);
+    expect((await request(app.getHttpServer()).get(url("/operations/warehouse"))).status).toBe(401);
+    for (const user of [employeeLogin,managerLogin,workerLogin]) expect((await read(user)).status).toBe(403);
+    const board = await read(warehouseLogin);
+    expect(board.status).toBe(200);
+    expect(board.body.batches[0].orders).toContainEqual(expect.objectContaining({id:sent.id,kind:"daily"}));
+    expect((await read(otherWarehouseLogin)).body.batches).toEqual([]);
+    expect((await request(app.getHttpServer()).post(url("/operations/warehouse")).set("Cookie",warehouseLogin.cookie).send({})).status).toBe(401);
   });
-
-  it("TC-P7-04 accepts exactly one concurrent start and leaves no partial mutation when operational lines are invalid", async () => {
-    const concurrent = await approveToWarehouse(await createPending());
-    const outcomes = await Promise.all([
-      request(app.getHttpServer()).post(url(`/warehouse/requests/${concurrent.id}/start-preparation`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: concurrent.rowVersion }),
-      request(app.getHttpServer()).post(url(`/warehouse/requests/${concurrent.id}/start-preparation`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: concurrent.rowVersion }),
-    ]);
-    expect(outcomes.filter((entry) => entry.status === 201)).toHaveLength(1);
-    expect(outcomes.filter((entry) => entry.status === 409)).toHaveLength(1);
-    expect(await prisma.requestStatusHistory.count({ where: { requestId: concurrent.id, fromStatus: RequestStatus.sent_to_warehouse, toStatus: RequestStatus.preparing } })).toBe(1);
-    const invalid = await approveToWarehouse(await createPending());
-    const invalidLine = await prisma.requestItem.findFirstOrThrow({ where: { requestId: invalid.id, lineStatus: "active" } });
-    await prisma.requestItem.update({ where: { id: invalidLine.id }, data: { baseQuantitySnapshot: 0 } });
-    const before = await prisma.requestRecord.findUniqueOrThrow({ where: { id: invalid.id } });
-    const beforeHistory = await prisma.requestStatusHistory.count({ where: { requestId: invalid.id } });
-    const beforeAudit = await prisma.auditLog.count({ where: { entityId: invalid.id, action: "warehouse_preparation_started" } });
-    expect((await request(app.getHttpServer()).post(url(`/warehouse/requests/${invalid.id}/start-preparation`)).set(mutationHeaders(warehouseLogin)).send({ expectedRowVersion: invalid.rowVersion })).status).toBe(400);
-    const after = await prisma.requestRecord.findUniqueOrThrow({ where: { id: invalid.id } });
-    expect(after).toMatchObject({ status: before.status, rowVersion: before.rowVersion });
-    expect(await prisma.requestStatusHistory.count({ where: { requestId: invalid.id } })).toBe(beforeHistory);
-    expect(await prisma.auditLog.count({ where: { entityId: invalid.id, action: "warehouse_preparation_started" } })).toBe(beforeAudit);
+  it("routes monthly orders directly, preserving the approved units and excluding removed lines", async () => {
+    const sent = await approveToWarehouse(await createPending(true),true,"monthly");
+    const board = await read(warehouseLogin);
+    const batch = board.body.batches.find((b:{kind:string})=>b.kind==="monthly");
+    expect(batch.orders).toHaveLength(1);
+    expect(batch.orders[0]).toMatchObject({id:sent.id,lines:[{quantity:"2",factor:"12",unitId:alternateUnitAId}]});
+    expect(batch.groups[0].parts).toEqual([expect.objectContaining({requestId:sent.id,demand:"24"})]);
+    const inspection = await read(workerLogin,"/operations/inspection");
+    expect(inspection.status).toBe(200);
+    expect(inspection.body.batches.every((b:{kind:string})=>b.kind==="daily")).toBe(true);
+  });
+  it("does not expose the old queue, grouping, detail or transitions", async () => {
+    const sent = await approveToWarehouse(await createPending());
+    const path = "/warehouse/requests";
+    for (const endpoint of [path, path+"/groups", path+"/"+sent.id]) expect((await read(warehouseLogin,endpoint)).status).toBe(404);
+    for (const action of ["start-preparation","mark-ready","dispatch","complete"]) {
+      const res = await request(app.getHttpServer()).post(url(path+"/"+sent.id+"/"+action))
+        .set(mutationHeaders(warehouseLogin)).send({expectedRowVersion:sent.rowVersion});
+      expect(res.status).toBe(404);
+    }
+    expect(await prisma.requestRecord.findUnique({where:{id:sent.id}})).toMatchObject({status:"sent_to_warehouse",rowVersion:sent.rowVersion});
+  });
+  it("requires full inspection, accepts explicit zero and makes a retry idempotent", async () => {
+    await approveToWarehouse(await createPending(true), false, "daily");
+    const {body} = await read(workerLogin,"/operations/inspection");
+    const batch = body.batches[0];
+    const op = {kind:"daily",runId:null,revision:0,operationId:randomUUID(),
+      requests:batch.orders.map(({id,version}:{id:string;version:number})=>({id,version})),
+      counts:batch.groups.map(({itemId}:{itemId:string})=>{
+        const line = batch.orders.flatMap((order:{lines:unknown[]})=>order.lines).find((l:{itemId:string})=>l.itemId===itemId);
+        return {itemId,unitId:line.unitId,factor:line.factor,quantity:"0"};
+      })};
+    const submit = (data:unknown) => request(app.getHttpServer()).post(url("/operations/inspection")).set(mutationHeaders(workerLogin)).send(data);
+    expect(op.counts).toHaveLength(2);
+    expect((await submit({...op,counts:op.counts.slice(1)})).status).toBe(400);
+    const accepted = await submit(op);
+    expect(accepted.status).toBe(201);
+    expect((await submit(op)).body).toEqual(accepted.body);
+    expect((await read(workerLogin,"/operations/inspection")).body.batches).toEqual([]);
+    const run = (await read(warehouseLogin)).body.batches.find((b:{id:string})=>b.id===accepted.body.runId);
+    expect(run.groups).toHaveLength(2);
+    expect(await prisma.auditLog.count({where:{entityId:accepted.body.runId,action:"warehouse.inspect"}})).toBe(1);
   });
 });

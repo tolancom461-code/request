@@ -1,3 +1,4 @@
+import { CART_GENERATION } from "../cart-storage";
 import { workspaceFetch } from "../workspace-store";
 import { localPage, useBranchWorkspace } from "./branch-workspace";
 import { type Snapshot } from "../branch-cache";
@@ -78,6 +79,7 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
       if (actor && key) {
         headers["X-Cart-Actor"] = actor;
         headers["X-Cart-Operation"] = key;
+        headers["X-Cart-Generation"] = CART_GENERATION;
       }
       if (body !== undefined) headers["Content-Type"] = "application/json";
       try {
