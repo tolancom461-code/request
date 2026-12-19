@@ -3,6 +3,7 @@ import { act, renderHook, render, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "../i18n";
+import { CartSignOutDialog } from "../cart-sign-out";
 import { cartKey, useCartSync } from "./cart-sync";
 import { PosCategories, PosSettingsDialog } from "./pos";
 import { localPage } from "./branch-workspace";
@@ -668,6 +669,41 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).toBe(keys[0]);
     expect(localStorage.getItem(cartKey("worker-A", branch.id))).toBeNull();
+  });
+
+  test.each([true, false])("sync before sign-out retries the original operation only (submission %s)", async submit => {
+    const user = userEvent.setup();
+    const actor = "exit-worker-" + submit;
+    const key = cartKey(actor, branch.id);
+    const send = vi.fn().mockRejectedValueOnce(Object.assign(new Error("lost connection"), { status: 503 }))
+      .mockResolvedValueOnce(submit
+        ? { ...initialRequest, rowVersion: 8, status: "pending_approval" }
+        : { id: initialRequest.id, rowVersion: 8, changedLineId: "line-dom" });
+    const { result } = renderHook(() => useCartSync(actor, true, send, true));
+    act(() => {
+      result.current.restore(branch, initialRequest);
+      if (submit) result.current.queueSubmit();
+      else result.current.enqueue(branch, "edit", { ...initialRequest.items[0]!, requestedQuantity: "4" });
+    });
+    await waitFor(() => expect(result.current.failure?.status).toBe(503));
+    const logout = vi.fn(), close = vi.fn();
+    render(<I18nextProvider i18n={i18n}>
+      <CartSignOutDialog actor={actor} online canOpenCart onClose={close} onSignOut={logout} />
+    </I18nextProvider>);
+    await user.click(await screen.findByRole("button", { name: submit ? "Sync requests now" : "Sync cart now" }));
+    await waitFor(() => expect(result.current.pending).toBe(0));
+    if (submit) expect(result.current.submitted?.status).toBe("pending_approval");
+    else {
+      expect(result.current.submitted).toBeNull();
+      expect(result.current.request?.status).toBe("draft");
+      expect(result.current.request?.items[0]?.requestedQuantity).toBe("4");
+      expect(send.mock.calls[1]?.[1]).toBe("PATCH");
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(logout).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   test("queues 50 successive offline changes, serializes versions on reconnect and stops at a conflict", async () => {

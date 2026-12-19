@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import i18n from "./i18n";
 import { notifyApiAccess, notifySessionExpired } from "./session-events";
 import { rememberWorkspace, revokeWorkspace, storedGrant } from "./workspace-store";
+import { CART_PREFIX, CART_UPDATED } from "./cart-storage";
 import { ACCESS_KEY, branchAccess } from "./branch-cache";
 import { pageClient } from "./data-pages";
 
@@ -40,6 +41,53 @@ describe("Phase 10 rendered shell harness", () => {
       if (path.includes("/api/v1/notifications")) return json({ items: [], total: 0 });
       return json({ csrfToken: "csrf-dom" });
     }));
+  });
+
+  test("warns on an unconfirmed submission, permits returning, and preserves the queue on explicit sign-out", async () => {
+    const { App } = await import("./App");
+    const user = userEvent.setup();
+    const key = CART_PREFIX + "u-dom:branch";
+    const cart = JSON.stringify({ pending: [], submitKey: "saved-key" });
+    const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const logout = vi.fn(() => json({success:true}));
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input).endsWith("/auth/logout") ? logout() : normalFetch(input, init));
+    async function signOut() {
+      await user.click(await screen.findByRole("button", { name: "Account" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    }
+    localStorage.setItem(key, cart);
+    try {
+      render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+      await signOut();
+      expect((await screen.findByRole("dialog")).textContent).toContain(i18n.t("exitSubmission"));
+      await user.click(screen.getByRole("button", {name: "Return to app"}));
+      expect(logout).not.toHaveBeenCalled();
+      await signOut();
+      act(() => { window.dispatchEvent(new Event("offline")); });
+      expect(await screen.findByRole("button", {name: "Sync requests now"})).toHaveProperty("disabled", true);
+      await user.click(screen.getByRole("button", {name: "Sign out anyway"}));
+      await waitFor(() => expect(logout).toHaveBeenCalledOnce());
+      expect(localStorage.getItem(key)).toBe(cart);
+    } finally { localStorage.removeItem(key); }
+  });
+
+  test("updates the warning after a saved draft and ignores another account's pending cart", async () => {
+    const { App } = await import("./App");
+    const user = userEvent.setup();
+    const key = CART_PREFIX + "u-dom:branch";
+    const other = CART_PREFIX + "u-dom2:branch";
+    localStorage.setItem(key, JSON.stringify({ pending: [{ kind: "edit" }] }));
+    localStorage.setItem(other, JSON.stringify({ submitKey: "unrelated" }));
+    try {
+      render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+      await user.click(await screen.findByRole("button", { name: "Account" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+      expect((await screen.findByRole("dialog")).textContent).toContain(i18n.t("exitEdits"));
+      act(() => { localStorage.removeItem(key); window.dispatchEvent(new Event(CART_UPDATED)); });
+      expect(await screen.findByText(i18n.t("exitClear"))).toBeTruthy();
+      expect(screen.queryByText(i18n.t("exitAnyway"))).toBeNull();
+    } finally { localStorage.removeItem(key); localStorage.removeItem(other); }
   });
 
   test("keeps the prior account closed after offline sign out and a reload", async () => {

@@ -1,6 +1,29 @@
 export const CART_PREFIX = "rom.cart.v1:";
 export const CART_UPDATED = "rom:cart-updated";
 export const CART_DRAINED = "rom:cart-drained";
+export const CART_RETRY = "rom:cart-retry";
+
+// Inspect only this account's keys. A draft without a submitKey must never
+// become a submission just because someone chooses to sync before leaving.
+export function pendingCartState(actor: string): "submission" | "edits" | "unknown" | null {
+  const prefix = CART_PREFIX + actor + ":";
+  let edits = false;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(prefix)) continue;
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue;
+      const queue = JSON.parse(raw);
+      if (queue?.submitKey) return "submission";
+      if (!Array.isArray(queue?.pending) || !queue.pending.length) return "unknown";
+      edits = true;
+    }
+    return edits ? "edits" : null;
+  } catch {
+    return "unknown";
+  }
+}
 
 // A key exists only while operations are unacknowledged, even before POS mounts.
 export function hasPendingCart(actor?: string) {

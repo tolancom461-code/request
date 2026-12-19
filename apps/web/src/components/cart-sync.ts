@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CART_DRAINED, CART_PREFIX, CART_UPDATED } from "../cart-storage";
+import { CART_DRAINED, CART_PREFIX, CART_RETRY, CART_UPDATED } from "../cart-storage";
 import { requestStorageOnce } from "../offline-db";
 import { saveDraft } from "../branch-cache";
 import { acknowledge, project, sendHead, type ApiError, type Branch, type Command,
@@ -147,6 +147,17 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
   useEffect(() => {
     if (online && local && transient) retryNow();
   }, [online]);
+
+  // An in-flight request already has a sender. Only wake a delayed retry,
+  // preserving its original operation key and all conflict checks.
+  useEffect(() => {
+    if (!actor || !online || !transient || (!head && !submission)) return;
+    const retryCart = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === actor) retryNow();
+    };
+    window.addEventListener(CART_RETRY, retryCart);
+    return () => window.removeEventListener(CART_RETRY, retryCart);
+  }, [actor, online, transient, head, submission]);
 
   const correct = (quantity: string, unit: ItemUnit) => {
     if (failure?.status !== 400 || !head || head.kind === "remove") return;

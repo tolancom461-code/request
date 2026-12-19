@@ -1,4 +1,6 @@
 import { stopBackground, watchBackground } from "./background-client";
+import { CartSignOutDialog } from "./cart-sign-out";
+import { pendingCartState } from "./cart-storage";
 import { BackupDialog } from "./backup-dialog";
 import { clearPages, PageProgress } from "./data-pages";
 import { lazy, Suspense, useLayoutEffect, type FormEvent, useCallback, useEffect, useState } from "react";
@@ -189,6 +191,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [languageAnchor, setLanguageAnchor] = useState<HTMLElement | null>(null);
   const [backupOpen, showBackup] = useState(false);
+  const [confirmSignOut, askSignOut] = useState(false);
   const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null);
   const [requestedPath, setRequestedPath] = useState(() => window.location.hash);
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -213,6 +216,12 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   const available = workspace.live || workspace.enabled;
   const backupScope = dedicated ? "pos:" + user.id + ":" + user.posBranchId : user.workspaceScope;
   const pendingRequest = workspace.rows.some(row => path.split("/").includes(row.resource));
+
+  function requestSignOut() {
+    setAccountAnchor(null);
+    if (pendingCartState(user.id)) askSignOut(true);
+    else void onLogout();
+  }
 
   useEffect(() => {
     const syncPath = () => setRequestedPath(window.location.hash);
@@ -365,7 +374,10 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
       <LanguageMenu anchor={languageAnchor} onClose={() => setLanguageAnchor(null)} />
       <Menu anchorEl={accountAnchor} open={Boolean(accountAnchor)} onClose={() => setAccountAnchor(null)}><MenuItem disabled>{user.email}</MenuItem>
         {backupScope && <MenuItem onClick={() => { setAccountAnchor(null); showBackup(true); }}>{t("backupTitle")}</MenuItem>}
-        <MenuItem onClick={() => { setAccountAnchor(null); void onLogout(); }}><ListItemIcon><LogoutOutlinedIcon fontSize="small" /></ListItemIcon>{t("signOut")}</MenuItem></Menu>
+        <MenuItem onClick={requestSignOut}><ListItemIcon><LogoutOutlinedIcon fontSize="small" /></ListItemIcon>{t("signOut")}</MenuItem></Menu>
+      {confirmSignOut && <CartSignOutDialog actor={user.id} online={serviceOnline}
+        canOpenCart={allowedRoutes.some(route => route.view === "requisitions")}
+        onClose={() => askSignOut(false)} onSignOut={onLogout} />}
     </Box>
   );
 
