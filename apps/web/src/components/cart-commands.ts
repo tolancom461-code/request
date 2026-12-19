@@ -10,7 +10,8 @@ export type RequestDetail = { id: string; decisionReason?: string | null; reques
 export type Command = { key: string; kind: "add" | "edit" | "remove"; line: RequestLine };
 export type Queue = { submitKey?: string; base: RequestDetail | null; branch: Branch | null; pending: Command[] };
 type Delta = { id: string; rowVersion: number; changedLineId: string };
-export type Reply = (RequestDetail & { firstLineSaved?: boolean }) | Delta;
+type BatchReply = { id: string; rowVersion: number; changes: { key: string; changedLineId: string }[] };
+export type Reply = (RequestDetail & { firstLineSaved?: boolean }) | Delta | BatchReply;
 export type Send = (path: string, method: "POST" | "PATCH" | "DELETE", body: unknown, key: string) => Promise<Reply>;
 
 function apply(cart: RequestDetail, command: Command, changedLineId?: string): RequestDetail {
@@ -36,8 +37,28 @@ export function project(q: Queue): RequestDetail | null {
   return q.pending.reduce((cart, op) => apply(cart, op), start);
 }
 
-export async function sendHead(q: Queue, send: Send) {
+export async function sendHead(q: Queue, send: Send, batch = true) {
   const op = q.pending[0]!;
+  // Create/resume first, checking for an unseen draft before any bulk writes.
+  if (batch && q.base && q.pending.length > 1) {
+    const commands = q.pending.slice(0, 100).map(({ key, kind, line }) => ({
+      key, kind, branchItemId: line.branchItemId,
+      ...(kind !== "remove" && { itemUnitId: line.itemUnitId, requestedQuantity: line.requestedQuantity }),
+    }));
+    try {
+      const response = await send("/api/v1/requisitions/" + q.base.id + "/cart-batch", "POST",
+        { expectedRowVersion: q.base.rowVersion, status: q.base.status, commands }, op.key);
+      if (!response || !("changes" in response) || !Array.isArray(response.changes) ||
+          response.changes.length !== commands.length) {
+        throw Object.assign(new Error("Incomplete cart response"), { status: 502 });
+      }
+      return response;
+    } catch (error) {
+      // Isolate an invalid line for correction, replay a previously saved prefix,
+      // or use the old endpoint during a rolling deploy. Never bypass auth errors.
+      if (![400, 404, 409].includes((error as ApiError).status ?? 0)) throw error;
+    }
+  }
   const { branchItemId, itemUnitId, requestedQuantity } = op.line;
   const data = { branchItemId, itemUnitId, requestedQuantity };
   const request = q.base;
@@ -60,6 +81,18 @@ export async function sendHead(q: Queue, send: Send) {
 export function acknowledge(q: Queue, reply: Reply): Queue {
   const [head, ...rest] = q.pending;
   if (!head || !reply?.id || !Number.isInteger(reply.rowVersion)) throw new Error("Invalid cart response");
+  if ("changes" in reply) {
+    let base = q.base;
+    if (!base || reply.id !== base.id || !reply.changes.length || reply.rowVersion !== base.rowVersion + reply.changes.length)
+      throw Object.assign(new Error("Cart changed"), { status: 409 });
+    for (const [i, change] of reply.changes.entries()) {
+      const command = q.pending[i];
+      if (!command || change.key !== command.key || !change.changedLineId)
+        throw Object.assign(new Error("Cart changed"), { status: 409 });
+      base = apply(base, command, change.changedLineId);
+    }
+    return { ...q, base: { ...base, rowVersion: reply.rowVersion }, pending: q.pending.slice(reply.changes.length) };
+  }
   if ("changedLineId" in reply) {
     if (!q.base || q.base.id !== reply.id || reply.rowVersion !== q.base.rowVersion + 1 || !reply.changedLineId) {
       throw Object.assign(new Error("Cart changed"), { status: 409 });

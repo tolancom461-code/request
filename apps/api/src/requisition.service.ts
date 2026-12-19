@@ -1,4 +1,5 @@
 import { CatalogChanges } from "./catalog-changes.js";
+import { saveCartBatch, type CartBatch } from "./cart-batch.js";
 import { cartReceipt } from "./cart-receipt.js";
 import { catalogPageIds, popularLinks, readBranchPos, requestableItem, visibleLinks } from "./branch-pos.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
@@ -188,6 +189,18 @@ export class RequisitionService {
     return firstLine ? { ...detail, firstLineSaved: result.firstLineSaved } : detail;
   }
 
+  async batch(userId: string, requestId: string, batch: CartBatch) {
+    return this.prisma.$transaction(async tx => {
+      const [request] = await tx.$queryRaw<Array<{ branchId: string; rowVersion: number; status: RequestStatus; submittedAt: Date | null }>>`
+        SELECT branch_id AS branchId, row_version AS rowVersion, status, submitted_at AS submittedAt
+        FROM requests WHERE id = ${requestId} AND created_by_user_id = ${userId} FOR UPDATE`;
+      if (!request) throw new NotFoundException("Request was not found.");
+      await this.branchScopes.assertAllowed(userId, request.branchId);
+      const changes = await saveCartBatch(tx, this.lines, userId, requestId, request, batch);
+      return { id: requestId, rowVersion: batch.expectedRowVersion + changes.length, changes };
+    }, { maxWait: 10_000, timeout: 60_000 });
+  }
+
   private async mutateLine(userId: string, requestId: string, operationId: string | undefined,
     command: { kind: "add" | "returned"; input: CartInput } |
       { kind: "edit"; lineId: string; input: CartInput } |
@@ -275,7 +288,7 @@ export class RequisitionService {
     if (operationId) {
       await this.assertOwnedRequest(userId, requestId);
       await this.submissions.submitFirstTime(requestId, userId, expectedRowVersion, operationId);
-      return this.requestDetail(userId, requestId);
+      return this.readDetail(requestId);
     }
     await this.submitDraft(userId, requestId, expectedRowVersion);
     return this.requestDetail(userId, requestId);
@@ -285,7 +298,7 @@ export class RequisitionService {
     if (operationId) {
       await this.assertOwnedRequest(userId, requestId);
       await this.submissions.resubmitReturned(requestId, userId, expectedRowVersion, operationId);
-      return this.requestDetail(userId, requestId);
+      return this.readDetail(requestId);
     }
     const request = await this.assertOwnedRequest(userId, requestId);
     if (request.status !== RequestStatus.returned) throw new BadRequestException("Only a returned request may be resubmitted.");
@@ -312,6 +325,10 @@ export class RequisitionService {
 
   async requestDetail(userId: string, requestId: string) {
     await this.assertOwnedRequest(userId, requestId);
+    return this.readDetail(requestId);
+  }
+
+  private readDetail(requestId: string) {
     return this.prisma.$transaction((tx) => this.detailInTransaction(tx, requestId), { maxWait: 10_000, timeout: 60_000 });
   }
 

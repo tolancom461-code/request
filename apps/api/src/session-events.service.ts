@@ -49,7 +49,7 @@ export class SessionEvents implements OnModuleDestroy {
         if (stream.destroyed || stream.writableEnded || !grants.some(grant => client.grants.includes(grant))) continue;
         if (!stream.write(`event: ${kind}\ndata: {}\n\n`)) stream.destroy();
       }
-    },1000).unref());
+    }, workflow ? 100 : 1000).unref());
   }
 
   disabled(userId: string, revokedIds: string[]) {

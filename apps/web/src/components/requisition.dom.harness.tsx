@@ -97,6 +97,7 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       });
       rerender(page(true));
       await screen.findByText("Pending approval");
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(localStorage.getItem(key)).toBeNull();
       expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/request-dom/submit"))).toHaveLength(1);
     } finally {
@@ -704,6 +705,40 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(close).toHaveBeenCalledOnce();
     expect(logout).not.toHaveBeenCalled();
     expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  test("batches 50 POS edits and submits only after the batch, retaining edits appended during the request", async () => {
+    const line = initialRequest.items[0]!;
+    let finish!: () => void;
+    const send = vi.fn(async (path: string, _method: string, body: unknown) => {
+      const { expectedRowVersion, commands } = body as { expectedRowVersion: number; commands: { key: string }[] };
+      if (path.endsWith("/cart-batch")) {
+        await new Promise<void>(resolve => { finish = resolve; });
+        return { id: initialRequest.id, rowVersion: expectedRowVersion + commands.length,
+          changes: commands.map(x => ({ key: x.key, changedLineId: line.id })) };
+      }
+      if (path.endsWith("/submit")) return { ...initialRequest, status: "pending_approval" as const, rowVersion: expectedRowVersion + 1 };
+      return { id: initialRequest.id, rowVersion: expectedRowVersion + 1, changedLineId: line.id };
+    });
+    const { result, rerender } = renderHook((online: boolean) => useCartSync("batch-test", online, send, true), { initialProps: false });
+    act(() => {
+      result.current.restore(branch, initialRequest);
+      for (let i = 1; i <= 50; i++) result.current.enqueue(branch, "edit", { ...line, requestedQuantity: String(i) });
+    });
+    rerender(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toMatch(/cart-batch$/);
+    act(() => {
+      result.current.enqueue(branch, "edit", { ...line, requestedQuantity: "51" });
+      result.current.queueSubmit();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await waitFor(() => expect(result.current.submitted?.status).toBe("pending_approval"));
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[1]?.[2]).toMatchObject({ expectedRowVersion: 57, requestedQuantity: "51" });
+    expect(send.mock.calls[2]?.[2]).toEqual({ expectedRowVersion: 58 });
+    expect(result.current.pending).toBe(0);
   });
 
   test("queues 50 successive offline changes, serializes versions on reconnect and stops at a conflict", async () => {

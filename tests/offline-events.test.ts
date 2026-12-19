@@ -21,8 +21,14 @@ describe("Offline refresh notifications", () => {
       expect(warehouse.read()).toBeNull();
       events.notifyChange("/api/v1/admin/item-setup/items/:id");
       events.notifyChange("/api/v1/admin/categories");
+      const manager = listen("manager","request.review");
+      events.notifyChange("/api/v1/requisitions/:requestId/submit");
+      events.notifyChange("/api/v1/requisitions/:requestId/resubmit");
       events.notifyChange("/api/v1/manager/requests/:id/approve");
-      vi.advanceTimersByTime(1100);
+      vi.advanceTimersByTime(100);
+      expect(manager.read().toString()).toBe("event: workflow-changed\ndata: {}\n\n");
+      expect(branch.read()).toBeNull();
+      vi.advanceTimersByTime(1000);
       expect(branch.read().toString()).toBe("event: catalog-changed\ndata: {}\n\n");
       expect(warehouse.read().toString()).toBe("event: workflow-changed\ndata: {}\n\n");
       expect(other.read()).toBeNull();

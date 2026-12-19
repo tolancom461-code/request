@@ -98,7 +98,7 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
     if (!head || !online || failure) return;
     let active = true;
     const snapshot = ref.current;
-    void sendHead(snapshot, sender.current).then(reply => {
+    void sendHead(snapshot, sender.current, local).then(reply => {
       if (!active || ref.current.pending[0]?.key !== head.key) return;
       // Do not merge or submit unseen lines if a different device created a draft.
       if (local && !snapshot.base && "branch" in reply && reply.firstLineSaved === false &&

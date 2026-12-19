@@ -128,6 +128,72 @@ beforeAll(async () => {
 afterAll(async () => { await cleanup(); await app?.close(); await prisma.$disconnect(); });
 
 describe("Phase 6 branch manager approval workflow", () => {
+  it("saves 20 items in a batch, rejects mismatched units atomically and replays without duplicate lines or submissions", async () => {
+    const link = await prisma.branchItem.findUniqueOrThrow({ where: { id: branchItemId }, include: { item: true } });
+    const base = await prisma.itemUnit.findUniqueOrThrow({ where: { id: baseUnitId } });
+    const extra = Array.from({ length: 19 }, (_, i) => ({
+      id: randomUUID(), itemId: randomUUID(), itemUnitId: randomUUID(), sku: `P6-SKU-${suffix}-batch-${i}`,
+    }));
+    await prisma.item.createMany({ data: extra.map(x => ({
+      id: x.itemId, sku: x.sku, categoryId: link.item.categoryId, nameAr: x.sku, nameEn: x.sku, nameUr: x.sku,
+      defaultSupplierId: link.item.defaultSupplierId,
+    })) });
+    await prisma.itemUnit.createMany({ data: extra.map(x => ({
+      id: x.itemUnitId, itemId: x.itemId, unitId: base.unitId, conversionFactorToBase: 1, isBaseUnit: true, activeBaseItemId: x.itemId,
+    })) });
+    await prisma.branchItem.createMany({ data: extra.map(x => ({ id: x.id, branchId, itemId: x.itemId })) });
+    const created = await request(app.getHttpServer()).post(url("/requisitions")).set(mutationHeaders(employeeLogin)).send({ branchId });
+    expect(created.status).toBe(201);
+    const { id, rowVersion } = created.body;
+    requestIds.push(id);
+    const root = "/requisitions/" + id;
+    const commands = [{ id: branchItemId, itemUnitId: baseUnitId }, ...extra].map(x => ({
+      kind: "add", key: randomUUID(), branchItemId: x.id, itemUnitId: x.itemUnitId, requestedQuantity: "2",
+    }));
+    const headers = (key: string) => ({ ...mutationHeaders(employeeLogin), "X-Cart-Actor": employeeId, "X-Cart-Operation": key });
+    const save = (ops: typeof commands) => request(app.getHttpServer()).post(url(root + "/cart-batch"))
+      .set(headers(ops[0]!.key)).send({ status: "draft", commands: ops, expectedRowVersion: rowVersion });
+    expect((await save([...commands.slice(0, -1), { ...commands[19]!, itemUnitId: foreignUnitId }])).status).toBe(400);
+    expect(await prisma.requestItem.count({ where: { requestId: id } })).toBe(0);
+    const start = Date.now();
+    const first = await save(commands);
+    const elapsed = Date.now() - start;
+    expect(first.status).toBe(201);
+    expect(first.body.rowVersion).toBe(rowVersion + 20);
+    expect((await save(commands)).body).toEqual(first.body);
+    expect((await save([{ ...commands[0]!, requestedQuantity: "18" }, ...commands.slice(1)])).status).toBe(409);
+    const single = await request(app.getHttpServer()).post(url(root + "/items")).set(headers(commands[0]!.key))
+      .send({ branchItemId, itemUnitId: baseUnitId, requestedQuantity: "2", expectedRowVersion: rowVersion });
+    expect(single.body.changedLineId).toBe(first.body.changes[0].changedLineId);
+    expect(await prisma.requestItem.count({ where: { requestId: id } })).toBe(20);
+    const changes = [
+      { kind: "edit", key: randomUUID(), branchItemId, itemUnitId: alternateUnitId, requestedQuantity: "3" },
+      { kind: "remove", key: randomUUID(), branchItemId },
+      { kind: "add", key: randomUUID(), branchItemId, itemUnitId: baseUnitId, requestedQuantity: "7" },
+    ];
+    const edit = () => request(app.getHttpServer()).post(url(root + "/cart-batch")).set(headers(changes[0]!.key))
+      .send({ status: "draft", commands: changes, expectedRowVersion: first.body.rowVersion });
+    const edited = await edit();
+    expect(edited.status).toBe(201);
+    expect((await edit()).body).toEqual(edited.body);
+    expect(edited.body.changes[2].changedLineId).not.toBe(first.body.changes[0].changedLineId);
+    const key = randomUUID();
+    const submit = () => request(app.getHttpServer()).post(url(root + "/submit")).set(headers(key))
+      .send({ expectedRowVersion: edited.body.rowVersion });
+    const sent = Date.now();
+    const submitted = await submit();
+    const submissionTime = Date.now() - sent;
+    expect(submitted.status).toBe(201);
+    expect(submitted.body.status).toBe("pending_approval");
+    expect(submitted.body.items.filter((x: { lineStatus: string }) => x.lineStatus === "active")).toHaveLength(20);
+    const inbox = await request(app.getHttpServer()).get(url("/operations/inbox?history=0&page=1&q=")).set("Cookie", managerLogin.cookie);
+    expect(inbox.status).toBe(200);
+    expect(inbox.body.orders.some((x: { id: string }) => x.id === id)).toBe(true);
+    console.info("Local 20 lines, ms", { save: elapsed, submit: submissionTime, submitThroughInbox: Date.now() - sent });
+    expect((await submit()).body.rowVersion).toBe(submitted.body.rowVersion);
+    expect(await prisma.requestStatusHistory.count({ where: { requestId: id, toStatus: "pending_approval" } })).toBe(1);
+  });
+
   it("TC-P6-01 enforces authentication, precise permissions, CSRF, server-side pending scope, and guessed-ID protection", async () => {
     const pending = await createPendingRequest();
     expect((await request(app.getHttpServer()).get(url("/manager/requests"))).status).toBe(401);

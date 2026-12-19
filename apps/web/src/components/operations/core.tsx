@@ -192,7 +192,7 @@ export function useWork() {
       ) : null,
   };
 }
-export function useRead<T>(path: string, revision: number) {
+export function useRead<T>(path: string, revision: number, keepOnError = false) {
   const [state, update] = useState<{ path: string; value?: T; failed?: boolean }>({ path: "" });
   useEffect(() => {
     let live = true;
@@ -201,12 +201,13 @@ export function useRead<T>(path: string, revision: number) {
         if (live) update({ path, value });
       })
       .catch(() => {
-        if (live) update({ path, failed: true });
+        if (live) update(previous => keepOnError && previous.path === path && previous.value !== undefined
+          ? { ...previous, failed: true } : { path, failed: true });
       });
     return () => {
       live = false;
     };
-  }, [path, revision]);
+  }, [path, revision, keepOnError]);
   return state.path === path ? state : { path };
 }
 export function Loading({ failed, retry }: { failed?: boolean; retry: () => void }) {

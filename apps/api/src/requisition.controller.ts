@@ -66,6 +66,19 @@ export class RequisitionController {
     const input = z.object({ branchId: id, firstLine: cart.omit({ expectedRowVersion: true }).optional() }).parse(body);
     return this.requisitions.createDraft(this.user(request), input.branchId, input.firstLine, this.operation(request));
   }
+  @Post("requisitions/:requestId/cart-batch")
+  batch(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) {
+    const input = z.object({
+      expectedRowVersion: z.number().int().positive(),
+      status: z.enum(["draft", "returned"]),
+      commands: z.array(z.discriminatedUnion("kind", [
+        cart.omit({ expectedRowVersion: true }).extend({ key: id, kind: z.enum(["add", "edit"]) }),
+        z.object({ key: id, kind: z.literal("remove"), branchItemId: id }),
+      ])).min(2).max(100),
+    }).parse(body);
+    if (this.operation(request) !== input.commands[0]!.key) throw new ForbiddenException("Missing cart identity.");
+    return this.requisitions.batch(this.user(request), id.parse(requestId), input);
+  }
   @Get("requisitions/:requestId") detail(@Req() request: RequestWithSession, @Param("requestId") requestId: string) { return this.requisitions.requestDetail(this.user(request), id.parse(requestId)); }
   @Post("requisitions/:requestId/items") add(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.addOrUpdateLine(this.user(request), id.parse(requestId), cart.parse(body), this.operation(request)); }
   @Patch("requisitions/:requestId/items/:requestItemId") edit(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Param("requestItemId") requestItemId: string, @Body() body: unknown) { return this.requisitions.editLine(this.user(request), id.parse(requestId), id.parse(requestItemId), cart.parse(body), this.operation(request)); }

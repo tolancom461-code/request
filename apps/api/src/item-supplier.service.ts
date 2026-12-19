@@ -11,9 +11,13 @@ export class ItemSupplierService {
     branchItemId: string,
     branchId?: string,
   ) {
-    const link = await tx.branchItem.findFirst({
+    return (await this.resolveForBranchItems(tx, [branchItemId], branchId)).get(branchItemId) ?? null;
+  }
+
+  async resolveForBranchItems(tx: Prisma.TransactionClient, ids: string[], branchId?: string) {
+    const links = await tx.branchItem.findMany({
       where: {
-        id: branchItemId,
+        id: { in: ids },
         branchId,
         status: "active",
         deletedAt: null,
@@ -26,11 +30,13 @@ export class ItemSupplierService {
           },
         },
       },
-      include: { item: { include: { defaultSupplier: true } } },
+      select: { id: true, itemId: true, item: { select: { defaultSupplier: true } } },
     });
-    const supplier = link?.item.defaultSupplier;
-    return supplier?.status === "active" && !supplier.deletedAt
-      ? { itemId: link!.itemId, supplierId: supplier.id, supplier }
-      : null;
+    return new Map(links.flatMap(link => {
+      const supplier = link.item.defaultSupplier;
+      return supplier?.status === "active" && !supplier.deletedAt
+        ? [[link.id, { itemId: link.itemId, supplierId: supplier.id, supplier }] as const]
+        : [];
+    }));
   }
 }

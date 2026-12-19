@@ -12,33 +12,45 @@ export class RequestLinePreparationService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService, @Inject(ItemSupplierService) private readonly suppliers: ItemSupplierService = new ItemSupplierService(prisma)) {}
 
   private async resolveSnapshot(tx: Transaction, requestId: string, input: SnapshotInput, knownBranchId?: string) {
-    const requestedQuantity = new Decimal(input.requestedQuantity);
-    if (!requestedQuantity.isFinite() || requestedQuantity.lte(0) || requestedQuantity.gte("1e12") || requestedQuantity.decimalPlaces() > 6) {
-      throw new BadRequestException("Enter a positive quantity with up to 12 whole digits and 6 decimal places.");
-    }
     const branchId = knownBranchId ?? (await tx.requestRecord.findUniqueOrThrow({
       where: { id: requestId }, select: { branchId: true },
     })).branchId;
-    const supplierSelection = await this.suppliers.resolveForBranchItem(tx, input.branchItemId, branchId);
-    if (!supplierSelection) throw new BadRequestException("Item or supplier is not active for this branch.");
-    const itemUnit = await tx.itemUnit.findFirst({
-      where: { id: input.itemUnitId, itemId: supplierSelection.itemId, status: "active" },
+    const resolve = await this.snapshotResolver(tx, branchId, [input]);
+    return resolve(input);
+  }
+
+  // Load only the links and units needed for this transaction, never product images.
+  async snapshotResolver(tx: Transaction, branchId: string, inputs: SnapshotInput[]) {
+    const links = await this.suppliers.resolveForBranchItems(tx, [...new Set(inputs.map(x => x.branchItemId))], branchId);
+    const units = await tx.itemUnit.findMany({
+      where: { id: { in: [...new Set(inputs.map(x => x.itemUnitId))] }, status: "active" },
+      select: { id: true, itemId: true, conversionFactorToBase: true },
     });
-    if (!itemUnit) throw new BadRequestException("The selected unit is not active for this item.");
-    const baseQuantitySnapshot = requestedQuantity.mul(itemUnit.conversionFactorToBase).toDecimalPlaces(6);
-    if (baseQuantitySnapshot.lte(0) || baseQuantitySnapshot.gte("1e12")) {
-      throw new BadRequestException("Quantity in the base unit is outside the supported range.");
-    }
-    return {
-      requestedQuantity,
-      branchItemIdSnapshot: input.branchItemId,
-      itemIdSnapshot: supplierSelection.itemId,
-      itemUnitIdSnapshot: itemUnit.id,
-      supplierIdSnapshot: supplierSelection.supplierId,
-      supplierCodeSnapshot: supplierSelection.supplier.supplierCode,
-      supplierNameSnapshot: supplierSelection.supplier.supplierName,
-      conversionFactorSnapshot: itemUnit.conversionFactorToBase,
-      baseQuantitySnapshot,
+    const byId = new Map(units.map(unit => [unit.id, unit]));
+    return (input: SnapshotInput) => {
+      const requestedQuantity = new Decimal(input.requestedQuantity);
+      if (!requestedQuantity.isFinite() || requestedQuantity.lte(0) || requestedQuantity.gte("1e12") || requestedQuantity.decimalPlaces() > 6) {
+        throw new BadRequestException("Enter a positive quantity with up to 12 whole digits and 6 decimal places.");
+      }
+      const supplierSelection = links.get(input.branchItemId);
+      if (!supplierSelection) throw new BadRequestException("Item or supplier is not active for this branch.");
+      const itemUnit = byId.get(input.itemUnitId);
+      if (!itemUnit || itemUnit.itemId !== supplierSelection.itemId) throw new BadRequestException("The selected unit is not active for this item.");
+      const baseQuantitySnapshot = requestedQuantity.mul(itemUnit.conversionFactorToBase).toDecimalPlaces(6);
+      if (baseQuantitySnapshot.lte(0) || baseQuantitySnapshot.gte("1e12")) {
+        throw new BadRequestException("Quantity in the base unit is outside the supported range.");
+      }
+      return {
+        requestedQuantity,
+        branchItemIdSnapshot: input.branchItemId,
+        itemIdSnapshot: supplierSelection.itemId,
+        itemUnitIdSnapshot: itemUnit.id,
+        supplierIdSnapshot: supplierSelection.supplierId,
+        supplierCodeSnapshot: supplierSelection.supplier.supplierCode,
+        supplierNameSnapshot: supplierSelection.supplier.supplierName,
+        conversionFactorSnapshot: itemUnit.conversionFactorToBase,
+        baseQuantitySnapshot,
+      };
     };
   }
 
@@ -96,9 +108,12 @@ export class RequestLinePreparationService {
     });
   }
 
-  async refreshAuthoritativeSnapshots(tx: Transaction, requestId: string) {
+  async refreshAuthoritativeSnapshots(tx: Transaction, requestId: string, branchId: string) {
     const activeLines = await tx.requestItem.findMany({ where: { requestId, lineStatus: "active" } });
     if (!activeLines.length) throw new BadRequestException("A request requires at least one active line.");
+    const resolve = await this.snapshotResolver(tx, branchId, activeLines.map(line => ({
+      branchItemId: line.branchItemIdSnapshot, itemUnitId: line.itemUnitIdSnapshot, requestedQuantity: line.requestedQuantity,
+    })));
     const changes: Array<{ id: string; before: Record<string, string>; after: Record<string, string> }> = [];
     for (const line of activeLines) {
       const before = {
@@ -110,12 +125,16 @@ export class RequestLinePreparationService {
         conversionFactorSnapshot: line.conversionFactorSnapshot.toString(),
         baseQuantitySnapshot: line.baseQuantitySnapshot.toString(),
       };
-      const snapshot = await this.resolveSnapshot(tx, requestId, {
+      const snapshot = resolve({
         branchItemId: line.branchItemIdSnapshot,
         itemUnitId: line.itemUnitIdSnapshot,
         requestedQuantity: line.requestedQuantity,
       });
-      await tx.requestItem.update({ where: { id: line.id }, data: snapshot });
+      if (line.itemIdSnapshot !== snapshot.itemIdSnapshot || line.supplierIdSnapshot !== snapshot.supplierIdSnapshot ||
+          line.supplierCodeSnapshot !== snapshot.supplierCodeSnapshot || line.supplierNameSnapshot !== snapshot.supplierNameSnapshot ||
+          !line.conversionFactorSnapshot.eq(snapshot.conversionFactorSnapshot) || !line.baseQuantitySnapshot.eq(snapshot.baseQuantitySnapshot)) {
+        await tx.requestItem.update({ where: { id: line.id }, data: snapshot });
+      }
       changes.push({
         id: line.id,
         before,

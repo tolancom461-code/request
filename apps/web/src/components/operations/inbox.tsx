@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { WORKFLOW_CHANGED } from "../../session-events";
 import { useSearchTerm } from "../../data-pages";
 import {
   Banner,
@@ -41,11 +42,37 @@ export function InboxPage(p: Props) {
     [monthly, select] = useState(0),
     [reason, explain] = useState<string | null>(null);
   const term = useSearchTerm(q);
+  const [incoming, refreshInbox] = useState(0);
+  useEffect(() => {
+    if (!p.live) return;
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") refreshInbox(value => value + 1);
+    };
+    window.addEventListener(WORKFLOW_CHANGED, refresh);
+    document.addEventListener("visibilitychange", refresh);
+    // Recover missed notifications when the stream reconnects or changes replicas.
+    const timer = window.setInterval(refresh, 45000);
+    return () => {
+      window.removeEventListener(WORKFLOW_CHANGED, refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+    };
+  }, [p.live]);
   const { value: d, failed } = useRead<Inbox>(
     root + `inbox?history=${history}&page=${page}&q=${encodeURIComponent(term)}`,
-    p.refresh + w.revision
+    p.refresh + w.revision + incoming,
+    true
   );
-  const o = d?.orders.find(x => x.id === id) ?? d?.orders[0];
+  // A new first row must not steal a decision in progress from the selected order.
+  const o = id ? d?.orders.find(x => x.id === id) : d?.orders[0];
+  useLayoutEffect(() => {
+    if (!d || (id && o)) return;
+    pick(d.orders[0]?.id ?? "");
+    if (id) {
+      select(0);
+      explain(null);
+    }
+  }, [d, o, id]);
   const waiting = o && p.pending.includes(o.id);
   function decide(reject: boolean) {
     if (!o || waiting) return;
@@ -79,6 +106,9 @@ export function InboxPage(p: Props) {
         ]}
       />
       {w.notice}
+      {d && failed && <button className="notice warn" onClick={w.refresh}>
+        {t("تعذّر تحديث الطلبات. اضغط لإعادة المحاولة", "Orders could not refresh. Retry", "درخواستیں تازہ نہیں ہوئیں۔ دوبارہ کوشش کریں")}
+      </button>}
       <div className="split">
         <div className="card rail">
           <div className="railhead">

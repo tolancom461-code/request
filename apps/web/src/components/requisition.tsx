@@ -93,12 +93,15 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
   const localCart = !!snapshot || !!cached;
   const readable = online || !!cached;
   const sync = useCartSync(actor, online, mutation, localCart);
+  const [confirmation, showConfirmation] = useState<RequestDetail | null>(null);
   useEffect(() => {
-    if (sync.submitted) {
-      setPreview(sync.submitted);
-      setCartOpen(true);
-    }
+    if (!sync.submitted) return;
+    setCartOpen(false);
+    showConfirmation(sync.submitted);
   }, [sync.submitted]);
+  useEffect(() => {
+    if (confirmation && (sync.request || confirmation.branch.id !== branchId)) showConfirmation(null);
+  }, [branchId, sync.request?.id, confirmation]);
   const { request, failure, pending } = sync;
   const compact = useMediaQuery("(max-width:1199.95px)", { noSsr: true });
   const [correcting, setCorrecting] = useState(false);
@@ -243,7 +246,7 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
     if (!request || !isEditable(request) || busy || hardFailure) return;
     if (localCart) {
       const saved = sync.queueSubmit();
-      if (saved && (!online || sync.transient)) {
+      if (saved) {
         setCartOpen(false);
         setError(null);
       }
@@ -347,6 +350,9 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
           </div>
           {!cartOpen && !selection && !editingLine && syncError}
           {!cartOpen && queued}
+          {!cartOpen && confirmation && !request && <Alert severity="success" onClose={() => showConfirmation(null)}>
+            <bdi>{confirmation.requestNumber}</bdi> · <span>{t(confirmation.status === "ready" ? "request_ready" : confirmation.status)}</span>
+          </Alert>}
           {sync.storageWarning && <Alert severity="warning">{t("cartStorage")}</Alert>}
           {!online && !cached && !waitingToSubmit && <Alert severity="warning" sx={{ mb: 2 }}>{t(snapshot ? "localMode" : "requisitionOffline")}</Alert>}
           {error && !cartOpen && !selection && <Alert onClose={() => setError(null)} severity="error" sx={{ mb: 2 }}>{error}</Alert>}

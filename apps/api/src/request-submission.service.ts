@@ -23,7 +23,7 @@ export class RequestSubmissionService {
     if (input.expectedRowVersion !== undefined && input.expectedRowVersion !== request.rowVersion) {
       throw new ConflictException("Request changed before submission.");
     }
-    const snapshotChanges = await this.lines.refreshAuthoritativeSnapshots(tx, input.requestId);
+    const snapshotChanges = await this.lines.refreshAuthoritativeSnapshots(tx, input.requestId, request.branchId);
     const occurredAt = new Date();
     const claimed = await tx.requestRecord.updateMany({
       where: { id: request.id, status: input.expectedStatus, rowVersion: request.rowVersion, submittedAt: input.preserveSubmittedAt ? { not: null } : null },
