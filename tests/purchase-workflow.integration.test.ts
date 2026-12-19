@@ -90,7 +90,7 @@ it("imports opening purchases atomically, with original units, dates and no purc
   expect(concurrent.map(result => result.statusCode)).toEqual([201, 201]);
   expect(concurrent.map(result => result.json().saved).sort()).toEqual([0, 4]);
   expect((await post(openingUrl, { purchases: [{ ...purchases[0], unitCost: "8" }] }, admin)).statusCode).toBe(409);
-  expect(await prisma.purchaseSheet.count()).toBe(0);
+  expect(await prisma.purchaseSheet.count({ where: { supplierId: { in: [supplierA, supplierB, unlinkedSupplier] } } })).toBe(0);
   expect(await prisma.requestItem.count({ where: { itemIdSnapshot: itemId } })).toBe(0);
   expect(await prisma.auditLog.count({ where: { entityId: itemId, action: "purchase.opening_recorded" } })).toBe(1);
   const history = await app.inject({ url: `${historyUrl}?supplierId=${supplierA}`, headers: admin });
@@ -158,10 +158,12 @@ it("splits the approved quantity, issues one document per supplier, and uses act
   expect((await post(`${first.url}/issue`, { expectedRevision: 1 })).statusCode).toBe(400);
   expect((await save(0, [allocation(supplierA, "4")])).statusCode).toBe(409);
   expect((await save(1, [allocation(supplierA, "3"), allocation(supplierB, "1")])).statusCode).toBe(201);
+  const year = documentYear(new Date());
+  const previous = (await prisma.documentNumberSequence.findUnique({ where: { prefix_year: { year, prefix: "Pur" } } }))?.lastValue ?? 0n;
   const issued = await post(`${first.url}/issue`, { expectedRevision: 2 });
   expect(issued.statusCode).toBe(201);
   expect(issued.json().plan).toMatchObject({ status: "issued", revision: 3 });
-  expect(issued.json().sheets.map((sheet: { number: string }) => sheet.number).sort()).toEqual([`Pur-${documentYear(new Date())}-0001`, `Pur-${documentYear(new Date())}-0002`]);
+  expect(issued.json().sheets.map((sheet: { number: string }) => sheet.number).sort()).toEqual([1n, 2n].map(offset => `Pur-${year}-${String(previous + offset).padStart(4, "0")}`));
   expect((await post(`${first.url}/issue`, { expectedRevision: 2 })).json().sheets).toEqual(issued.json().sheets);
   const issuedA = issued.json().allocations.find((row: { supplierId: string }) => row.supplierId === supplierA);
   expect(await totals()).toEqual([expect.objectContaining({

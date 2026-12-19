@@ -1,0 +1,241 @@
+import { useState } from "react";
+import { useSearchTerm } from "../../data-pages";
+import {
+  Banner,
+  Grid,
+  Loading,
+  Modal,
+  Pages,
+  Pic,
+  Pill,
+  Search,
+  Seg,
+  date,
+  post,
+  root,
+  useRead,
+  useText,
+  useWork,
+  type Order,
+  type Props,
+  type Items,
+} from "./core";
+import { Icon } from "./icons";
+type Inbox = {
+  orders: Order[];
+  logos: Record<string, string>;
+  total: number;
+  pending: number;
+  accepted: number;
+  rejected: number;
+  items: Items;
+};
+
+export function InboxPage(p: Props) {
+  const { t, name, kind } = useText(),
+    w = useWork();
+  const [history, hist] = useState(0),
+    [page, go] = useState(1),
+    [q, search] = useState(""),
+    [id, pick] = useState(""),
+    [monthly, select] = useState(0),
+    [reason, explain] = useState<string | null>(null);
+  const term = useSearchTerm(q);
+  const { value: d, failed } = useRead<Inbox>(
+    root + `inbox?history=${history}&page=${page}&q=${encodeURIComponent(term)}`,
+    p.refresh + w.revision
+  );
+  const o = d?.orders.find(x => x.id === id) ?? d?.orders[0];
+  const waiting = o && p.pending.includes(o.id);
+  function decide(reject: boolean) {
+    if (!o || waiting) return;
+    const body = {
+      expectedRowVersion: o.version,
+      ...(reject ? { reason: reason?.trim() } : { fulfillmentKind: monthly ? "monthly" : "daily" }),
+    };
+    const clear = () => {
+      explain(null);
+      select(0);
+      if (page > 1 && d?.orders.length === 1) go(1);
+    };
+    void w.run(
+      async () => {
+        await post("/api/v1/manager/requests/" + o.id + (reject ? "/reject" : "/approve"), body, o.number);
+        clear();
+      },
+      t("تم الحفظ", "Saved", "محفوظ ہوگیا"),
+      clear
+    );
+  }
+  return (
+    <div className="rom-ops area">
+      <Banner
+        title={t("مراجعة طلبات الفروع", "Branch approvals", "برانچ کی درخواستیں")}
+        reload={w.refresh}
+        metrics={[
+          [d?.pending ?? "—", t("بانتظار القرار", "Pending", "زیر غور")],
+          [d?.accepted ?? "—", t("معتمدة", "Approved", "منظور")],
+          [d?.rejected ?? "—", t("مرفوضة", "Rejected", "مسترد")],
+        ]}
+      />
+      {w.notice}
+      <div className="split">
+        <div className="card rail">
+          <div className="railhead">
+            <Seg
+              items={[t("بانتظار القرار", "Pending", "زیر غور"), t("السجل", "History", "ریکارڈ")]}
+              value={history}
+              set={v => {
+                hist(v);
+                go(1);
+                pick("");
+                select(0);
+              }}
+            />
+            <Search
+              value={q}
+              set={s => {
+                search(s);
+                go(1);
+              }}
+              hint={t("المطعم أو رقم الطلب", "Restaurant or request", "ریستوراں یا نمبر")}
+            />
+          </div>
+          <div className="railbody">
+            {d?.orders.map(x => (
+              <button
+                key={x.id}
+                className={"pick " + (o === x ? "selected" : "")}
+                onClick={() => {
+                  pick(x.id);
+                  select(0);
+                }}
+              >
+                <div className="product">
+                  {d.logos[x.branch.id] ? (
+                    <img className="logo" alt="" src={d.logos[x.branch.id]} />
+                  ) : (
+                    <Icon name="store" />
+                  )}
+                  <div>
+                    <b>{name(x.branch)}</b>
+                    <small>{x.number}</small>
+                  </div>
+                </div>
+                <div>
+                  {date(x.created, true)}
+                  <small>
+                    {x.lines.length} {t("أصناف", "items", "اشیا")}
+                  </small>
+                </div>
+              </button>
+            ))}
+          </div>
+          {d && d.total > 15 && <Pages page={page} total={d.total} set={go} />}
+        </div>
+        <div className="card review">
+          {!d ? (
+            <Loading failed={failed} retry={w.refresh} />
+          ) : !o ? (
+            <div className="empty">{t("لا توجد طلبات", "No requests", "کوئی درخواست نہیں")}</div>
+          ) : (
+            <>
+              <div className="between headroom wrap">
+                <div>
+                  <h2>{name(o.branch)}</h2>
+                  <small>
+                    <bdi>{o.number}</bdi> · {date(o.created)} {date(o.created, true)}
+                  </small>
+                </div>
+                {history ? (
+                  <Pill s={o.kind ? 2 : 1}>
+                    {o.status === "returned"
+                      ? t("معاد", "Returned", "واپس")
+                      : o.status === "rejected"
+                        ? t("مرفوض", "Rejected", "مسترد")
+                        : o.kind
+                          ? kind(o.kind)
+                          : t("معتمد", "Approved", "منظور")}
+                  </Pill>
+                ) : (
+                  <div className="row">
+                    <b>{t("نوع الطلبية", "Type", "قسم")}</b>
+                    <Seg items={[kind("daily"), kind("monthly")]} value={monthly} set={select} />
+                  </div>
+                )}
+              </div>
+              <div className="scroll" key={o.id}>
+                <Grid
+                  h={[
+                    t("الصنف", "Item", "آئٹم"),
+                    t("الكمية المطلوبة", "Requested", "مقدار"),
+                    t("الوحدة", "Unit", "اکائی"),
+                  ]}
+                  rows={o.lines.map(l => [
+                    <Pic item={d.items[l.itemId]} />,
+                    <bdi>{l.quantity}</bdi>,
+                    name(l.unit),
+                  ])}
+                />
+              </div>
+              <div className="bottom between wrap">
+                <button
+                  className="link"
+                  onClick={() => (location.hash = "#/manager/requisitions/" + o.id + "/review")}
+                >
+                  {t("التفاصيل والتعديلات", "Review details", "تفصیلات")}
+                </button>
+                {!history &&
+                  (waiting ? (
+                    <Pill>{t("بانتظار المزامنة", "Pending sync", "ہم وقت سازی کا انتظار")}</Pill>
+                  ) : (
+                    <>
+                      <span className="target">
+                        {monthly
+                          ? t("إلى مدير المستودع", "Warehouse manager", "گودام مینیجر")
+                          : t("إلى عامل المستودع للفحص", "Stock inspection", "اسٹاک کی جانچ")}
+                      </span>
+                      <div className="row">
+                        {p.permissions.includes("request.reject") && (
+                          <button disabled={w.busy} className="btn reject" onClick={() => explain("")}>
+                            {t("رفض", "Reject", "مسترد")}
+                          </button>
+                        )}
+                        {p.permissions.includes("request.approve") && (
+                          <button className="btn main" disabled={w.busy} onClick={() => decide(false)}>
+                            <Icon name="check" />
+                            {t("اعتماد الطلب", "Approve", "منظور کریں")}
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ))}
+              </div>
+              {reason !== null && (
+                <Modal
+                  title={name(o.branch) + " · " + o.number}
+                  close={() => explain(null)}
+                  foot={
+                    <button
+                      className="btn reject"
+                      disabled={!reason.trim() || w.busy}
+                      onClick={() => decide(true)}
+                    >
+                      {t("تأكيد الرفض", "Confirm rejection", "مسترد کریں")}
+                    </button>
+                  }
+                >
+                  <label>
+                    {t("سبب الرفض", "Reason", "وجہ")}
+                    <input id="reason" value={reason} maxLength={1000} onChange={e => explain(e.target.value)} />
+                  </label>
+                  {w.notice}
+                </Modal>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -19,7 +19,7 @@ export type ManagerListInput = {
   direction: "asc" | "desc";
 };
 type LineInput = { itemUnitId: string; requestedQuantity: string | number; expectedRowVersion: number };
-type DecisionInput = { expectedRowVersion: number; comment?: string };
+type DecisionInput = { fulfillmentKind?: "daily" | "monthly"; expectedRowVersion: number; comment?: string };
 type ReasonDecisionInput = { expectedRowVersion: number; reason: string };
 
 @Injectable()
@@ -208,7 +208,7 @@ export class ManagerApprovalService {
       const occurredAt = new Date();
       const comment = input.comment?.trim() || null;
       await this.recordManagerDecision(tx, { requestId, actorUserId: userId, decision: ApprovalDecision.approved, reason: comment, fromStatus: RequestStatus.pending_approval, toStatus: RequestStatus.approved, action: "manager_request_approved", occurredAt });
-      await this.bumpLockedRequestVersion(tx, request, { status: RequestStatus.sent_to_warehouse, approvedAt: occurredAt, warehouseAvailableAt: occurredAt });
+      await this.bumpLockedRequestVersion(tx, request, { fulfillmentKind: input.fulfillmentKind, status: RequestStatus.sent_to_warehouse, approvedAt: occurredAt, warehouseAvailableAt: occurredAt });
       await tx.requestStatusHistory.create({ data: { requestId, actorType: ActorType.system, actorUserId: null, fromStatus: RequestStatus.approved, toStatus: RequestStatus.sent_to_warehouse, reason: "manager_approval_auto_handoff", occurredAt } });
       await tx.auditLog.create({ data: { actorType: ActorType.system, actorUserId: null, entityType: "request", entityId: requestId, action: "request_sent_to_warehouse_automatically", beforeData: { status: RequestStatus.approved }, afterData: { status: RequestStatus.sent_to_warehouse, warehouseAvailableAt: occurredAt.toISOString() }, occurredAt } });
       await this.notifications.approvedAndWarehouseInTransaction(tx, requestId, occurredAt);

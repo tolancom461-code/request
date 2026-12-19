@@ -34,7 +34,7 @@ function requireEmployeeBranch(roles: { code: string }[], hasBranch: boolean) {
 type RoleInput = { code: string; name: string; description?: string | null };
 
 const txOptions = { maxWait: 10_000, timeout: 60_000 };
-const builtInRoleCodes = new Set(["system_admin", "branch_employee", "branch_manager", "warehouse_manager", "restaurant_assistant"]);
+const builtInRoleCodes = new Set(["system_admin", "branch_employee", "branch_manager", "warehouse_manager", "warehouse_worker", "restaurant_assistant"]);
 
 const toUser = (user: { id: string; username: string; email: string | null; status: RecordStatus; deletedAt: Date | null; createdAt: Date; updatedAt: Date }) => ({
   id: user.id,

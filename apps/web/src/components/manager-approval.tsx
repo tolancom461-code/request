@@ -61,6 +61,7 @@ export function ManagerApprovalPage({ online, path, onNavigate, permissions, pen
   const [unitId, setUnitId] = useState("");
   const [reasonIntent, setReasonIntent] = useState<ReasonIntent>(null);
   const [reason, setReason] = useState("");
+  const [fulfillmentKind, setKind] = useState("daily");
   const [approveOpen, setApproveOpen] = useState(false);
 
   const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sort: "submittedAt", direction: "desc" });
@@ -125,7 +126,7 @@ export function ManagerApprovalPage({ online, path, onNavigate, permissions, pen
   const approve = async () => {
     if (!detail || !online || !canApprove) return;
     setBusy(true);
-    try { await mutate<ReviewDetail>(`/api/v1/manager/requests/${detail.id}/approve`, "POST", { expectedRowVersion: detail.rowVersion }); setApproveOpen(false); onNavigate("#/manager/requisitions"); }
+    try { await mutate<ReviewDetail>(`/api/v1/manager/requests/${detail.id}/approve`, "POST", { fulfillmentKind, expectedRowVersion: detail.rowVersion }); setApproveOpen(false); onNavigate("#/manager/requisitions"); }
     catch (caught) { handleError(caught, t("managerDecisionFailed")); } finally { setBusy(false); }
   };
   const beginReason = (intent: ReasonIntent) => { setReasonIntent(intent); setReason(""); };
@@ -161,6 +162,6 @@ export function ManagerApprovalPage({ online, path, onNavigate, permissions, pen
     </Box>
     {editing && <Dialog fullWidth maxWidth="xs" onClose={() => setEditing(null)} open><DialogTitle>{t("managerEditLine")}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}><Typography sx={{ fontWeight: 800 }}>{localized(editing.item, i18n.language)}</Typography><TextField label={t("quantity")} onChange={(event) => setQuantity(event.target.value)} required type="number" value={quantity} /><FormControl><InputLabel id="manager-unit">{t("unit")}</InputLabel><Select label={t("unit")} labelId="manager-unit" onChange={(event) => setUnitId(event.target.value)} value={unitId}>{units.map((unit) => <MenuItem key={unit.id} value={unit.id}>{unit.code} · {localized({ nameAr: unit.nameAr, nameEn: unit.nameEn }, i18n.language)}</MenuItem>)}</Select></FormControl></Box></DialogContent><DialogActions><Button onClick={() => setEditing(null)}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!unitId || Number(quantity) <= 0} onClick={() => void saveLine()} variant="contained">{t("save")}</BusyButton></DialogActions></Dialog>}
     {reasonIntent && (reasonIntent.kind === "exclude" || (reasonIntent.kind === "return" ? canReturn : canReject)) && <Dialog fullWidth maxWidth="xs" onClose={() => setReasonIntent(null)} open><DialogTitle>{reasonTitle}</DialogTitle><DialogContent><Typography color="text.secondary">{t(reasonIntent.kind === "exclude" ? "managerExcludeReasonHint" : "managerDecisionReasonHint")}</Typography><TextField autoFocus fullWidth label={t("managerReason")} multiline minRows={3} onChange={(event) => setReason(event.target.value)} required sx={{ mt: 2 }} value={reason} /></DialogContent><DialogActions><Button onClick={() => setReasonIntent(null)}>{t("cancel")}</Button><BusyButton busy={busy} color={reasonIntent.kind === "reject" ? "error" : "primary"} disabled={!reason.trim()} onClick={() => void confirmReason()} variant="contained">{t("confirm")}</BusyButton></DialogActions></Dialog>}
-    {approveOpen && canApprove && <Dialog fullWidth maxWidth="xs" onClose={() => setApproveOpen(false)} open><DialogTitle>{t("managerApprove")}</DialogTitle><DialogContent><Typography>{t("managerApproveNotice")}</Typography></DialogContent><DialogActions><Button onClick={() => setApproveOpen(false)}>{t("cancel")}</Button><BusyButton busy={busy} onClick={() => void approve()} variant="contained">{t("confirm")}</BusyButton></DialogActions></Dialog>}
+    {approveOpen && canApprove && <Dialog fullWidth maxWidth="xs" onClose={() => setApproveOpen(false)} open><DialogTitle>{t("managerApprove")}</DialogTitle><DialogContent><Typography>{t("managerApproveNotice")}</Typography><TextField fullWidth select margin="normal" label={t("operationsKind")} value={fulfillmentKind} onChange={e => setKind(e.target.value)}><MenuItem value="daily">{t("operationsDaily")}</MenuItem><MenuItem value="monthly">{t("operationsMonthly")}</MenuItem></TextField></DialogContent><DialogActions><Button onClick={() => setApproveOpen(false)}>{t("cancel")}</Button><BusyButton busy={busy} onClick={() => void approve()} variant="contained">{t("confirm")}</BusyButton></DialogActions></Dialog>}
   </Box>;
 }

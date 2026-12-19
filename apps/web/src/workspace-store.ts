@@ -97,7 +97,7 @@ export function scopedHeaders(scope: string, init?: HeadersInit) {
   return headers;
 }
 
-const readable = /^\/api\/v1\/(item-photos\/branches|manager\/requests|warehouse\/requests|notifications|reports|requisitions?|admin\/(branches|suppliers|units|categories|history|document-numbering|audit-logs|users|permissions|roles|items|item-setup))(\/|\?|$)/;
+const readable = /^\/api\/v1\/(operations|item-photos\/branches|manager\/requests|warehouse\/requests|notifications|reports|requisitions?|admin\/(branches|suppliers|units|categories|history|document-numbering|audit-logs|users|permissions|roles|items|item-setup))(\/|\?|$)/;
 export function cacheable(path: string) {
   return readable.test(path) && !path.includes("..") && !/\/(export|image|download)(\?|\/|$)/.test(path);
 }

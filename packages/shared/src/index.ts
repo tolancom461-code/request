@@ -3,6 +3,7 @@ export const SYSTEM_ROLES = [
   "branch_employee",
   "branch_manager",
   "warehouse_manager",
+  "warehouse_worker",
   "restaurant_assistant",
 ] as const;
 

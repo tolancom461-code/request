@@ -13,6 +13,7 @@ const permissions = [
   ["request.approve", "Approve branch-scoped pending requests"],
   ["request.return", "Return branch-scoped pending requests"],
   ["request.reject", "Reject branch-scoped pending requests"],
+  ["warehouse.inspect", "Inspect daily stock"],
   ["warehouse.process", "Process warehouse requests"],
   ["purchase.prepare", "Prepare purchase plans"],
   ["purchase.issue", "Issue supplier purchase sheets"],
@@ -27,6 +28,7 @@ const rolePermissions: Record<string, string[]> = {
   restaurant_assistant: ["item.photos.manage"],
   branch_employee: ["profile.read", "branch.read", "request.submit"],
   branch_manager: ["profile.read", "branch.read", "request.manager.review", "request.review", "request.approve", "request.return", "request.reject", "reports.view", "reports.export"],
+  warehouse_worker: ["profile.read", "warehouse.inspect"],
   warehouse_manager: ["profile.read", "branch.read", "warehouse.process", "purchase.prepare", "purchase.issue", "purchase.record", "reports.view", "reports.export"],
 };
 
@@ -35,6 +37,7 @@ const roles = [
   ["system_admin", "System Admin"],
   ["branch_employee", "Branch Employee"],
   ["branch_manager", "Restaurant / Branch Manager"],
+  ["warehouse_worker", "عامل المستودع"],
   ["warehouse_manager", "Warehouse Manager"],
 ] as const;
 

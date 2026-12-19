@@ -67,6 +67,12 @@ async function cleanup() {
     await prisma.requestItem.deleteMany({ where: { requestId } });
     await prisma.requestRecord.deleteMany({ where: { id: requestId } });
   }
+  const runs=await prisma.warehouseRun.findMany({where:{createdByUserId:{in:fixtureUserIds}}});
+  const ids=runs.map(r=>r.id);
+  await prisma.auditLog.deleteMany({where:{entityId:{in:ids}}});
+  await prisma.warehouseSheet.deleteMany({where:{runId:{in:ids}}});
+  await prisma.warehouseRun.deleteMany({where:{id:{in:ids}}});
+  await prisma.itemSupplier.deleteMany({where:{item:{sku:{startsWith:"P6-SKU-"+suffix}}}});
   const users = fixtureUserIds.length ? await prisma.user.findMany({ where: { id: { in: fixtureUserIds } } }) : [];
   for (const user of users) {
     await prisma.notification.deleteMany({ where: { recipientUserId: user.id } });
@@ -104,6 +110,7 @@ beforeAll(async () => {
   branchItemId = branchItem.id;
   const supplier = await prisma.supplier.create({ data: { supplierCode: `P6-SUP-${suffix}`, supplierName: "مورد اللقطة" } });
   await prisma.item.update({ where: { id: (await prisma.branchItem.findUniqueOrThrow({ where: { id: branchItemId } })).itemId }, data: { defaultSupplierId: supplier.id } });
+  await prisma.itemSupplier.create({data:{itemId:item.id,supplierId:supplier.id}});
   const employee = await createUser("branch_employee", [branchId]);
   employeeId = employee.id;
   const manager = await createUser("branch_manager", [branchId]);
@@ -224,4 +231,67 @@ describe("Phase 6 branch manager approval workflow", () => {
     expect([RequestStatus.returned, RequestStatus.rejected, RequestStatus.sent_to_warehouse]).toContain(finalRequest.status);
     expect(finalRequest.createdByUserId).toBe(employeeId);
   });
+
+  it("routes by kind, protects counts, preserves the approval and issues only the shortage once", async () => {
+    const worker=await login((await createUser("warehouse_worker",[branchId])).username);
+    const other=await login((await createUser("warehouse_worker",[otherBranchId])).username);
+    const read=(who:Login,area:string)=>request(app.getHttpServer()).get(url("/operations/"+area)).set("Cookie",who.cookie);
+    const write=(who:Login,area:string,body:object)=>request(app.getHttpServer()).post(url("/operations/"+area)).set(mutationHeaders(who)).send(body);
+    const daily=await createPendingRequest("20");
+    const monthly=await createPendingRequest("6");
+    for(const o of [daily,monthly]){
+      await request(app.getHttpServer()).post(url(`/manager/requests/${o.id}/approve`)).set(mutationHeaders(managerLogin))
+        .send({expectedRowVersion:o.rowVersion,fulfillmentKind:o===daily?"daily":"monthly"}).expect(201);
+    }
+    await read(worker,"warehouse").expect(403);
+    expect((await read(other,"inspection")).body.batches).toEqual([]);
+    const result=await read(worker,"inspection").expect(200);
+    expect(result.text).not.toMatch(/supplier|price|cost/i);
+    const [batch]=result.body.batches;
+    expect(batch.orders.map((o:{id:string})=>o.id)).toEqual([daily.id]);
+    const itemId=batch.groups[0].itemId;
+    const payload={kind:"daily",runId:null,operationId:randomUUID(),revision:0,requests:[{id:daily.id,version:batch.orders[0].version}],
+      counts:[{itemId,quantity:"1",unitId:alternateUnitId,factor:"12"}]};
+    await write(worker,"inspection",{...payload,counts:[]}).expect(400);
+    await write(worker,"inspection",{...payload,counts:[{...payload.counts[0],factor:"1"}]}).expect(409);
+    await write(worker,"inspection",payload).expect(201);
+    await write(worker,"inspection",payload).expect(201);
+    const board=await read(warehouseLogin,"warehouse").expect(200);
+    const run=board.body.batches.find((b:{id:string})=>b.id===payload.operationId);
+    expect(run.groups[0].buy).toBe("8");
+    expect(board.body.batches.find((b:{kind:string})=>b.kind==="monthly").groups[0].buy).toBeNull();
+    const base={kind:"daily",runId:run.id,requests:[{id:daily.id,version:run.orders[0].version}],revision:1};
+    const edit={...base,action:"edit",lineId:daily.items[0].id,quantity:"24",unitId:baseUnitId};
+    await write(warehouseLogin,"warehouse",edit).expect(201);
+    await write(warehouseLogin,"warehouse",edit).expect(409);
+    expect((await prisma.requestItem.findUniqueOrThrow({where:{id:edit.lineId}})).requestedQuantity.toFixed()).toBe("20");
+    expect(await prisma.notification.count({where:{type:"warehouse.adjusted",recipientUserId:{in:fixtureUserIds}}})).toBeGreaterThan(0);
+    await write(warehouseLogin,"warehouse",{...base,revision:2,action:"defaults"}).expect(201);
+    const issue={...base,revision:3,action:"issue"};
+    await write(warehouseLogin,"issue",issue).expect(201);
+    await write(warehouseLogin,"issue",issue).expect(409);
+    const sheets=await prisma.warehouseSheet.findMany({where:{runId:run.id}});
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0].snapshot).toMatchObject([{quantity:"12"}]);
+    expect((await read(warehouseLogin,"adjustments")).body.rows[0].changes[0]).toContain(batch.orders[0].number);
+    await read(worker,"adjustments").expect(403);
+    const history=await read(warehouseLogin,"warehouse?view=issued").expect(200);
+    expect(history.body.batches[0].sheets[0].number).toBe(sheets[0].number);
+    const open=await read(warehouseLogin,"warehouse").expect(200);
+    expect(open.body.batches).toHaveLength(1);
+    const month=open.body.batches[0];
+    const manual={kind:"monthly",runId:null,revision:0,requests:[{id:monthly.id,version:month.orders[0].version}],action:"buy",itemId,quantity:"4"};
+    const created=await write(warehouseLogin,"warehouse",manual).expect(201);
+    const refreshed=(await read(warehouseLogin,"warehouse")).body.batches[0];
+    expect(refreshed.id).toBe(created.body.runId);
+    const assigned={...manual,runId:created.body.runId,revision:refreshed.revision,action:"assign",requestId:null,basis:"average",
+      requests:[{id:monthly.id,version:refreshed.orders[0].version}]};
+    await write(warehouseLogin,"warehouse",{...manual,runId:created.body.runId,revision:1}).expect(409);
+    const price=await read(warehouseLogin,"prices?ids="+monthly.id).expect(200);
+    const supplierId=price.body[itemId][0].id;
+    await write(warehouseLogin,"warehouse",{...assigned,shares:[{supplierId,quantity:"5"}]}).expect(400);
+    await write(warehouseLogin,"warehouse",{...assigned,shares:[{supplierId,quantity:"4"}]}).expect(201);
+    expect((await read(warehouseLogin,"warehouse")).body.batches[0].groups[0].buy).toBe("4");
+  });
+
 });

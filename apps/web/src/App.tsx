@@ -71,6 +71,9 @@ const AdministrationWorkspace = lazy(async () => ({ default: (await import("./co
 const PhotoWorkspace = lazy(() => import("./components/photo-workspace"));
 const ItemsPage = lazy(async () => ({ default: (await import("./components/items")).ItemsPage }));
 const RequisitionPage = lazy(async () => ({ default: (await import("./components/requisition")).RequisitionPage }));
+const InboxPage = lazy(async () => ({ default: (await import("./components/operations/inbox")).InboxPage }));
+const InspectionPage = lazy(async () => ({ default: (await import("./components/operations/inspection")).InspectionPage }));
+const WarehousePage = lazy(async () => ({ default: (await import("./components/operations/warehouse")).WarehousePage }));
 const ManagerApprovalPage = lazy(async () => ({ default: (await import("./components/manager-approval")).ManagerApprovalPage }));
 const WarehouseOperationsPage = lazy(async () => ({ default: (await import("./components/warehouse-operations")).WarehouseOperationsPage }));
 const ReportsDashboardPage = lazy(async () => ({ default: (await import("./components/reports-dashboard")).ReportsDashboardPage }));
@@ -87,6 +90,7 @@ const workspaceIcons = {
   dashboard: DashboardOutlinedIcon,
   requisitions: ShoppingCartOutlinedIcon,
   manager: AssignmentTurnedInOutlinedIcon,
+  inspect: WarehouseOutlinedIcon,
   warehouse: WarehouseOutlinedIcon,
   reports: AssessmentOutlinedIcon,
   photos: PhotoCameraOutlinedIcon,
@@ -346,7 +350,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
       <PageContainer>
         {!sidebarTools && <Toolbar />}
         <Box id="dashboard" sx={{ maxWidth: activeRoute?.view === "requisitions" ? "none" : 1220, mx: "auto" }}>
-          {activeRoute && activeRoute.key !== "requisitions" && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
+          {activeRoute && !["requisitions","manager","inspect","warehouse"].includes(activeRoute.view) && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
           {backupScope && <BackupDialog key={backupScope} scope={backupScope} actor={user.id}
             branch={dedicated ? user.posBranchId : undefined} cart={permissions.includes("request.submit")}
             open={backupOpen} show={showBackup} live={workspace.live} />}
@@ -368,10 +372,16 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
   function renderWorkspace() {
     if (!activeRoute || !path) return <SectionCard><ErrorState message={t("noWorkspaceAccessDescription")} title={t("noWorkspaceAccess")} /></SectionCard>;
     const navigate = (next: string) => { window.location.hash = next; };
+    const ops = { user: user.id, scope: user.workspaceScope ?? "", permissions, refresh: workspace.revision, live: workspace.live, pending: workspace.rows.map(row => row.resource) };
     switch (activeRoute.view) {
+      case "inspect": return <InspectionPage {...ops} key={ops.scope} />;
       case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;
-      case "manager": return <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
-      case "warehouse": return <WarehouseOperationsPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
+      case "manager": return path === "#/manager/requisitions" ? <InboxPage {...ops} key={ops.scope} /> : <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
+      case "warehouse": {
+        const legacy = <WarehouseOperationsPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
+        return path === "#/warehouse/legacy" || !permissions.includes("purchase.prepare") ? legacy :
+          <WarehousePage {...ops} key={ops.scope + path} legacy={legacy} detail={path.split("/")[3]} />;
+      }
       case "reports": return <ReportsDashboardPage canExport={workspace.live && permissions.includes("reports.export")} online={available} path={path} />;
       case "photos": return <PhotoWorkspace key={user.workspaceScope} online={workspace.live} pending={workspace.rows} />;
       case "items": return <ItemsPage cached={workspace.enabled} online={workspace.live} />;

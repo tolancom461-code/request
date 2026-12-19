@@ -37,12 +37,12 @@ export class SessionEvents implements OnModuleDestroy {
   notifyChange(route: string) {
     if (!this.clients.size) return;
     const catalog = route.startsWith("/api/v1/item-photos/") || /^\/api\/v1\/admin\/(items|item-setup|categories|branches|units|suppliers)(\/|$)/.test(route);
-    const workflow = /^\/api\/v1\/(manager|warehouse)\/requests\//.test(route)
+    const workflow = route.startsWith("/api/v1/operations/") || /^\/api\/v1\/(manager|warehouse)\/requests\//.test(route)
       || /^\/api\/v1\/requisitions\/[^/]+\/(submit|resubmit)$/.test(route);
     if (!catalog && !workflow) return;
     const kind = catalog ? "catalog-changed" : "workflow-changed";
     if (this.reminders.has(kind)) return;
-    const grants = catalog ? ["request.submit","admin.manage","item.photos.manage"] : ["request.review","warehouse.process","reports.view"];
+    const grants = catalog ? ["request.submit","admin.manage","item.photos.manage"] : ["request.review","warehouse.process","warehouse.inspect","reports.view"];
     this.reminders.set(kind,setTimeout(() => {
       this.reminders.delete(kind);
       for (const [stream,client] of this.clients) {

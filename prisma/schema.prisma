@@ -42,6 +42,7 @@ enum ApprovalDecision {
 }
 
 model User {
+  warehouseRuns WarehouseRun[]
   id                String             @id @default(uuid()) @db.Char(36)
   username          String             @unique @db.VarChar(100)
   email             String?            @unique @db.VarChar(320)
@@ -151,6 +152,7 @@ model UserBranchScope {
 }
 
 model Supplier {
+  warehouseSheets WarehouseSheet[]
   id           String       @id @default(uuid()) @db.Char(36)
   supplierCode String       @unique @map("supplier_code") @db.VarChar(80)
   supplierName String       @map("supplier_name") @db.VarChar(200)
@@ -267,7 +269,41 @@ model BranchItem {
 }
 
 
+model WarehouseRun {
+  id String @id @default(uuid()) @db.Char(36)
+  kind String @db.VarChar(12)
+  revision Int @default(1)
+  state Json
+  createdByUserId String @map("created_by_user_id") @db.Char(36)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  issuedAt DateTime? @map("issued_at") @db.DateTime(3)
+  createdBy User @relation(fields:[createdByUserId],references:[id],onDelete:Restrict)
+  requests RequestRecord[]
+  sheets WarehouseSheet[]
+  @@index([kind,issuedAt])
+  @@index([createdByUserId])
+  @@map("warehouse_runs")
+}
+
+model WarehouseSheet {
+  id String @id @default(uuid()) @db.Char(36)
+  runId String @map("run_id") @db.Char(36)
+  supplierId String @map("supplier_id") @db.Char(36)
+  number String @unique @db.VarChar(80)
+  snapshot Json
+  run WarehouseRun @relation(fields:[runId],references:[id],onDelete:Restrict)
+  supplier Supplier @relation(fields:[supplierId],references:[id],onDelete:Restrict)
+  @@unique([runId,supplierId])
+  @@index([supplierId])
+  @@map("warehouse_sheets")
+}
+
 model RequestRecord {
+  fulfillmentKind String? @map("fulfillment_kind") @db.VarChar(12)
+  warehouseRunId String? @map("warehouse_run_id") @db.Char(36)
+  warehouseRun WarehouseRun? @relation(fields:[warehouseRunId], references:[id],onDelete:Restrict)
+  @@index([warehouseRunId])
+  @@index([fulfillmentKind,status])
   id                   String        @id @default(uuid()) @db.Char(36)
   requestNumber        String        @unique @map("request_number") @db.VarChar(80)
   branchId             String        @map("branch_id") @db.Char(36)

@@ -72,6 +72,7 @@ export class WarehouseOperationsService {
   private async lockScopedTransitionRequest(tx: Tx, userId: string, requestId: string, expectedRowVersion: number, from: WarehouseStatus) {
     const request = await this.lockRequest(tx, requestId, expectedRowVersion);
     await this.branchScopes.assertAllowed(userId, request.branchId);
+    if (request.fulfillmentKind) throw new ConflictException("Use the operations center for this request.");
     if (request.status !== from) throw new ConflictException("Request is not in the required warehouse state; reload before processing it.");
     return request;
   }
@@ -129,6 +130,7 @@ export class WarehouseOperationsService {
     const scope = await this.branchScopes.scopeFor(userId, input.branchId);
     const statuses = input.statuses?.length ? input.statuses : [...actionableStatuses];
     return {
+      fulfillmentKind: null,
       status: { in: statuses },
       ...(scope.isSystemAdmin ? {} : { branch: { scopes: { some: { userId } } } }),
       ...(input.branchId ? { branchId: input.branchId } : {}),

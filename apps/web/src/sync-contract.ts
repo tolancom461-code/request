@@ -31,6 +31,7 @@ export function wireBody(path: string, body: unknown, headers: Headers) {
 }
 
 export function resourceFor(path: string, method: string, body: Record<string, unknown>) {
+  if (method === "POST" && path === "/api/v1/operations/inspection" && isId(body.operationId) && body.kind === "daily" && Array.isArray(body.counts) && body.counts.length) return "inspection:"+body.operationId;
   const upload = imagePath.exec(path);
   if (upload && method === "POST" && (!upload[1] || isId(upload[1])) && isId(upload[2]) && isId(body.operationId) &&
       (body.previous === null || (typeof body.previous === "string" && body.previous.startsWith("items/") && body.previous.length <= 500)) &&

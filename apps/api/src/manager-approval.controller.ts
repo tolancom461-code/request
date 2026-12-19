@@ -18,7 +18,7 @@ const list = z.object({
   direction: z.enum(["asc", "desc"]).default("desc"),
 });
 const line = z.object({ itemUnitId: id, requestedQuantity: z.union([z.string().regex(/^\d+(\.\d{1,6})?$/), z.number().positive()]), expectedRowVersion: z.number().int().positive() });
-const decision = z.object({ expectedRowVersion: z.number().int().positive(), comment: z.string().trim().max(1000).optional() });
+const decision = z.object({ fulfillmentKind: z.enum(["daily", "monthly"]).optional(), expectedRowVersion: z.number().int().positive(), comment: z.string().trim().max(1000).optional() });
 const reason = z.object({ expectedRowVersion: z.number().int().positive(), reason: z.string().trim().min(1).max(1000) });
 
 @Controller("manager/requests")

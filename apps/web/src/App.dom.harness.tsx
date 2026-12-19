@@ -11,6 +11,7 @@ import { pageClient } from "./data-pages";
 vi.mock("./components/admin", () => ({ AdministrationWorkspace: () => <div data-testid="admin-workspace">Admin workspace</div> }));
 vi.mock("./components/items", () => ({ ItemsPage: () => <div data-testid="items-page">Items</div> }));
 vi.mock("./components/requisition", () => ({ RequisitionPage: () => <div data-testid="requisition-page">Requisitions</div> }));
+vi.mock("./components/operations/inbox", () => ({ InboxPage: () => <div data-testid="manager-page">Manager inbox</div> }));
 vi.mock("./components/manager-approval", () => ({ ManagerApprovalPage: ({ path }: { path: string }) => <div data-testid="manager-page" data-path={path}>Manager review</div> }));
 vi.mock("./components/warehouse-operations", () => ({ WarehouseOperationsPage: () => <div data-testid="warehouse-page">Warehouse queue</div> }));
 vi.mock("./components/reports-dashboard", () => ({ ReportsDashboardPage: ({ online }: { online: boolean }) => <div data-testid="reports-page" data-online={String(online)}>Reports dashboard</div> }));

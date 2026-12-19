@@ -70,8 +70,9 @@ export class PurchaseService {
 
   private async warehouseRequest(tx: Tx, scope: BranchScope, requestId: string, lock = false) {
     if (lock) await tx.$queryRaw`SELECT id FROM requests WHERE id = ${requestId} FOR UPDATE`;
-    const request = await tx.requestRecord.findUnique({ where: { id: requestId }, select: { branchId: true, status: true } });
+    const request = await tx.requestRecord.findUnique({ where: { id: requestId }, select: { branchId: true, status: true, fulfillmentKind: true } });
     if (!request || !warehouseStatuses.has(request.status)) throw new NotFoundException("Warehouse request was not found.");
+    if (lock && request.fulfillmentKind) throw new ConflictException("Use the operations center for this request.");
     if (!scope.isSystemAdmin && !scope.branchIds.includes(request.branchId)) throw new ForbiddenException("The user is not authorized for this branch.");
   }
 
@@ -108,6 +109,22 @@ export class PurchaseService {
       ) AS history
       GROUP BY item_id, supplier_id`;
     return new Map(rows.map(row => [costKey(row.itemId, row.supplierId), row]));
+  }
+
+  async operationsPrices(tx: Tx, ids: string[]) {
+    const lines = await tx.requestItem.findMany({where:{id:{in:ids}},include:activeLineInclude});
+    const totals = await this.warehouseTotals(tx,lines);
+    const result = new Map<string, ReturnType<typeof offers>>();
+    function offers(line: Line){
+      return supplierChoices(line).map(s => {
+        const row = totals.get(costKey(line.itemIdSnapshot,s.id));
+        const p = comparisonPrices(row,new Decimal(1));
+        return {id:s.id, name:s.supplierName, last:p.lastCost, average:p.averageCost, reference:p.reference?.cost??null,
+          date:p.lastPurchasedAt, quantity:row?.last?.base.toFixed()??null};
+      });
+    }
+    for (const line of lines) result.set(line.itemIdSnapshot,offers(line));
+    return Object.fromEntries(result);
   }
 
   private async warehouseTotals(tx: Tx, lines: Line[]) {

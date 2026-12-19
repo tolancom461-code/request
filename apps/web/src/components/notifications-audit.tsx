@@ -26,7 +26,7 @@ async function csrf() { return api<{ csrfToken: string }>("/auth/csrf"); }
 
 const eventKey: Record<string, string> = {
   "request.pending_approval": "notificationPending", "request.returned": "notificationReturned", "request.rejected": "notificationRejected", "request.approved": "notificationApproved",
-  "warehouse.request_available": "notificationWarehouseAvailable", "warehouse.ready": "notificationReady", "warehouse.dispatched": "notificationDispatched", "warehouse.completed": "notificationCompleted",
+  "warehouse.adjusted": "warehouseAdjusted", "warehouse.request_available": "notificationWarehouseAvailable", "warehouse.ready": "notificationReady", "warehouse.dispatched": "notificationDispatched", "warehouse.completed": "notificationCompleted",
 };
 
 function safeDate(value: string | null | undefined, locale: string) { return value ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—"; }
