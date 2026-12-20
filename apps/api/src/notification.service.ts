@@ -69,8 +69,8 @@ export class NotificationService {
     return this.create(tx, "warehouse.adjusted", recipients, this.payload(request, "warehouse_adjusted", at, "#/manager/requisitions", reason), at);
   }
 
-  async pendingApprovalInTransaction(tx: Tx, requestId: string, occurredAt: Date) {
-    const request = await this.requestWithBranch(tx, requestId);
+  async pendingApprovalInTransaction(tx: Tx, requestId: string, occurredAt: Date, loaded?: RequestWithBranch) {
+    const request = loaded ?? await this.requestWithBranch(tx, requestId);
     const recipients = await this.scopedPermissionRecipients(tx, "request.review", request.branchId);
     return this.create(tx, "request.pending_approval", recipients, this.payload(request, "pending_approval", occurredAt, `#/manager/requisitions/${request.id}/review`), occurredAt);
   }

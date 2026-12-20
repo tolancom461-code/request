@@ -11,6 +11,16 @@ const list = z.object({ page: z.coerce.number().int().min(1).default(1), pageSiz
 const catalog = list.extend({ locale: z.enum(["ar", "en", "ur"]).default("ar") });
 const cart = z.object({ branchItemId: id, itemUnitId: id, requestedQuantity: z.union([z.string().regex(/^\d+(\.\d{1,6})?$/), z.number().positive()]), expectedRowVersion: z.number().int().positive().optional() });
 
+const commands = z.array(z.discriminatedUnion("kind", [
+  cart.omit({ expectedRowVersion: true }).extend({ key: id, kind: z.enum(["add", "edit"]) }),
+  z.object({ key: id, kind: z.literal("remove"), branchItemId: id }),
+])).max(100);
+const batchInput = z.object({
+  expectedRowVersion: z.number().int().positive(),
+  status: z.enum(["draft", "returned"]),
+  commands: commands.min(2),
+});
+
 @Controller()
 @Permissions("request.submit")
 export class RequisitionController {
@@ -72,16 +82,16 @@ export class RequisitionController {
   }
   @Post("requisitions/:requestId/cart-batch")
   batch(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) {
-    const input = z.object({
-      expectedRowVersion: z.number().int().positive(),
-      status: z.enum(["draft", "returned"]),
-      commands: z.array(z.discriminatedUnion("kind", [
-        cart.omit({ expectedRowVersion: true }).extend({ key: id, kind: z.enum(["add", "edit"]) }),
-        z.object({ key: id, kind: z.literal("remove"), branchItemId: id }),
-      ])).min(2).max(100),
-    }).parse(body);
+    const input = batchInput.parse(body);
     if (this.operation(request) !== input.commands[0]!.key) throw new ForbiddenException("Missing cart identity.");
     return this.requisitions.batch(this.user(request), id.parse(requestId), input);
+  }
+  @Post("requisitions/:requestId/cart-submit")
+  submitBatch(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) {
+    const input = batchInput.extend({ commands: commands.min(1) }).parse(body);
+    const key = this.operation(request);
+    if (!key || input.commands.some(op => op.key === key)) throw new ForbiddenException("Invalid submission identity.");
+    return this.requisitions.submitBatch(this.user(request), id.parse(requestId), input, key);
   }
   @Get("requisitions/:requestId") detail(@Req() request: RequestWithSession, @Param("requestId") requestId: string) { return this.requisitions.requestDetail(this.user(request), id.parse(requestId)); }
   @Post("requisitions/:requestId/items") add(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.requisitions.addOrUpdateLine(this.user(request), id.parse(requestId), cart.parse(body), this.operation(request)); }

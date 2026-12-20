@@ -214,8 +214,9 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
   test("queues submit after edits, survives reopen and reuses the submission key after a lost reply", async () => {
     const line = initialRequest.items[0]!;
     const send = vi.fn(async (path: string, _method: string, _body: unknown, _key: string) => {
+      if (path.endsWith("/cart-submit")) throw Object.assign(new Error("Previous server"), {status:404});
       if (path.endsWith("/submit")) {
-        if (send.mock.calls.length === 2) throw new TypeError("lost reply");
+        if (send.mock.calls.length === 3) throw new TypeError("lost reply");
         return { ...initialRequest, rowVersion: 9, status: "pending_approval" as const };
       }
       return { ...initialRequest, rowVersion: 8 };
@@ -235,14 +236,36 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     const second = mount(true);
     act(() => second.result.current.restore(branch));
     await waitFor(() => expect(second.result.current.transient).toBe(true));
-    expect(send.mock.calls[1]?.[2]).toEqual({expectedRowVersion: 8});
+    expect(send.mock.calls[0]?.[0]).toMatch(/cart-submit$/);
+    expect(send.mock.calls[2]?.[2]).toEqual({expectedRowVersion: 8});
     second.unmount();
     const third = mount(true);
     act(() => third.result.current.restore(branch));
     await waitFor(() => expect(third.result.current.submitted?.status).toBe("pending_approval"));
-    expect(send.mock.calls[1]?.[3]).toBe(send.mock.calls[2]?.[3]);
+    expect(send.mock.calls[0]?.[3]).toBe(send.mock.calls[2]?.[3]);
+    expect(send.mock.calls[2]?.[3]).toBe(send.mock.calls[3]?.[3]);
     expect(third.result.current.pending).toBe(0);
     expect(localStorage.getItem(cartKey("queue", branch.id))).toBeNull();
+  });
+
+  test("retains an unconfirmed combined handoff and accepts a replay after manager review", async () => {
+    const send = vi.fn(async (_path: string, _method: string, _body: unknown, key: string) => ({
+      ...initialRequest, rowVersion: 10, status: "returned" as const,
+      submissionKey: send.mock.calls.length === 1 ? "unrelated" : key,
+    }));
+    const {result, rerender} = renderHook((online: boolean) => useCartSync("late", online, send, true), { initialProps: false });
+    act(() => {
+      result.current.restore(branch, initialRequest);
+      result.current.enqueue(branch, "edit", { ...initialRequest.items[0]!, requestedQuantity:"4" });
+      result.current.queueSubmit();
+    });
+    rerender(true);
+    await waitFor(() => expect(result.current.transient).toBe(true));
+    expect(localStorage.getItem(cartKey("late", branch.id))).toBeTruthy();
+    act(() => result.current.retryNow());
+    await waitFor(() => expect(result.current.submitted?.status).toBe("returned"));
+    expect(send.mock.calls[0]).toEqual(send.mock.calls[1]);
+    expect(localStorage.getItem(cartKey("late", branch.id))).toBeNull();
   });
 
   test("does not auto-submit an unseen server draft from another device", async () => {
@@ -708,17 +731,17 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(localStorage.getItem(key)).toBeNull();
   });
 
-  test("batches 50 POS edits and submits only after the batch, retaining edits appended during the request", async () => {
+  test("batches 50 edits and combines the remaining edit with submission without losing in-flight changes", async () => {
     const line = initialRequest.items[0]!;
     let finish!: () => void;
-    const send = vi.fn(async (path: string, _method: string, body: unknown) => {
+    const send = vi.fn(async (path: string, _method: string, body: unknown, submissionKey: string) => {
       const { expectedRowVersion, commands } = body as { expectedRowVersion: number; commands: { key: string }[] };
       if (path.endsWith("/cart-batch")) {
         await new Promise<void>(resolve => { finish = resolve; });
         return { id: initialRequest.id, rowVersion: expectedRowVersion + commands.length,
           changes: commands.map(x => ({ key: x.key, changedLineId: line.id })) };
       }
-      if (path.endsWith("/submit")) return { ...initialRequest, status: "pending_approval" as const, rowVersion: expectedRowVersion + 1 };
+      if (path.endsWith("/cart-submit")) return { ...initialRequest, submissionKey, status: "pending_approval" as const, rowVersion: expectedRowVersion + commands.length + 1 };
       return { id: initialRequest.id, rowVersion: expectedRowVersion + 1, changedLineId: line.id };
     });
     const { result, rerender } = renderHook((online: boolean) => useCartSync("batch-test", online, send, true), { initialProps: false });
@@ -736,9 +759,9 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(send).toHaveBeenCalledTimes(1);
     await act(async () => finish());
     await waitFor(() => expect(result.current.submitted?.status).toBe("pending_approval"));
-    expect(send).toHaveBeenCalledTimes(3);
-    expect(send.mock.calls[1]?.[2]).toMatchObject({ expectedRowVersion: 57, requestedQuantity: "51" });
-    expect(send.mock.calls[2]?.[2]).toEqual({ expectedRowVersion: 58 });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toMatch(/cart-submit$/);
+    expect(send.mock.calls[1]?.[2]).toMatchObject({ expectedRowVersion: 57, commands:[{requestedQuantity: "51"}] });
     expect(result.current.pending).toBe(0);
   });
 

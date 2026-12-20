@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { cartDetail } from "./cart-detail.js";
 import { CatalogChanges } from "./catalog-changes.js";
 import { saveCartBatch, type CartBatch } from "./cart-batch.js";
 import { cartReceipt } from "./cart-receipt.js";
@@ -173,23 +175,45 @@ export class RequisitionService {
         await receipt?.save(tx, resumed);
         return resumed;
       }
+      // The user lock and draft check above make this a new, empty request.
+      // Validate before locking the annual sequence. No need to re-read an empty cart.
+      const snapshot = firstLine && (await this.lines.snapshotResolver(tx, branchId, [firstLine]))(firstLine);
+      const requestId = randomUUID();
       const requestNumber = await this.numbering.next(tx, "requisition");
-      const request = await tx.requestRecord.create({ data: { requestNumber, branchId, createdByUserId: userId, status: RequestStatus.draft } });
-      await tx.auditLog.create({ data: { actorType: "user", actorUserId: userId, entityType: "request", entityId: request.id, action: "draft_created", afterData: { branchId } } });
-      const first = firstLine && await this.lines.upsertDraftLineInTransaction(tx, { ...firstLine, actorUserId: userId, requestId: request.id });
-      const created = { requestId: request.id, rowVersion: request.rowVersion, lineId: first?.line.id ?? null, firstLineSaved: Boolean(first) };
-      await receipt?.save(tx, created);
+      await tx.requestRecord.createMany({ data: [{ id: requestId, requestNumber, branchId,
+        createdByUserId: userId, status: RequestStatus.draft, rowVersion: 1 }] });
+      const audits: Prisma.AuditLogCreateManyInput[] = [
+        { actorType: "user", actorUserId: userId, entityType: "request", entityId: requestId,
+          action: "draft_created", afterData: { branchId } },
+      ];
+      const lineId = snapshot ? randomUUID() : null;
+      if (snapshot && lineId) {
+        await tx.requestItem.createMany({ data: [{ requestId, id: lineId, ...snapshot }] });
+        audits.push({ actorType: "user", actorUserId: userId, entityType: "request_item", entityId: lineId,
+          action: "draft_line_added", afterData: { requestedQuantity: snapshot.requestedQuantity.toString(),
+            itemUnitId: snapshot.itemUnitIdSnapshot } });
+      }
+      const created = { requestId, rowVersion: 1, lineId, firstLineSaved: Boolean(snapshot) };
+      if (receipt) audits.push(receipt.record(created));
+      await tx.auditLog.createMany({ data: audits });
       return created;
     });
     // Read after commit so a resumed draft is not hidden by a TiDB snapshot.
-    const detail = await this.prisma.$transaction(tx => this.detailInTransaction(tx, result.requestId), { maxWait: 10_000, timeout: 60_000 });
+    const detail = await cartDetail(this.prisma, result.requestId, userId);
     if (receipt && (detail.status !== "draft" || detail.rowVersion !== result.rowVersion)) {
       throw new ConflictException("Draft changed while resuming.");
     }
     return firstLine ? { ...detail, firstLineSaved: result.firstLineSaved } : detail;
   }
 
-  async batch(userId: string, requestId: string, batch: CartBatch) {
+  async submitBatch(userId: string, requestId: string, batch: CartBatch, submitKey: string) {
+    await this.batch(userId, requestId, batch, submitKey);
+    // A reviewer may have decided before a lost response is replayed.
+    // Confirm the exact operation and return the latest state in that case.
+    return { ...await cartDetail(this.prisma, requestId, userId), submissionKey: submitKey };
+  }
+
+  async batch(userId: string, requestId: string, batch: CartBatch, submitKey?: string) {
     return this.prisma.$transaction(async tx => {
       const [request] = await tx.$queryRaw<Array<{ branchId: string; rowVersion: number; status: RequestStatus; submittedAt: Date | null }>>`
         SELECT branch_id AS branchId, row_version AS rowVersion, status, submitted_at AS submittedAt
@@ -197,7 +221,13 @@ export class RequisitionService {
       if (!request) throw new NotFoundException("Request was not found.");
       await this.branchScopes.assertAllowed(userId, request.branchId);
       const changes = await saveCartBatch(tx, this.lines, userId, requestId, request, batch);
-      return { id: requestId, rowVersion: batch.expectedRowVersion + changes.length, changes };
+      const rowVersion = batch.expectedRowVersion + changes.length;
+      if (submitKey) {
+        // Save and hand off in the same transaction. Each line and the submission
+        // retain their original keys for retries from a tab or the service worker.
+        await this.submissions.submitCartInTransaction(tx, requestId, userId, rowVersion, batch.status, submitKey);
+      }
+      return { id: requestId, rowVersion, changes };
     }, { maxWait: 10_000, timeout: 60_000 });
   }
 
@@ -288,7 +318,7 @@ export class RequisitionService {
     if (operationId) {
       await this.assertOwnedRequest(userId, requestId);
       await this.submissions.submitFirstTime(requestId, userId, expectedRowVersion, operationId);
-      return this.readDetail(requestId);
+      return cartDetail(this.prisma, requestId, userId);
     }
     await this.submitDraft(userId, requestId, expectedRowVersion);
     return this.requestDetail(userId, requestId);
@@ -298,7 +328,7 @@ export class RequisitionService {
     if (operationId) {
       await this.assertOwnedRequest(userId, requestId);
       await this.submissions.resubmitReturned(requestId, userId, expectedRowVersion, operationId);
-      return this.readDetail(requestId);
+      return cartDetail(this.prisma, requestId, userId);
     }
     const request = await this.assertOwnedRequest(userId, requestId);
     if (request.status !== RequestStatus.returned) throw new BadRequestException("Only a returned request may be resubmitted.");

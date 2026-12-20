@@ -107,7 +107,11 @@ export function useCartSync(actor: string | undefined, online: boolean, send: Se
         setFailure({ message: "Cart changed", status: 409 });
         return;
       }
-      if (commit(acknowledge(ref.current, reply))) attempts.current = 0;
+      const next = acknowledge(ref.current, reply);
+      if (commit(next)) {
+        attempts.current = 0;
+        if (!next.base && "branch" in reply) setSubmitted(reply);
+      }
     }).catch((error: ApiError) => {
       if (active) setFailure({ message: error.message, status: error.status ?? 0 });
     });

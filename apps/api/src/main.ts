@@ -22,6 +22,14 @@ export async function createApplication() {
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter({ logger: false }), { bufferLogs: true });
   const access = app.get(AccessService);
   const events = app.get(SessionEvents);
+  // Let the browser separate server time from the POS queue and network delay.
+  app.getHttpAdapter().getInstance().addHook("onSend", (request, reply, payload, done) => {
+    const route = request.routeOptions.url ?? "";
+    if (request.method !== "GET" && (route === "/api/v1/requisitions" || route.startsWith("/api/v1/requisitions/"))) {
+      reply.header("Server-Timing", "rom;dur=" + reply.elapsedTime.toFixed(1));
+    }
+    done(null, payload);
+  });
   app.getHttpAdapter().getInstance().addHook("onResponse", (request, reply, done) => {
     if (reply.statusCode >= 200 && reply.statusCode < 300 && ["POST","PUT","PATCH","DELETE"].includes(request.method)) {
       events.notifyChange(request.routeOptions.url ?? "");

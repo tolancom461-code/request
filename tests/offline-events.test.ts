@@ -32,6 +32,10 @@ describe("Offline refresh notifications", () => {
       expect(branch.read().toString()).toBe("event: catalog-changed\ndata: {}\n\n");
       expect(warehouse.read().toString()).toBe("event: workflow-changed\ndata: {}\n\n");
       expect(other.read()).toBeNull();
+      events.notifyChange("/api/v1/requisitions/:requestId/cart-submit");
+      vi.advanceTimersByTime(100);
+      expect(manager.read().toString()).toContain("workflow-changed");
+      expect(branch.read()).toBeNull();
     } finally {
       events.onModuleDestroy();
       vi.useRealTimers();

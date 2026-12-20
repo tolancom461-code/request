@@ -16,7 +16,10 @@ export class RequestSubmissionService {
     if (operationId && expectedRowVersion === undefined) throw new BadRequestException("Missing cart version.");
     const receipt = operationId ? cartReceipt(actorUserId, operationId, { requestId, action, expectedRowVersion }) : null;
     if (await receipt?.read(tx)) return tx.requestRecord.findUniqueOrThrow({ where: { id: requestId } });
-    const request = await tx.requestRecord.findUnique({ where: { id: input.requestId } });
+    const request = await tx.requestRecord.findUnique({
+      where: { id: input.requestId },
+      include: { branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } } },
+    });
     if (!request || request.status !== input.expectedStatus || (input.preserveSubmittedAt && !request.submittedAt) || (!input.preserveSubmittedAt && request.submittedAt)) {
       throw new BadRequestException("Request is not eligible for this submission transition.");
     }
@@ -30,11 +33,30 @@ export class RequestSubmissionService {
       data: input.preserveSubmittedAt ? { status: RequestStatus.pending_approval, rowVersion: { increment: 1 } } : { status: RequestStatus.pending_approval, submittedAt: occurredAt, rowVersion: { increment: 1 } },
     });
     if (claimed.count !== 1) throw new ConflictException("Request submission was changed concurrently; retry with fresh state.");
-    await tx.requestStatusHistory.create({ data: { requestId: request.id, actorType: ActorType.user, actorUserId: input.actorUserId, fromStatus: input.expectedStatus, toStatus: RequestStatus.pending_approval, occurredAt } });
-    await tx.auditLog.create({ data: { actorType: ActorType.user, actorUserId: input.actorUserId, entityType: "request", entityId: request.id, action: input.action, beforeData: { status: input.expectedStatus, submittedAt: request.submittedAt?.toISOString() ?? null, snapshots: snapshotChanges.map((change) => ({ id: change.id, snapshot: change.before })) }, afterData: { status: RequestStatus.pending_approval, submittedAt: request.submittedAt?.toISOString() ?? occurredAt.toISOString(), snapshots: snapshotChanges.map((change) => ({ id: change.id, snapshot: change.after })) }, occurredAt } });
-    await receipt?.save(tx, { requestId, rowVersion: request.rowVersion + 1, lineId: null, firstLineSaved: false });
-    await this.notifications?.pendingApprovalInTransaction(tx, request.id, occurredAt);
+    await tx.requestStatusHistory.createMany({ data: [{
+      requestId, actorType: ActorType.user, actorUserId, fromStatus: input.expectedStatus,
+      toStatus: RequestStatus.pending_approval, occurredAt,
+    }] });
+    const submittedAt = request.submittedAt ?? occurredAt;
+    const audits: Prisma.AuditLogCreateManyInput[] = [{
+      actorType: ActorType.user, actorUserId, entityType: "request", entityId: requestId, action, occurredAt,
+      beforeData: { status: input.expectedStatus, submittedAt: request.submittedAt?.toISOString() ?? null,
+        snapshots: snapshotChanges.map(change => ({ id: change.id, snapshot: change.before })) },
+      afterData: { status: RequestStatus.pending_approval, submittedAt: submittedAt.toISOString(),
+        snapshots: snapshotChanges.map(change => ({ id: change.id, snapshot: change.after })) },
+    }];
+    if (receipt) audits.push(receipt.record({ requestId, rowVersion: request.rowVersion + 1, lineId: null, firstLineSaved: false }));
+    await tx.auditLog.createMany({ data: audits });
+    await this.notifications?.pendingApprovalInTransaction(tx, request.id, occurredAt, request);
+    if (receipt) return { ...request, submittedAt, status: RequestStatus.pending_approval, rowVersion: request.rowVersion + 1 };
     return tx.requestRecord.findUniqueOrThrow({ where: { id: request.id } });
+  }
+
+  submitCartInTransaction(tx: Transaction, requestId: string, actorUserId: string, expectedRowVersion: number,
+    expectedStatus: "draft" | "returned", operationId: string) {
+    const returned = expectedStatus === "returned";
+    return this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus, operationId,
+      action: returned ? "returned_request_resubmitted" : "first_submitted", preserveSubmittedAt: returned });
   }
 
   async submitFirstTime(requestId: string, actorUserId: string, expectedRowVersion?: number, operationId?: string) {

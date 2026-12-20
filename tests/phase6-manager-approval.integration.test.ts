@@ -185,6 +185,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     const submissionTime = Date.now() - sent;
     expect(submitted.status).toBe(201);
     expect(submitted.body.status).toBe("pending_approval");
+    expect(submitted.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d$/);
     expect(submitted.body.items.filter((x: { lineStatus: string }) => x.lineStatus === "active")).toHaveLength(20);
     const inbox = await request(app.getHttpServer()).get(url("/operations/inbox?history=0&page=1&q=")).set("Cookie", managerLogin.cookie);
     expect(inbox.status).toBe(200);
@@ -192,6 +193,41 @@ describe("Phase 6 branch manager approval workflow", () => {
     console.info("Local 20 lines, ms", { save: elapsed, submit: submissionTime, submitThroughInbox: Date.now() - sent });
     expect((await submit()).body.rowVersion).toBe(submitted.body.rowVersion);
     expect(await prisma.requestStatusHistory.count({ where: { requestId: id, toStatus: "pending_approval" } })).toBe(1);
+  });
+
+  it("commits the final cart commands and submission together, including a lost reply", async ({onTestFinished}) => {
+    // Keep this retry-heavy scenario in its own per-IP rate limit window.
+    const isolated = await createApplication();
+    onTestFinished(() => isolated.close());
+    await isolated.init();
+    await isolated.getHttpAdapter().getInstance().ready();
+    const server = isolated.getHttpServer();
+    const headers = (key: string) => ({ ...mutationHeaders(employeeLogin), "X-Cart-Actor": employeeId,
+      "X-Cart-Generation": "2", "X-Cart-Operation": key });
+    const firstLine = { branchItemId, itemUnitId: baseUnitId, requestedQuantity: "1" };
+    const draft = await request(server).post(url("/requisitions")).set(headers(randomUUID()))
+      .send({branchId, firstLine}).expect(201);
+    const {id,rowVersion} = draft.body;
+    requestIds.push(id);
+    const path = url("/requisitions/" + id + "/cart-submit");
+    const key = randomUUID();
+    const edits = [2,3].map(n => ({...firstLine,kind:"edit",key:randomUUID(),requestedQuantity:String(n)}));
+    const send = (commands: unknown[], version = rowVersion) => request(server).post(path).set(headers(key))
+      .send({commands, expectedRowVersion:version, status:"draft"});
+    await send([{...edits[0],key}]).expect(403);
+    await send(edits, rowVersion+1).expect(409);
+    await send([{kind:"remove",branchItemId,key:randomUUID()}]).expect(400);
+    expect(await prisma.requestRecord.findUnique({where:{id}})).toMatchObject({status:"draft",rowVersion});
+    expect(await prisma.requestItem.count({where:{requestId:id,lineStatus:"active"}})).toBe(1);
+    const result = await send(edits).expect(201);
+    expect(result.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d$/);
+    expect(result.body).toMatchObject({id,submissionKey:key,requestNumber:draft.body.requestNumber,status:"pending_approval",
+      rowVersion:rowVersion+3,items:[{requestedQuantity:"3",lineStatus:"active"}]});
+    expect((await send(edits).expect(201)).body).toEqual(result.body);
+    await send([{...edits[0],requestedQuantity:"99"},edits[1]]).expect(409);
+    expect(await prisma.requestStatusHistory.count({where:{requestId:id,toStatus:"pending_approval"}})).toBe(1);
+    const inbox = await request(server).get(url("/operations/inbox")).set("Cookie",managerLogin.cookie).expect(200);
+    expect(inbox.body.orders).toContainEqual(expect.objectContaining({id}));
   });
 
   it("TC-P6-01 enforces authentication, precise permissions, CSRF, server-side pending scope, and guessed-ID protection", async () => {

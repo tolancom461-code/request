@@ -38,7 +38,7 @@ export class SessionEvents implements OnModuleDestroy {
     if (!this.clients.size) return;
     const catalog = route.startsWith("/api/v1/item-photos/") || /^\/api\/v1\/admin\/(items|item-setup|categories|branches|units|suppliers)(\/|$)/.test(route);
     const workflow = route.startsWith("/api/v1/operations/") || /^\/api\/v1\/(manager|warehouse)\/requests\//.test(route)
-      || /^\/api\/v1\/requisitions\/[^/]+\/(submit|resubmit)$/.test(route);
+      || /^\/api\/v1\/requisitions\/[^/]+\/(submit|resubmit|cart-submit)$/.test(route);
     if (!catalog && !workflow) return;
     const kind = catalog ? "catalog-changed" : "workflow-changed";
     if (this.reminders.has(kind)) return;

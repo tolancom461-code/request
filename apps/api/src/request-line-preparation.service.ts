@@ -21,12 +21,8 @@ export class RequestLinePreparationService {
 
   // Load only the links and units needed for this transaction, never product images.
   async snapshotResolver(tx: Transaction, branchId: string, inputs: SnapshotInput[]) {
-    const links = await this.suppliers.resolveForBranchItems(tx, [...new Set(inputs.map(x => x.branchItemId))], branchId);
-    const units = await tx.itemUnit.findMany({
-      where: { id: { in: [...new Set(inputs.map(x => x.itemUnitId))] }, status: "active" },
-      select: { id: true, itemId: true, conversionFactorToBase: true },
-    });
-    const byId = new Map(units.map(unit => [unit.id, unit]));
+    const { links, units: byId } = await this.suppliers.resolveCartInputs(tx,
+      [...new Set(inputs.map(x => x.branchItemId))], [...new Set(inputs.map(x => x.itemUnitId))], branchId);
     return (input: SnapshotInput) => {
       const requestedQuantity = new Decimal(input.requestedQuantity);
       if (!requestedQuantity.isFinite() || requestedQuantity.lte(0) || requestedQuantity.gte("1e12") || requestedQuantity.decimalPlaces() > 6) {
@@ -44,7 +40,7 @@ export class RequestLinePreparationService {
         requestedQuantity,
         branchItemIdSnapshot: input.branchItemId,
         itemIdSnapshot: supplierSelection.itemId,
-        itemUnitIdSnapshot: itemUnit.id,
+        itemUnitIdSnapshot: input.itemUnitId,
         supplierIdSnapshot: supplierSelection.supplierId,
         supplierCodeSnapshot: supplierSelection.supplier.supplierCode,
         supplierNameSnapshot: supplierSelection.supplier.supplierName,

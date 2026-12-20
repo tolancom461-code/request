@@ -11,7 +11,7 @@ export type Command = { key: string; kind: "add" | "edit" | "remove"; line: Requ
 export type Queue = { submitKey?: string; base: RequestDetail | null; branch: Branch | null; pending: Command[] };
 type Delta = { id: string; rowVersion: number; changedLineId: string };
 type BatchReply = { id: string; rowVersion: number; changes: { key: string; changedLineId: string }[] };
-export type Reply = (RequestDetail & { firstLineSaved?: boolean }) | Delta | BatchReply;
+export type Reply = (RequestDetail & { firstLineSaved?: boolean; submissionKey?: string }) | Delta | BatchReply;
 export type Send = (path: string, method: "POST" | "PATCH" | "DELETE", body: unknown, key: string) => Promise<Reply>;
 
 function apply(cart: RequestDetail, command: Command, changedLineId?: string): RequestDetail {
@@ -40,14 +40,26 @@ export function project(q: Queue): RequestDetail | null {
 export async function sendHead(q: Queue, send: Send, batch = true) {
   const op = q.pending[0]!;
   // Create/resume first, checking for an unseen draft before any bulk writes.
-  if (batch && q.base && q.pending.length > 1) {
+  const submitKey = q.pending.length <= 100 ? q.submitKey : undefined;
+  if (batch && q.base && (q.pending.length > 1 || submitKey)) {
     const commands = q.pending.slice(0, 100).map(({ key, kind, line }) => ({
       key, kind, branchItemId: line.branchItemId,
       ...(kind !== "remove" && { itemUnitId: line.itemUnitId, requestedQuantity: line.requestedQuantity }),
     }));
+    const data = { expectedRowVersion: q.base.rowVersion, status: q.base.status, commands };
+    const root = "/api/v1/requisitions/" + q.base.id;
     try {
-      const response = await send("/api/v1/requisitions/" + q.base.id + "/cart-batch", "POST",
-        { expectedRowVersion: q.base.rowVersion, status: q.base.status, commands }, op.key);
+      if (submitKey) {
+        const response = await send(root + "/cart-submit", "POST", data, submitKey);
+        if (!response || !("branch" in response) || response.id !== q.base.id ||
+            response.branch?.id !== q.base.branch.id || response.submissionKey !== submitKey ||
+            !response.status || response.status === "draft" || !Number.isInteger(response.rowVersion) ||
+            response.rowVersion < q.base.rowVersion + commands.length + 1 || !response.requestNumber) {
+          throw Object.assign(new Error("Submission not confirmed"), { status: 502 });
+        }
+        return response;
+      }
+      const response = await send(root + "/cart-batch", "POST", data, op.key);
       if (!response || !("changes" in response) || !Array.isArray(response.changes) ||
           response.changes.length !== commands.length) {
         throw Object.assign(new Error("Incomplete cart response"), { status: 502 });
@@ -98,6 +110,10 @@ export function acknowledge(q: Queue, reply: Reply): Queue {
       throw Object.assign(new Error("Cart changed"), { status: 409 });
     }
     return { ...q, base: { ...apply(q.base, head, reply.changedLineId), rowVersion: reply.rowVersion }, pending: rest };
+  }
+  if (q.base && q.submitKey && reply.submissionKey === q.submitKey && reply.status !== "draft" && reply.id === q.base.id &&
+      reply.branch.id === q.base.branch.id && reply.rowVersion >= q.base.rowVersion + q.pending.length + 1) {
+    return { branch: reply.branch, base: null, pending: [] };
   }
   if (reply.branch.id !== q.branch?.id || !["draft","returned"].includes(reply.status)) {
     throw Object.assign(new Error("Cart changed"), { status: 409 });

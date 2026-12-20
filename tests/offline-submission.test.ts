@@ -10,7 +10,7 @@ describe("Branch submission replay", () => {
     const tx = {
       auditLog: {
         findUnique: async ({where}: {where: {id: string}}) => receipts.get(where.id) ?? null,
-        create: async ({data}: {data: {id?: string}}) => { if (data.id) receipts.set(data.id, data); },
+        createMany: async ({data}: {data: {id?: string}[]}) => { for (const row of data) if (row.id) receipts.set(row.id, row); },
       },
       requestRecord: {
         findUnique: async () => ({...request}), findUniqueOrThrow: async () => ({...request}),
@@ -20,7 +20,7 @@ describe("Branch submission replay", () => {
           return {count: 1};
         }),
       },
-      requestStatusHistory: { create: vi.fn() },
+      requestStatusHistory: { createMany: vi.fn() },
     };
     const notifications = { pendingApprovalInTransaction: vi.fn() };
     const db = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
@@ -33,7 +33,7 @@ describe("Branch submission replay", () => {
     expect((await send(4)).status).toBe("pending_approval");
     await expect(send(5)).rejects.toThrow("Cart operation mismatch");
     expect(tx.requestRecord.updateMany).toHaveBeenCalledTimes(1);
-    expect(tx.requestStatusHistory.create).toHaveBeenCalledTimes(1);
+    expect(tx.requestStatusHistory.createMany).toHaveBeenCalledTimes(1);
     expect(notifications.pendingApprovalInTransaction).toHaveBeenCalledTimes(1);
   });
 
