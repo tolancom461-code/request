@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import i18n from "../../i18n";
-import { workspaceFetch } from "../../workspace-store";
+import { SYNCED, workspaceFetch } from "../../workspace-store";
 import { WORKFLOW_CHANGED } from "../../session-events";
 import { InboxPage } from "./inbox";
 import { InspectionPage } from "./inspection";
@@ -119,6 +119,35 @@ it("routes a monthly approval to the manager", async () => {
   expect(screen.getByText("إلى مدير المستودع")).toBeTruthy();
   fireEvent.click(screen.getByText("اعتماد الطلب"));
   await waitFor(() => expect(posts[0]).toEqual({ expectedRowVersion: 2, fulfillmentKind: "monthly" }));
+  await waitFor(() => expect(screen.queryByText("اعتماد الطلب")).toBeNull());
+});
+it("removes only the confirmed inbox version and accepts a later resubmission", async () => {
+  const view = render(<InboxPage {...p} pending={[order.id]} />);
+  expect(await screen.findByText(order.number, { selector: "small" })).toBeTruthy();
+  const sync = (scope: string) => fireEvent(window, new CustomEvent(SYNCED, {
+    detail: { scope, path: "/api/v1/manager/requests/req/approve", version: 2 },
+  }));
+  sync("another");
+  expect(screen.getByText(order.number, { selector: "small" })).toBeTruthy();
+  sync(p.scope);
+  view.rerender(<InboxPage {...p} />);
+  expect(screen.queryByText("اعتماد الطلب")).toBeNull();
+  vi.mocked(workspaceFetch).mockResolvedValueOnce(Response.json({
+    orders: [{ ...order, version: 4 }], items: { milk: item }, pending: 1, total: 1, logos: {}, accepted: 0, rejected: 0,
+  }));
+  fireEvent(window, new Event(WORKFLOW_CHANGED));
+  expect(await screen.findByText("اعتماد الطلب")).toBeTruthy();
+});
+it("waits for the issued board instead of rendering an empty archive from open requests", async () => {
+  render(<WarehousePage {...p} />);
+  const archive = await screen.findByText("سجل القوائم الصادرة");
+  let resolve!: (response: Response) => void;
+  vi.mocked(workspaceFetch).mockReturnValueOnce(new Promise<Response>(done => { resolve = done; }));
+  fireEvent.click(archive);
+  expect(screen.getByText("جارٍ التحميل…")).toBeTruthy();
+  expect(screen.queryByText(order.number)).toBeNull();
+  resolve(new Response(null, { status: 503 }));
+  expect(await screen.findByText("تعذّر التحميل · إعادة المحاولة")).toBeTruthy();
 });
 it("highlights blanks, saves a draft and accepts explicit zero", async () => {
   const root = render(<InspectionPage {...p} />);

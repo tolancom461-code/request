@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { WORKFLOW_CHANGED } from "../../session-events";
+import { SYNCED, type SyncedWork } from "../../workspace-store";
 import { useSearchTerm } from "../../data-pages";
 import {
   Banner,
@@ -58,11 +59,33 @@ export function InboxPage(p: Props) {
       window.clearInterval(timer);
     };
   }, [p.live]);
-  const { value: d, failed } = useRead<Inbox>(
+  const { value: inbox, failed } = useRead<Inbox>(
     root + `inbox?history=${history}&page=${page}&q=${encodeURIComponent(term)}`,
     p.refresh + w.revision + incoming,
     true
   );
+  // A queued decision still needs confirmation. Once acknowledged, never offer
+  // the same version for a second decision while refreshing the server totals.
+  const [confirmed, mark] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const onSync = (event: Event) => {
+      const work = (event as CustomEvent<SyncedWork>).detail;
+      if (work?.scope !== p.scope || work.version === undefined) return;
+      const match = /^\/api\/v1\/manager\/requests\/([^/]+)\/(approve|reject|return)$/.exec(work.path);
+      if (!match) return;
+      const key = match[1]!, version = work.version;
+      mark(previous => ({ ...previous, [key]: Math.max(previous[key] ?? 0, version) }));
+    };
+    window.addEventListener(SYNCED, onSync);
+    return () => window.removeEventListener(SYNCED, onSync);
+  }, [p.scope]);
+  const orders = !history && inbox
+    ? inbox.orders.filter(row => (confirmed[row.id] ?? -1) < row.version)
+    : inbox?.orders;
+  const refreshing = orders?.length !== inbox?.orders.length;
+  const d = refreshing && inbox && orders
+    ? { ...inbox, orders, total: inbox.total - (inbox.orders.length - orders.length) } : inbox;
+  const counters = refreshing ? undefined : inbox;
   // A new first row must not steal a decision in progress from the selected order.
   const o = id ? d?.orders.find(x => x.id === id) : d?.orders[0];
   useLayoutEffect(() => {
@@ -88,6 +111,7 @@ export function InboxPage(p: Props) {
     void w.run(
       async () => {
         await post("/api/v1/manager/requests/" + o.id + (reject ? "/reject" : "/approve"), body, o.number);
+        mark(previous => ({ ...previous, [o.id]: o.version }));
         clear();
       },
       t("تم الحفظ", "Saved", "محفوظ ہوگیا"),
@@ -100,9 +124,9 @@ export function InboxPage(p: Props) {
         title={t("مراجعة طلبات الفروع", "Branch approvals", "برانچ کی درخواستیں")}
         reload={w.refresh}
         metrics={[
-          [d?.pending ?? "—", t("بانتظار القرار", "Pending", "زیر غور")],
-          [d?.accepted ?? "—", t("معتمدة", "Approved", "منظور")],
-          [d?.rejected ?? "—", t("مرفوضة", "Rejected", "مسترد")],
+          [counters?.pending ?? "—", t("بانتظار القرار", "Pending", "زیر غور")],
+          [counters?.accepted ?? "—", t("معتمدة", "Approved", "منظور")],
+          [counters?.rejected ?? "—", t("مرفوضة", "Rejected", "مسترد")],
         ]}
       />
       {w.notice}
@@ -166,6 +190,13 @@ export function InboxPage(p: Props) {
         <div className="card review">
           {!d ? (
             <Loading failed={failed} retry={w.refresh} />
+          ) : refreshing && !d.orders.length ? (
+            <div className="empty" role="status">
+              {t("تم حفظ القرار", "Decision saved", "فیصلہ محفوظ ہو گیا")}
+              <button className="link" onClick={w.refresh}>
+                {t("تحديث الطلبات", "Refresh orders", "درخواستیں تازہ کریں")}
+              </button>
+            </div>
           ) : !o ? (
             <div className="empty">{t("لا توجد طلبات", "No requests", "کوئی درخواست نہیں")}</div>
           ) : (

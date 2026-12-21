@@ -1,7 +1,7 @@
 import { scheduleSync } from "./background-client";
 import { imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 export { resourceFor } from "./sync-contract";
-import { pageKey, pages, pending, requestStorageOnce } from "./offline-db";
+import { forgetRequestPages, pageKey, pages, pending, requestStorageOnce } from "./offline-db";
 import { offlineWindow } from "./branch-cache";
 import { endSession } from "./session-events";
 import i18n from "./i18n";
@@ -17,6 +17,7 @@ export type Work = {
 export const GRANT = "rom.workspace.v1";
 export const CHANGED = "rom:workspace-update";
 export const SYNCED = "rom:workspace-synced";
+export type SyncedWork = Pick<Work, "path" | "scope"> & { version?: number };
 export const changed = () => window.dispatchEvent(new Event(CHANGED));
 export const current = { scope: "", connected: false, storageError: false, stale: false, sending: "" };
 
@@ -146,14 +147,6 @@ export async function workspaceFetch(path: string, init: RequestInit = {}): Prom
   return new Response(page.json, { headers: { "Content-Type": "application/json" } });
 }
 
-// A cached detail must not remain actionable after a successful transition.
-async function forgetDetail(scope: string, path: string) {
-  const match = /^\/api\/v1\/(?:manager|warehouse)\/requests\/[a-f\d-]{36}/i.exec(path);
-  if (!match) return;
-  const key = pageKey(scope, match[0]);
-  await pages.bulkDelete([key, key + "/purchasing"]).catch(storageFailed);
-}
-
 export class Queued extends Error {}
 export async function listWork(scope: string): Promise<Work[]> {
   const rows = await pending.where("scope").equals(scope).toArray();
@@ -225,9 +218,12 @@ export async function syncWork(scope: string, signal: AbortSignal) {
     } else {
       if (!response.headers.get("content-type")?.includes("application/json")) throw new Error("Unconfirmed response");
       if (!photoConfirmed(work.path, await response.json())) throw new Error("Unconfirmed image");
-      await forgetDetail(scope, work.path);
+      await forgetRequestPages(scope, work.path).catch(storageFailed);
       await discardWork(work.key);
-      window.dispatchEvent(new Event(SYNCED));
+      window.dispatchEvent(new CustomEvent<SyncedWork>(SYNCED, { detail: {
+        scope, path: work.path,
+        version: typeof work.body.expectedRowVersion === "number" ? work.body.expectedRowVersion : undefined,
+      } }));
     }
   } finally { current.sending = ""; }
 }

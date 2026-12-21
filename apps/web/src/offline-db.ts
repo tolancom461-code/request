@@ -25,6 +25,18 @@ export function pageKey(scope: string, path: string) {
   return (requestPage.test(path) ? CART_PREFIX : "") + scope + ":" + path;
 }
 
+// The tab and the service worker must retire the same stale snapshots.
+export async function forgetRequestPages(scope: string, path: string) {
+  const match = /^\/api\/v1\/(manager|warehouse)\/requests\/([a-f\d-]{36})/i.exec(path);
+  if (!match) return;
+  const key = pageKey(scope, match[0]);
+  await pages.bulkDelete([key, key + "/purchasing"]);
+  if (match[1] === "manager") {
+    const prefix = pageKey(scope, "/api/v1/operations/inbox?");
+    await pages.where(":id").startsWith(prefix).filter(page => page.json.includes(match[2]!)).delete();
+  }
+}
+
 export async function removeTrialPages() {
   const keys = await pages.toCollection().primaryKeys();
   await pages.bulkDelete(keys.filter(key => {

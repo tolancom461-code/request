@@ -14,6 +14,7 @@ export const imageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif"
 // to the authenticated image endpoint, never JSON to an arbitrary URL.
 export function wireBody(path: string, body: unknown, headers: Headers) {
   if (!imagePath.test(path)) {
+    if (/^\/api\/v1\/manager\/requests\/[a-f\d-]{36}\/approve$/i.test(path)) headers.set("Prefer", "return=minimal");
     if (body !== undefined) headers.set("Content-Type","application/json");
     return JSON.stringify(body);
   }

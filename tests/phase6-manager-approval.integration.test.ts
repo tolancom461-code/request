@@ -348,8 +348,10 @@ describe("Phase 6 branch manager approval workflow", () => {
     const daily=await createPendingRequest("20");
     const monthly=await createPendingRequest("6");
     for(const o of [daily,monthly]){
-      await request(app.getHttpServer()).post(url(`/manager/requests/${o.id}/approve`)).set(mutationHeaders(managerLogin))
+      const ack = await request(app.getHttpServer()).post(url(`/manager/requests/${o.id}/approve`)).set(mutationHeaders(managerLogin))
+        .set("Prefer", "return=minimal")
         .send({expectedRowVersion:o.rowVersion,fulfillmentKind:o===daily?"daily":"monthly"}).expect(201);
+      expect(ack.body).toEqual({id:o.id, status:"sent_to_warehouse", rowVersion:o.rowVersion+1});
     }
     await read(worker,"warehouse").expect(403);
     expect((await read(other,"inspection")).body.batches).toEqual([]);

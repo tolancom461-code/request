@@ -110,9 +110,8 @@ export function WarehousePage(p: Props & { detail?: string }) {
   const { t, kind, name } = useText(),
     w = useWork(),
     { portal, print } = usePrint();
-  const [data, load] = useState<Board>(),
-    [failed, fail] = useState(false),
-    [prices, price] = useState<Prices>({}),
+  const [board, load] = useState<{ endpoint: string; data?: Board; failed?: boolean }>(),
+    [quote, price] = useState<{ ids: string; values: Prices }>(),
     [priceError, problem] = useState(false);
   const [tab, choose] = useState(0),
     [archive, history] = useState(false),
@@ -129,19 +128,22 @@ export function WarehousePage(p: Props & { detail?: string }) {
   const [log, logs] = useState(false);
   const path = root + "warehouse";
   const endpoint = path + "?view=" + (p.detail ? "all" : archive ? "issued" : "open");
+  // A successful issue changes the view before its first response arrives.
+  const { data, failed } = board?.endpoint === endpoint ? board : {};
   useEffect(() => {
     let live = true;
     read<Board>(endpoint)
       .then(r => {
         if (live) {
-          load(r);
-          fail(false);
+          load({ endpoint, data: r });
           block(false);
         }
       })
       .catch(() => {
         if (live) {
-          fail(true);
+          load(previous => ({
+            endpoint, failed: true, data: previous?.endpoint === endpoint ? previous.data : undefined,
+          }));
           block(false);
         }
       });
@@ -161,23 +163,23 @@ export function WarehousePage(p: Props & { detail?: string }) {
   const ids = (view && b ? [b] : tab === 2 && !archive ? batches : [])
     .flatMap(x => x.orders.map(o => o.id))
     .join(",");
+  const prices: Prices = quote?.ids === ids ? quote.values : {};
   useEffect(() => {
-    if (!ids) {
-      price({});
-      return;
-    }
+    problem(false);
+    if (!ids) return;
     let live = true;
     const fetchPrices = async () => {
-      problem(false);
-      price({});
       const tokens = ids.split(","),
         result: Prices = {};
       for (let i = 0; i < tokens.length && live; i += 80)
         Object.assign(result, await read<Prices>(root + "prices?ids=" + tokens.slice(i, i + 80).join(",")));
-      if (live) price(result);
+      if (live) price({ ids, values: result });
     };
     void fetchPrices().catch(() => {
-      if (live) problem(true);
+      if (live) {
+        price(undefined);
+        problem(true);
+      }
     });
     return () => {
       live = false;
@@ -186,6 +188,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
   if (!data)
     return (
       <div className="rom-ops area">
+        {w.notice}
         <Loading failed={failed} retry={w.refresh} />
       </div>
     );

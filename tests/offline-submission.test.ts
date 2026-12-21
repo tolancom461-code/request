@@ -3,17 +3,20 @@ import { RequestSubmissionService } from "../apps/api/src/request-submission.ser
 import { RequisitionController } from "../apps/api/src/requisition.controller.js";
 
 describe("Branch submission replay", () => {
-  it.each(["draft", "returned"])("commits a %s submission once after a lost response", async status => {
-    const request = { id: "request", rowVersion: 4, status,
+  it.each(["draft", "returned"] as const)("commits a %s submission once after a lost response", async status => {
+    const request = { id: "request", rowVersion: 4, status: String(status), branchId: "branch",
       submittedAt: status === "draft" ? null : new Date() };
     const receipts = new Map();
     const tx = {
+      $queryRaw: vi.fn(async (_sql, key, id, actor) => {
+        if (actor !== "actor" || id !== request.id) return [];
+        const receipt = receipts.get(key);
+        return [{ ...receipt, ...request, receiptId: receipt?.id }];
+      }),
       auditLog: {
-        findUnique: async ({where}: {where: {id: string}}) => receipts.get(where.id) ?? null,
         createMany: async ({data}: {data: {id?: string}[]}) => { for (const row of data) if (row.id) receipts.set(row.id, row); },
       },
       requestRecord: {
-        findUnique: async () => ({...request}), findUniqueOrThrow: async () => ({...request}),
         updateMany: vi.fn(async () => {
           request.rowVersion++;
           request.status = "pending_approval";
@@ -26,11 +29,13 @@ describe("Branch submission replay", () => {
     const db = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
     const lines = { refreshAuthoritativeSnapshots: vi.fn(async () => []) };
     const service = new RequestSubmissionService(db as never, lines as never, notifications as never);
-    const send = (version: number) => status === "draft"
-      ? service.submitFirstTime(request.id, "actor", version, "operation")
-      : service.resubmitReturned(request.id, "actor", version, "operation");
+    const send = (version: number, actor = "actor", branch = "branch") =>
+      service.submitSavedCart(request.id, actor, version, status, "operation", { isSystemAdmin: false, branchIds: [branch] });
     await send(4);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect((await send(4)).status).toBe("pending_approval");
+    await expect(send(4, "other")).rejects.toThrow("not found");
+    await expect(send(4, "actor", "other")).rejects.toThrow("not authorized");
     await expect(send(5)).rejects.toThrow("Cart operation mismatch");
     expect(tx.requestRecord.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.requestStatusHistory.createMany).toHaveBeenCalledTimes(1);

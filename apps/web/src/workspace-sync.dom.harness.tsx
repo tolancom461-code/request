@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { offlineWindow } from "./branch-cache";
 import { cacheable, current, GRANT, rememberWorkspace, resourceFor, revokeWorkspace, storedGrant,
-  withQueue, workspaceFetch } from "./workspace-store";
+  Queued, SYNCED, syncWork, withQueue, workspaceFetch } from "./workspace-store";
+import { pageKey, pages, pending } from "./offline-db";
 
 describe("Shared offline workspace", () => {
   const id = "10000000-0000-4000-8000-000000000002";
@@ -46,6 +47,46 @@ describe("Shared offline workspace", () => {
     const send = vi.fn();
     await expect(withQueue(root + "admin/users/" + id, "PATCH", { offlineBefore: {} }, "user", send)).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a monthly decision offline and retires the cached order only after acknowledgement", async () => {
+    const scope = "a".repeat(64);
+    current.scope = scope;
+    current.connected = false;
+    rememberWorkspace({ id, username: "manager", workspaceScope: scope, permissions: ["request.approve"] });
+    const path = manager + "/approve", body = { expectedRowVersion: 3, fulfillmentKind: "monthly" };
+    const inbox = pageKey(scope, root + "operations/inbox?history=0&page=1&q=");
+    await pages.put({ json: JSON.stringify({ orders: [{ id }] }), time: Date.now() }, inbox);
+    const ack = vi.fn();
+    window.addEventListener(SYNCED, ack);
+    const network = vi.fn()
+      .mockResolvedValueOnce(Response.json({ csrfToken: "test" }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ csrfToken: "test" }))
+      .mockResolvedValueOnce(Response.json({ success: true }));
+    vi.stubGlobal("fetch", network);
+    const run = () => syncWork(scope, new AbortController().signal);
+    try {
+      await expect(withQueue(path, "POST", body, "Test", vi.fn())).rejects.toBeInstanceOf(Queued);
+      expect(await pending.where("scope").equals(scope).count()).toBe(1);
+      await run();
+      expect(network).not.toHaveBeenCalled();
+      current.connected = true;
+      await expect(run()).rejects.toThrow("Retry later");
+      expect(ack).not.toHaveBeenCalled();
+      expect(await pages.get(inbox)).toBeTruthy();
+      await run();
+      expect(await pages.get(inbox)).toBeUndefined();
+      expect(new Headers(network.mock.calls[3]?.[1].headers).get("Prefer")).toBe("return=minimal");
+      expect(ack).toHaveBeenCalledOnce();
+      expect(ack.mock.calls[0]?.[0].detail).toEqual({ scope, path, version: 3 });
+      await run();
+      expect(network).toHaveBeenCalledTimes(4);
+    } finally {
+      window.removeEventListener(SYNCED, ack);
+      await pending.where("scope").equals(scope).delete();
+      await pages.delete(inbox);
+    }
   });
 
   it("binds network reads to the login and rejects late responses after an account switch", async () => {

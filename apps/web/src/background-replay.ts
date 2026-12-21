@@ -1,7 +1,7 @@
 import { binding, carts, removeTrialReplicas, syncLock, type Binding, type Replica } from "./background-store";
 import { CART_GENERATION, CART_PREFIX } from "./cart-storage";
 import { acknowledge, sendHead, type Reply, type Send } from "./components/cart-commands";
-import { pageKey, pages, pending } from "./offline-db";
+import { forgetRequestPages, pages, pending } from "./offline-db";
 import { cartSize, imagePath, imageTimeoutMs, isId, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 import type { Work } from "./workspace-store";
 
@@ -55,11 +55,7 @@ async function syncWorkspace(owner: Binding, token: string, work: Work) {
     }
     await write(owner, token, work.path, work.method, work.body);
     await pending.db.transaction("rw", pending, pages, async () => {
-      const match = /^\/api\/v1\/(?:manager|warehouse)\/requests\/[a-f\d-]{36}/i.exec(work.path);
-      if (match) {
-        const key = pageKey(owner.scope, match[0]);
-        await pages.bulkDelete([key, key + "/purchasing"]);
-      }
+      await forgetRequestPages(owner.scope, work.path);
       await pending.delete(work.key);
     });
   } catch (error) {

@@ -51,7 +51,9 @@ export class ManagerApprovalController {
 
   @Post(":requestId/approve")
   @Permissions("request.approve")
-  approve(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) { return this.manager.approve(this.user(request), id.parse(requestId), decision.parse(body)); }
+  approve(@Req() request: RequestWithSession, @Param("requestId") requestId: string, @Body() body: unknown) {
+    return this.manager.approve(this.user(request), id.parse(requestId), decision.parse(body), request.headers.prefer === "return=minimal");
+  }
 
   @Post(":requestId/return")
   @Permissions("request.return")

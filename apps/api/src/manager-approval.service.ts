@@ -195,12 +195,28 @@ export class ManagerApprovalService {
   }
 
   private async recordManagerDecision(tx: Tx, input: { requestId: string; actorUserId: string; decision: ApprovalDecision; reason: string | null; fromStatus: RequestStatus; toStatus: RequestStatus; action: string; occurredAt: Date }) {
-    await tx.requestApproval.create({ data: { requestId: input.requestId, actorUserId: input.actorUserId, decision: input.decision, comment: input.reason, decidedAt: input.occurredAt } });
-    await tx.requestStatusHistory.create({ data: { requestId: input.requestId, actorType: ActorType.user, actorUserId: input.actorUserId, fromStatus: input.fromStatus, toStatus: input.toStatus, reason: input.reason, occurredAt: input.occurredAt } });
-    await tx.auditLog.create({ data: { actorType: ActorType.user, actorUserId: input.actorUserId, entityType: "request", entityId: input.requestId, action: input.action, beforeData: { status: input.fromStatus }, afterData: { status: input.toStatus, decision: input.decision, comment: input.reason }, occurredAt: input.occurredAt } });
+    const { requestId, actorUserId, decision, reason, fromStatus, toStatus, action, occurredAt } = input;
+    const transitions: Prisma.RequestStatusHistoryCreateManyInput[] = [{
+      requestId, actorType: ActorType.user, actorUserId, fromStatus, toStatus, reason, occurredAt,
+    }];
+    const events: Prisma.AuditLogCreateManyInput[] = [{
+      actorType: ActorType.user, actorUserId, entityType: "request", entityId: requestId, action,
+      beforeData: { status: fromStatus }, afterData: { status: toStatus, decision, comment: reason }, occurredAt,
+    }];
+    if (decision === ApprovalDecision.approved) {
+      transitions.push({ requestId, actorType: ActorType.system, actorUserId: null, fromStatus: RequestStatus.approved,
+        toStatus: RequestStatus.sent_to_warehouse, reason: "manager_approval_auto_handoff", occurredAt });
+      events.push({ actorType: ActorType.system, actorUserId: null, entityType: "request", entityId: requestId,
+        action: "request_sent_to_warehouse_automatically", beforeData: { status: RequestStatus.approved },
+        afterData: { status: RequestStatus.sent_to_warehouse, warehouseAvailableAt: occurredAt.toISOString() }, occurredAt });
+    }
+    // These writes need no result rows. Preserve the two distinct events on approval.
+    await tx.requestApproval.createMany({ data: [{ requestId, actorUserId, decision, comment: reason, decidedAt: occurredAt }] });
+    await tx.requestStatusHistory.createMany({ data: transitions });
+    await tx.auditLog.createMany({ data: events });
   }
 
-  async approve(userId: string, requestId: string, input: DecisionInput) {
+  async approve(userId: string, requestId: string, input: DecisionInput, minimal = false) {
     await this.assertScopedRequest(userId, requestId);
     return this.prisma.$transaction(async (tx) => {
       const request = await this.lockScopedPendingRequest(tx, userId, requestId, input.expectedRowVersion);
@@ -209,9 +225,8 @@ export class ManagerApprovalService {
       const comment = input.comment?.trim() || null;
       await this.recordManagerDecision(tx, { requestId, actorUserId: userId, decision: ApprovalDecision.approved, reason: comment, fromStatus: RequestStatus.pending_approval, toStatus: RequestStatus.approved, action: "manager_request_approved", occurredAt });
       await this.bumpLockedRequestVersion(tx, request, { fulfillmentKind: input.fulfillmentKind ?? "daily", status: RequestStatus.sent_to_warehouse, approvedAt: occurredAt, warehouseAvailableAt: occurredAt });
-      await tx.requestStatusHistory.create({ data: { requestId, actorType: ActorType.system, actorUserId: null, fromStatus: RequestStatus.approved, toStatus: RequestStatus.sent_to_warehouse, reason: "manager_approval_auto_handoff", occurredAt } });
-      await tx.auditLog.create({ data: { actorType: ActorType.system, actorUserId: null, entityType: "request", entityId: requestId, action: "request_sent_to_warehouse_automatically", beforeData: { status: RequestStatus.approved }, afterData: { status: RequestStatus.sent_to_warehouse, warehouseAvailableAt: occurredAt.toISOString() }, occurredAt } });
       await this.notifications.approvedAndWarehouseInTransaction(tx, requestId, occurredAt);
+      if (minimal) return { id: request.id, status: RequestStatus.sent_to_warehouse, rowVersion: request.rowVersion + 1 };
       return this.detailInTransaction(tx, requestId);
     }, { maxWait: 10_000, timeout: 60_000 });
   }

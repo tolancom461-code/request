@@ -219,13 +219,13 @@ export class RequisitionService {
         SELECT branch_id AS branchId, row_version AS rowVersion, status, submitted_at AS submittedAt
         FROM requests WHERE id = ${requestId} AND created_by_user_id = ${userId} FOR UPDATE`;
       if (!request) throw new NotFoundException("Request was not found.");
-      await this.branchScopes.assertAllowed(userId, request.branchId);
+      const scope = await this.branchScopes.scopeFor(userId, request.branchId);
       const changes = await saveCartBatch(tx, this.lines, userId, requestId, request, batch);
       const rowVersion = batch.expectedRowVersion + changes.length;
       if (submitKey) {
         // Save and hand off in the same transaction. Each line and the submission
         // retain their original keys for retries from a tab or the service worker.
-        await this.submissions.submitCartInTransaction(tx, requestId, userId, rowVersion, batch.status, submitKey);
+        await this.submissions.submitCartInTransaction(tx, requestId, userId, rowVersion, batch.status, submitKey, scope);
       }
       return { id: requestId, rowVersion, changes };
     }, { maxWait: 10_000, timeout: 60_000 });
@@ -316,8 +316,8 @@ export class RequisitionService {
 
   async submit(userId: string, requestId: string, expectedRowVersion?: number, operationId?: string) {
     if (operationId) {
-      await this.assertOwnedRequest(userId, requestId);
-      await this.submissions.submitFirstTime(requestId, userId, expectedRowVersion, operationId);
+      const scope = await this.branchScopes.scopeFor(userId);
+      await this.submissions.submitSavedCart(requestId, userId, expectedRowVersion, "draft", operationId, scope);
       return cartDetail(this.prisma, requestId, userId);
     }
     await this.submitDraft(userId, requestId, expectedRowVersion);
@@ -326,8 +326,8 @@ export class RequisitionService {
 
   async resubmit(userId: string, requestId: string, expectedRowVersion?: number, operationId?: string) {
     if (operationId) {
-      await this.assertOwnedRequest(userId, requestId);
-      await this.submissions.resubmitReturned(requestId, userId, expectedRowVersion, operationId);
+      const scope = await this.branchScopes.scopeFor(userId);
+      await this.submissions.submitSavedCart(requestId, userId, expectedRowVersion, "returned", operationId, scope);
       return cartDetail(this.prisma, requestId, userId);
     }
     const request = await this.assertOwnedRequest(userId, requestId);

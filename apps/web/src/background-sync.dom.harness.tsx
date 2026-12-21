@@ -117,6 +117,11 @@ describe("one-shot background sync", () => {
       work, {...work,key:other,created:2,resource:other,path:work.path.replace(id,other)}]);
     const key = pageKey(scope, detail.replace(id,other));
     await pages.put({json:"{}",time:Date.now()},key);
+    const inbox = "/api/v1/operations/inbox?history=0&page=1&q=";
+    const cached = { json: JSON.stringify({ orders: [{ id: other }] }), time: Date.now() };
+    await pages.put(cached, pageKey(scope, inbox));
+    await pages.put(cached, pageKey("another", inbox));
+    await pages.put({ ...cached, json: JSON.stringify({ orders: [{ id }] }) }, pageKey(scope, inbox + id));
     session();
     respond({},409);
     respond({success:true});
@@ -127,6 +132,9 @@ describe("one-shot background sync", () => {
     expect((init.headers as Headers).get("X-CSRF-Token")).toBe("ephemeral");
     expect(await pending.get(other)).toBeUndefined();
     expect(await pages.get(key)).toBeUndefined();
+    expect(await pages.get(pageKey(scope, inbox))).toBeUndefined();
+    expect(await pages.get(pageKey("another", inbox))).toBeTruthy();
+    expect(await pages.get(pageKey(scope, inbox + id))).toBeTruthy();
     expect((await pending.get("bad"))?.problem).toBe(400);
     expect((await pending.get(work.key))?.problem).toBe(409);
   });

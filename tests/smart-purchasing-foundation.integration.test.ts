@@ -244,7 +244,19 @@ it("SP-03 bypasses inspection for a monthly order and never assumes an unknown b
   const unknown=await batch(pending.id);
   await call(warehouse,"/operations/issue",{...input(unknown),action:"issue"},400);
   await call(warehouse,"/operations/warehouse",{...input(unknown),action:"buy",itemId:milk.itemId,quantity:"45"});
-  expect((await batch(pending.id)).groups[0]).toMatchObject({available:null,suggested:null,buy:"45"});
+  const manual = await batch(pending.id);
+  expect(manual.groups[0]).toMatchObject({available:null,suggested:null,buy:"45"});
+  await call(warehouse,"/operations/warehouse",{...input(manual),action:"defaults"});
+  const ready = await batch(pending.id);
+  const issue = {...input(ready),action:"issue"};
+  await call(warehouse,"/operations/issue",issue);
+  await call(warehouse,"/operations/issue",issue,409);
+  const sheets = await db.warehouseSheet.findMany({where:{runId:ready.id}});
+  expect(sheets).toHaveLength(1);
+  expect(sheets[0]?.snapshot).toEqual([expect.objectContaining({
+    requestId:pending.id,branchId,itemId:milk.itemId,quantity:"45",sheetLineId:expect.any(String),
+  })]);
+  expect(await db.purchaseReceipt.count({where:{itemId:milk.itemId}})).toBe(0);
 });
 
 it("SP-01 limits administrator photo writes to items of the selected branch and audits the actor", async () => {

@@ -223,18 +223,33 @@ describe("Phase 5 branch requisition workflow", () => {
     expect((await prisma.requestStatusHistory.count({ where: { requestId, fromStatus: RequestStatus.draft, toStatus: RequestStatus.pending_approval } }))).toBe(1);
   });
 
-  it("TC-P5-04 supports returned branch edit, snapshot refresh and atomic resubmission", async () => {
+  it.each([false, true])("TC-P5-04 supports returned branch edit, snapshot refresh and atomic resubmission (keyed: %s)", async keyed => {
     const created = await request(app.getHttpServer()).post(url("/requisitions")).set(mutate(ownerCookie, ownerCsrf)).send({ branchId });
     const requestId = created.body.id as string;
     const line = await request(app.getHttpServer()).post(url(`/requisitions/${requestId}/items`)).set(mutate(ownerCookie, ownerCsrf)).send({ branchItemId, itemUnitId, requestedQuantity: "1", expectedRowVersion: created.body.rowVersion });
-    const first = await request(app.getHttpServer()).post(url(`/requisitions/${requestId}/submit`)).set(mutate(ownerCookie, ownerCsrf)).send({ expectedRowVersion: line.body.rowVersion });
+    const submit = (action: string, version: number) => {
+      const headers = { ...mutate(ownerCookie, ownerCsrf), ...(keyed ? {
+        "X-Cart-Actor": ownerId, "X-Cart-Generation": "2", "X-Cart-Operation": crypto.randomUUID(),
+      } : {}) };
+      return () => request(app.getHttpServer()).post(url(`/requisitions/${requestId}/${action}`))
+        .set(headers).send({ expectedRowVersion: version });
+    };
+    const send = submit("submit", line.body.rowVersion);
+    const first = await send();
+    expect(first.status).toBe(201);
+    if (keyed) expect((await send()).body).toEqual(first.body);
     const initialSubmittedAt = first.body.submittedAt;
     await prisma.requestRecord.update({ where: { id: requestId }, data: { status: RequestStatus.returned } });
     const returned = await request(app.getHttpServer()).get(url(`/requisitions/${requestId}`)).set("Cookie", ownerCookie);
     const edited = await request(app.getHttpServer()).patch(url(`/requisitions/${requestId}/items/${returned.body.items[0].id}`)).set(mutate(ownerCookie, ownerCsrf)).send({ branchItemId, itemUnitId: otherUnitId, requestedQuantity: "4", expectedRowVersion: returned.body.rowVersion });
     expect(edited.status).toBe(200);
-    const resubmitted = await request(app.getHttpServer()).post(url(`/requisitions/${requestId}/resubmit`)).set(mutate(ownerCookie, ownerCsrf)).send({ expectedRowVersion: edited.body.rowVersion });
+    const again = submit("resubmit", edited.body.rowVersion);
+    const resubmitted = await again();
     expect(resubmitted.status).toBe(201);
+    if (keyed) {
+      expect((await again()).body).toEqual(resubmitted.body);
+      expect(await prisma.requestStatusHistory.count({ where: { requestId, toStatus: "pending_approval" } })).toBe(2);
+    }
     expect(resubmitted.body.status).toBe(RequestStatus.pending_approval);
     expect(resubmitted.body.submittedAt).toBe(initialSubmittedAt);
   });

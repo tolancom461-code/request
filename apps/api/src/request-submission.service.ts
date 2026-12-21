@@ -1,22 +1,53 @@
 import { cartReceipt } from "./cart-receipt.js";
-import { BadRequestException, ConflictException, Inject, Injectable, Optional } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import type { BranchScope } from "./security.js";
 import { ActorType, Prisma, RequestStatus } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
 import { RequestLinePreparationService } from "./request-line-preparation.service.js";
 import { NotificationService } from "./notification.service.js";
 
 type Transaction = Prisma.TransactionClient;
+type CartHeader = {
+  id: string; requestNumber: string; branchId: string; createdByUserId: string;
+  status: RequestStatus; submittedAt: Date | null; rowVersion: number;
+  code: string; nameAr: string; nameEn: string; nameUr: string | null;
+  receiptId: string | null; action: string; actorUserId: string | null; afterData: Prisma.JsonValue;
+};
+
+// A single read inside the transaction checks ownership and loads both the
+// notification header and the replay receipt, including on a lost response.
+async function cartHeader(tx: Transaction, requestId: string, actor: string, scope: BranchScope,
+  receipt: ReturnType<typeof cartReceipt>) {
+  const [row] = await tx.$queryRaw<CartHeader[]>`
+    SELECT r.id, r.request_number AS requestNumber, r.branch_id AS branchId,
+           r.created_by_user_id AS createdByUserId, r.status, r.submitted_at AS submittedAt,
+           r.row_version AS rowVersion, b.code, b.name_ar AS nameAr, b.name_en AS nameEn, b.name_ur AS nameUr,
+           a.id AS receiptId, a.action, a.actor_user_id AS actorUserId, a.after_data AS afterData
+    FROM requests r JOIN branches b ON b.id = r.branch_id
+    LEFT JOIN audit_logs a ON a.id = ${receipt.id}
+    WHERE r.id = ${requestId} AND r.created_by_user_id = ${actor}`;
+  if (!row) throw new NotFoundException("Request was not found.");
+  if (!scope.isSystemAdmin && !scope.branchIds.includes(row.branchId))
+    throw new ForbiddenException("The user is not authorized for this branch.");
+  const { id, requestNumber, branchId, createdByUserId, status, submittedAt, code, nameAr, nameEn, nameUr } = row;
+  return {
+    replay: !!receipt.verify(row.receiptId ? row : null),
+    request: { id, requestNumber, branchId, createdByUserId, status, submittedAt, rowVersion: Number(row.rowVersion),
+      branch: { id: branchId, code, nameAr, nameEn, nameUr } },
+  };
+}
 
 @Injectable()
 export class RequestSubmissionService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService, @Inject(RequestLinePreparationService) private readonly lines: RequestLinePreparationService, @Optional() @Inject(NotificationService) private readonly notifications?: NotificationService) {}
 
-  private async transition(tx: Transaction, input: { operationId?: string; requestId: string; actorUserId: string; expectedStatus: RequestStatus; expectedRowVersion?: number; action: string; preserveSubmittedAt: boolean }) {
-    const { operationId, requestId, action, expectedRowVersion, actorUserId } = input;
-    if (operationId && expectedRowVersion === undefined) throw new BadRequestException("Missing cart version.");
-    const receipt = operationId ? cartReceipt(actorUserId, operationId, { requestId, action, expectedRowVersion }) : null;
-    if (await receipt?.read(tx)) return tx.requestRecord.findUniqueOrThrow({ where: { id: requestId } });
-    const request = await tx.requestRecord.findUnique({
+  private async transition(tx: Transaction, input: { cart?: { operationId: string; scope: BranchScope }; requestId: string; actorUserId: string; expectedStatus: RequestStatus; expectedRowVersion?: number; action: string; preserveSubmittedAt: boolean }) {
+    const { cart, requestId, action, expectedRowVersion, actorUserId } = input;
+    if (cart && expectedRowVersion === undefined) throw new BadRequestException("Missing cart version.");
+    const receipt = cart ? cartReceipt(actorUserId, cart.operationId, { requestId, action, expectedRowVersion }) : null;
+    const header = cart && receipt ? await cartHeader(tx, requestId, actorUserId, cart.scope, receipt) : null;
+    if (header?.replay) return header.request;
+    const request = header?.request ?? await tx.requestRecord.findUnique({
       where: { id: input.requestId },
       include: { branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } } },
     });
@@ -53,23 +84,31 @@ export class RequestSubmissionService {
     return tx.requestRecord.findUniqueOrThrow({ where: { id: request.id } });
   }
 
-  submitCartInTransaction(tx: Transaction, requestId: string, actorUserId: string, expectedRowVersion: number,
-    expectedStatus: "draft" | "returned", operationId: string) {
+  submitCartInTransaction(tx: Transaction, requestId: string, actorUserId: string, expectedRowVersion: number | undefined,
+    expectedStatus: "draft" | "returned", operationId: string, scope: BranchScope) {
     const returned = expectedStatus === "returned";
-    return this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus, operationId,
+    return this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus, cart: { operationId, scope },
       action: returned ? "returned_request_resubmitted" : "first_submitted", preserveSubmittedAt: returned });
   }
 
-  async submitFirstTime(requestId: string, actorUserId: string, expectedRowVersion?: number, operationId?: string) {
+  submitSavedCart(requestId: string, actorUserId: string, expectedRowVersion: number | undefined,
+    status: "draft" | "returned", operationId: string, scope: BranchScope) {
     return this.prisma.$transaction(
-      (tx) => this.transition(tx, { operationId, requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.draft, action: "first_submitted", preserveSubmittedAt: false }),
+      tx => this.submitCartInTransaction(tx, requestId, actorUserId, expectedRowVersion, status, operationId, scope),
       { maxWait: 10_000, timeout: 60_000 },
     );
   }
 
-  async resubmitReturned(requestId: string, actorUserId: string, expectedRowVersion?: number, operationId?: string) {
+  async submitFirstTime(requestId: string, actorUserId: string, expectedRowVersion?: number) {
     return this.prisma.$transaction(
-      (tx) => this.transition(tx, { operationId, requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.returned, action: "returned_request_resubmitted", preserveSubmittedAt: true }),
+      (tx) => this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.draft, action: "first_submitted", preserveSubmittedAt: false }),
+      { maxWait: 10_000, timeout: 60_000 },
+    );
+  }
+
+  async resubmitReturned(requestId: string, actorUserId: string, expectedRowVersion?: number) {
+    return this.prisma.$transaction(
+      (tx) => this.transition(tx, { requestId, actorUserId, expectedRowVersion, expectedStatus: RequestStatus.returned, action: "returned_request_resubmitted", preserveSubmittedAt: true }),
       { maxWait: 10_000, timeout: 60_000 },
     );
   }
