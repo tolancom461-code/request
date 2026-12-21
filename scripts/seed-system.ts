@@ -24,7 +24,7 @@ const permissions = [
 ] as const;
 
 const rolePermissions: Record<string, string[]> = {
-  system_admin: permissions.map(([code]) => code).filter(code => code !== "item.photos.manage"),
+  system_admin: permissions.map(([code]) => code),
   restaurant_assistant: ["item.photos.manage"],
   branch_employee: ["profile.read", "branch.read", "request.submit"],
   branch_manager: ["profile.read", "branch.read", "request.manager.review", "request.review", "request.approve", "request.return", "request.reject", "reports.view", "reports.export"],

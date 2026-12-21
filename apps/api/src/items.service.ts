@@ -11,10 +11,14 @@ export type ItemInput = { sku: string; barcode?: string | null; categoryId: stri
 export type ItemUnitInput = { unitId: string; conversionFactorToBase: string; isBaseUnit?: boolean; status?: RecordStatus };
 export type BranchItemInput = { branchId: string; status?: RecordStatus };
 
-export const photoItemFilter = (branchId: string, actor: string) => ({
+export const photoItemFilter = (branchId: string, actor: string, allBranches = false) => ({
   ...requestableItem,
-  branchItems: {some:{branchId, status:"active", deletedAt:null,
-    branch:{status:"active", scopes:{some:{userId:actor}}}}},
+  branchItems: {
+    some: {
+      branchId, status: "active", deletedAt: null,
+      branch: { status: "active", ...(allBranches ? {} : { scopes: { some: { userId: actor } } }) },
+    },
+  },
 }) satisfies Prisma.ItemWhereInput;
 
 const txOptions = { maxWait: 10_000, timeout: 60_000 };
@@ -119,8 +123,8 @@ export class ItemsService {
     return { imageObjectKey: item.imageObjectKey, url: await this.storage.signedItemImageUrl(item.imageObjectKey) };
   }
 
-  async replaceImage(id: string, bytes: Uint8Array, contentType: string, size: number, actorUserId: string, operation?: {id:string;previous:string|null}, branchId?: string) {
-    const filter = branchId ? photoItemFilter(branchId, actorUserId) : {};
+  async replaceImage(id: string, bytes: Uint8Array, contentType: string, size: number, actorUserId: string, operation?: {id:string;previous:string|null}, branchId?: string, allPhotoBranches = false) {
+    const filter = branchId ? photoItemFilter(branchId, actorUserId, allPhotoBranches) : {};
     const before = await this.prisma.item.findUnique({ where: { id, ...filter }, select: { imageObjectKey: true } });
     if (!before) throw new NotFoundException("Item was not found.");
     const fingerprint = operation && createHash("sha256").update(JSON.stringify([actorUserId,id,operation.id,operation.previous,contentType])).update(bytes).digest("hex");

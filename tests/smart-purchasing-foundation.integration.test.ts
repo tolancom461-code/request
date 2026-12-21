@@ -1,0 +1,273 @@
+import { randomUUID } from "node:crypto";
+import argon2 from "argon2";
+import request from "supertest";
+import { PrismaClient } from "@prisma/client";
+import type { NestFastifyApplication } from "@nestjs/platform-fastify";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createApplication } from "../apps/api/src/main.js";
+import { secureMysqlUrl } from "../apps/api/src/config.js";
+import { StorageService } from "../apps/api/src/storage.service.js";
+import { resolveWorkspaceAccess, workspaceRoutes } from "../apps/web/src/workspace-access";
+
+// Synthetic actors and documents belong only to a disposable test target.
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/REQUEST_verify_[a-f0-9]{8}$/.test(new URL(url).pathname) ||
+    url !== process.env.DATABASE_URL || url !== process.env.APP_DATABASE_URL) {
+  throw new Error("An isolated verification database is required");
+}
+const db = new PrismaClient({ datasources: { db: { url: secureMysqlUrl(url) } } });
+const tag = randomUUID().slice(0, 8);
+const roles = ["system_admin", "branch_employee", "branch_manager", "warehouse_worker",
+  "warehouse_manager", "restaurant_assistant"] as const;
+type Role = typeof roles[number];
+type Session = { id: string; headers: Record<string,string>; permissions: string[]; ip: string };
+const sessions = {} as Record<Role, Session>;
+const prefix = "/api/v1";
+const employee = "branch_employee", manager = "branch_manager", worker = "warehouse_worker";
+const warehouse = "warehouse_manager", assistant = "restaurant_assistant", admin = "system_admin";
+let app: NestFastifyApplication;
+let branchId: string, other: string, inactive: string, supplierId: string, alternative: string;
+type Product = { itemId: string; branchItemId: string; unitId: string; packId: string };
+let potato: Product, milk: Product, oil: Product;
+
+async function call(role: Role, path: string, body?: object, expected = body ? 201 : 200, method: "POST"|"GET"|"PATCH" = body ? "POST" : "GET") {
+  const {headers, ip} = sessions[role];
+  const response = await app.inject({method, url: prefix + path, headers, remoteAddress: ip, payload: body});
+  expect(response.statusCode, role + " " + path + " " + response.statusCode).toBe(expected);
+  return response.json();
+}
+
+beforeAll(async () => {
+  const branch = (code: string, status: "active"|"inactive" = "active") =>
+    db.branch.create({data:{code:code+tag, nameAr:"فرع اختبار "+code, nameEn:"Test "+code, status}});
+  branchId = (await branch("SP1")).id;
+  other = (await branch("SP2")).id;
+  inactive = (await branch("SP3","inactive")).id;
+  const supplier = (code: string) => db.supplier.create({data:{supplierCode:code+tag, supplierName:"مورد اختبار "+code}});
+  supplierId = (await supplier("A")).id;
+  alternative = (await supplier("B")).id;
+  const category = await db.category.create({data:{code:tag,nameAr:"اختبار",nameEn:"Test"}});
+  async function product(code:string,name:string,unit:string,pack:string,factor:number) {
+    const item = await db.item.create({data:{sku:code+tag, nameAr:name, nameEn:code, nameUr:code,
+      categoryId:category.id, defaultSupplierId:supplierId}});
+    const itemId = item.id;
+    await db.itemSupplier.createMany({data:[supplierId,alternative].map(supplierId => ({itemId,supplierId}))});
+    const branchItemId = (await db.branchItem.create({data:{itemId,branchId}})).id;
+    async function addUnit(label:string, conversion:number, base:boolean) {
+      const u = await db.unit.create({data:{code:code+tag+(base?"B":"P"),nameAr:label,nameEn:label}});
+      return (await db.itemUnit.create({data:{itemId, unitId:u.id, conversionFactorToBase:conversion,
+        isBaseUnit:base, activeBaseItemId:base ? itemId : null}})).id;
+    }
+    return {itemId, branchItemId, unitId:await addUnit(unit,1,true), packId:await addUnit(pack,factor,false)};
+  }
+  potato = await product("potato","بطاطس","كجم","كيس",10);
+  milk = await product("milk","حليب","حبة","كرتون",24);
+  oil = await product("oil","زيت","تنكة","صندوق",4);
+  app = await createApplication();
+  await app.init();
+  await app.getHttpAdapter().getInstance().ready();
+  const password = randomUUID();
+  const passwordHash = await argon2.hash(password);
+  for (const [index, code] of roles.entries()) {
+    const role = await db.role.findUniqueOrThrow({where:{code}});
+    const user = await db.user.create({data:{username:`SP-${tag}-${index}`, passwordHash,
+      roles:{create:{roleId:role.id}}, ...(code === admin ? {} : {branchScopes:{create:{branchId}}})}});
+    const ip = "127.0.0." + (index+2);
+    const login = await app.inject({method:"POST",url:prefix+"/auth/login",remoteAddress:ip,payload:{username:user.username,password}});
+    expect(login.statusCode).toBe(201);
+    const {csrfToken, user: actor} = login.json();
+    sessions[code] = {id:user.id, permissions:actor.permissions, ip, headers:{
+      cookie:String(login.headers["set-cookie"]).split(";")[0], origin:"http://localhost:5173", "x-csrf-token":csrfToken,
+    }};
+  }
+}, 120000);
+
+afterAll(async () => {
+  await app?.close();
+  await db.$disconnect();
+});
+
+// Keep the expected access matrix independent of route metadata and seed grants.
+it("SP-01 checks every primary workspace against a live controller for six roles", async () => {
+  const endpoints: Record<string,string> = {
+    "#dashboard":"/reports/dashboard", "#/requisitions":"/requisitions",
+    "#/manager/requisitions":"/operations/inbox", "#/warehouse/inspection":"/operations/inspection",
+    "#/warehouse/requests":"/operations/warehouse", "#/reports":"/reports/filters",
+    "#/item-photos":"/item-photos/branches", "#/admin/items":"/admin/items",
+    "#/admin/audit":"/admin/audit-logs", "#/admin/user-activity":"/admin/users/"+sessions[admin].id+"/activity",
+    "#/admin/history":"/admin/history/summary",
+    ...Object.fromEntries(["branches","suppliers","units","categories","users","roles","document-numbering"]
+      .map(path => ["#/admin/"+path,"/admin/"+path])),
+  };
+  expect(workspaceRoutes.map(r=>r.path).sort()).toEqual(Object.keys(endpoints).sort());
+  const allowed: Record<Role,string[]> = {
+    system_admin:Object.keys(endpoints), branch_employee:["#/requisitions"],
+    branch_manager:["#dashboard","#/manager/requisitions","#/reports"],
+    warehouse_worker:["#/warehouse/inspection"],
+    warehouse_manager:["#dashboard","#/warehouse/requests","#/reports"],
+    restaurant_assistant:["#/item-photos"],
+  };
+  for (const role of roles) {
+    for (const [route,path] of Object.entries(endpoints)) {
+      const ok = allowed[role].includes(route);
+      expect(resolveWorkspaceAccess(route,sessions[role].permissions).path, role + route)
+        .toBe(ok ? route : allowed[role][0]);
+      await call(role,path,undefined,ok ? 200 : 403);
+    }
+  }
+}, 120000);
+
+it("SP-01 keeps active-branch checks for photo management without leaking the administrator scope", async () => {
+  const root="/item-photos/branches";
+  const ids = (rows: {id:string}[]) => rows.map(r=>r.id);
+  expect(ids(await call(assistant,root))).toEqual([branchId]);
+  const all = ids(await call(admin,root));
+  expect(all).toEqual(expect.arrayContaining([branchId,other]));
+  expect(all).not.toContain(inactive);
+  expect(ids((await call(admin,root+"/"+branchId)).items)).toContain(potato.itemId);
+  expect((await call(admin,root+"/"+other)).items).toHaveLength(0);
+  await call(admin,root+"/"+inactive,undefined,403);
+  await call(assistant,root+"/"+other,undefined,403);
+  await call(assistant,root+"/"+other+"/items/"+potato.itemId+"/image",{},403);
+  await call(worker,"/operations/issue",{},403);
+  await call(warehouse,"/operations/inspection",{},403);
+});
+
+async function submit(rows:{item:Product, quantity:string}[]) {
+  const initial=await call(employee,"/requisitions",{branchId});
+  const path="/requisitions/"+initial.id;
+  let version = initial.rowVersion;
+  for (const {item,quantity} of rows) {
+    const added=await call(employee,path+"/items",{branchItemId:item.branchItemId,itemUnitId:item.unitId,
+      requestedQuantity:quantity,expectedRowVersion:version});
+    version=added.rowVersion;
+  }
+  await call(employee,path+"/submit",{expectedRowVersion:version});
+  return call(manager,"/manager/requests/"+initial.id);
+}
+type Batch = {id:string|null,kind:string,revision:number,orders:{id:string,version:number}[],
+  groups:{itemId:string,buy:string|null,available:string|null,suggested:string|null}[]};
+async function batch(id: string, inspect = false) {
+  const result=await call(inspect?worker:warehouse,inspect?"/operations/inspection":"/operations/warehouse");
+  const found = (result.batches as Batch[]).find(b=>b.orders.some(o=>o.id===id));
+  expect(found).toBeDefined();
+  return found!;
+}
+const input = (b:Batch) => ({kind:b.kind,runId:b.id,revision:b.revision,
+  requests:b.orders.map(({id,version})=>({id,version}))});
+
+it("SP-02/03 simulates return, approval, stock count, pack edit and two supplier lists", async () => {
+  const pending=await submit([{item:potato,quantity:"255"},{item:milk,quantity:"72"},{item:oil,quantity:"4"}]);
+  const requestId = pending.id;
+  const review="/manager/requests/"+requestId;
+  const path="/requisitions/"+requestId;
+  const line = pending.items.find((l:{itemId:string})=>l.itemId===potato.itemId);
+  await call(manager,review+"/return",{expectedRowVersion:pending.rowVersion,reason:"مراجعة الكمية"});
+  const sentBack=await call(employee,path);
+  const changed=await call(employee,path+"/items/"+line.id,{
+    branchItemId:potato.branchItemId,itemUnitId:potato.unitId,requestedQuantity:"250",expectedRowVersion:sentBack.rowVersion,
+  },200,"PATCH");
+  await call(employee,path+"/resubmit",{expectedRowVersion:changed.rowVersion});
+  const again=await call(manager,review);
+  const modified=await call(manager,review+"/items/"+line.id,{
+    expectedRowVersion:again.rowVersion,itemUnitId:potato.unitId,requestedQuantity:"240",
+  },200,"PATCH");
+  await call(manager,review+"/approve",{fulfillmentKind:"daily",expectedRowVersion:modified.rowVersion});
+  const b=await batch(requestId,true);
+  const check = {...input(b),operationId:randomUUID(),counts:[
+    {itemId:potato.itemId,unitId:potato.unitId,quantity:"40",factor:"1"},
+    {itemId:milk.itemId,unitId:milk.unitId,quantity:"0",factor:"1"},
+    {itemId:oil.itemId,unitId:oil.unitId,quantity:"4",factor:"1"},
+  ]};
+  await call(worker,"/operations/inspection",{...check,counts:check.counts.slice(0,2)},400);
+  await call(worker,"/operations/inspection",{...check,counts:check.counts.map((c,i)=>i===1?{...c,quantity:""}:c)},400);
+  expect(await db.warehouseRun.findUnique({where:{id:check.operationId}})).toBeNull();
+  await call(worker,"/operations/inspection",check);
+  await call(worker,"/operations/inspection",check);
+  const inspected=await batch(requestId);
+  expect(inspected.groups.find(g=>g.itemId===milk.itemId)).toMatchObject({available:"0",buy:"72"});
+  const edit = {...input(inspected),action:"edit",lineId:line.id,unitId:potato.packId,quantity:"24"};
+  await call(warehouse,"/operations/warehouse",edit);
+  await call(warehouse,"/operations/warehouse",edit,409);
+  const adjusted=await batch(requestId);
+  expect(adjusted.groups.find(g=>g.itemId===potato.itemId)).toMatchObject({available:"40",buy:"200"});
+  const notices=await db.notification.findMany({where:{recipientUserId:sessions[manager].id,type:"warehouse.adjusted"}});
+  expect(notices).toHaveLength(1);
+  expect(notices[0].payload).toMatchObject({requestId, reason:expect.stringContaining("24 كيس")});
+  const submissions=await db.auditLog.findMany({where:{entityId:requestId,action:{in:["first_submitted","returned_request_resubmitted"]}}});
+  expect(submissions).toHaveLength(2);
+  for (const [action,qty] of [["first_submitted","255"],["returned_request_resubmitted","250"]]) {
+    expect(submissions.find(row=>row.action===action)?.afterData).toMatchObject({
+      branchId, submissionVersion:expect.any(Number), submittedOnThisAttempt:expect.any(String),
+      snapshots:expect.arrayContaining([expect.objectContaining({id:line.id,snapshot:expect.objectContaining({
+        requestedQuantity:qty,itemIdSnapshot:potato.itemId,itemUnitIdSnapshot:potato.unitId,
+      })})]),
+    });
+  }
+  expect((await db.requestItem.findUniqueOrThrow({where:{id:line.id}})).requestedQuantity.toFixed()).toBe("240");
+  const allocation = {...input(adjusted),action:"assign",requestId:null,itemId:potato.itemId,basis:"last",
+    shares:[{supplierId,quantity:"120"},{supplierId:alternative,quantity:"80"}]};
+  await call(warehouse,"/operations/warehouse",allocation);
+  await call(warehouse,"/operations/warehouse",{...input(await batch(requestId)),action:"defaults"});
+  const issue={...input(await batch(requestId)),action:"issue"};
+  await call(warehouse,"/operations/issue",issue);
+  await call(warehouse,"/operations/issue",issue,409);
+  const sheets=await db.warehouseSheet.findMany({where:{runId:check.operationId}});
+  expect(sheets).toHaveLength(2);
+  const issued=sheets.flatMap(s=>{
+    expect(s.number).toMatch(/^Pur-\d{4}-\d{4,}$/);
+    const rows=s.snapshot as Array<Record<string,string>>;
+    expect(rows.every(r=>r.supplierId===s.supplierId)).toBe(true);
+    return rows;
+  });
+  expect(issued).toHaveLength(3);
+  expect(new Set(issued.map(r=>r.sheetLineId)).size).toBe(3);
+  expect(issued.every(r=>r.sheetLineId && r.requestId===requestId && r.branchId===branchId && r.factor==="1")).toBe(true);
+  const split=issued.filter(r=>r.requestItemId===line.id);
+  expect(split.map(r=>r.quantity).sort()).toEqual(["120","80"]);
+  expect(split.every(r=>r.itemUnitId===potato.unitId)).toBe(true);
+  expect(issued.find(r=>r.itemId===milk.itemId)?.quantity).toBe("72");
+  expect(await db.purchaseReceipt.count({where:{itemId:{in:[potato.itemId,milk.itemId,oil.itemId]}}})).toBe(0);
+},120000);
+
+it("SP-03 bypasses inspection for a monthly order and never assumes an unknown balance is zero", async () => {
+  const pending=await submit([{item:milk,quantity:"72"}]);
+  await call(manager,"/manager/requests/"+pending.id+"/approve",{
+    fulfillmentKind:"monthly",expectedRowVersion:pending.rowVersion,
+  });
+  const inspection=await call(worker,"/operations/inspection");
+  expect(inspection.batches).toHaveLength(0);
+  const monthly=await batch(pending.id);
+  expect(monthly.kind).toBe("monthly");
+  expect(monthly.groups[0]).toMatchObject({available:null,suggested:null,buy:null});
+  await call(warehouse,"/operations/warehouse",{...input(monthly),action:"defaults"});
+  const unknown=await batch(pending.id);
+  await call(warehouse,"/operations/issue",{...input(unknown),action:"issue"},400);
+  await call(warehouse,"/operations/warehouse",{...input(unknown),action:"buy",itemId:milk.itemId,quantity:"45"});
+  expect((await batch(pending.id)).groups[0]).toMatchObject({available:null,suggested:null,buy:"45"});
+});
+
+it("SP-01 limits administrator photo writes to items of the selected branch and audits the actor", async () => {
+  const key = "test/" + tag + ".webp";
+  const store = vi.spyOn(app.get(StorageService), "putItemImage").mockResolvedValue(key);
+  const upload = (branch: string) => request(app.getHttpServer())
+    .post(prefix + "/item-photos/branches/" + branch + "/items/" + potato.itemId + "/image")
+    .set(sessions[admin].headers)
+    .set("x-rom-image-operation", randomUUID())
+    .set("x-rom-image-base", "-")
+    .attach("file", Buffer.from("fixture for storage stub"), {filename:"test.png", contentType:"image/png"});
+  try {
+    expect((await upload(other)).status).toBe(404);
+    expect(store).not.toHaveBeenCalled();
+    expect((await upload(branchId)).status).toBe(201);
+    expect((await upload(branchId)).status).toBe(409);
+    expect(store).toHaveBeenCalledTimes(1);
+    const log = await db.auditLog.findFirstOrThrow({where:{
+      entityId:potato.itemId, actorUserId:sessions[admin].id, action:"image_replaced",
+    }});
+    expect(log.afterData).toMatchObject({branchId});
+  } finally {
+    store.mockRestore();
+    await db.item.updateMany({where:{id:potato.itemId,imageObjectKey:key},data:{imageObjectKey:null}});
+  }
+});

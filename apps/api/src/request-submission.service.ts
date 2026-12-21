@@ -43,6 +43,7 @@ export class RequestSubmissionService {
       beforeData: { status: input.expectedStatus, submittedAt: request.submittedAt?.toISOString() ?? null,
         snapshots: snapshotChanges.map(change => ({ id: change.id, snapshot: change.before })) },
       afterData: { status: RequestStatus.pending_approval, submittedAt: submittedAt.toISOString(),
+        branchId: request.branchId, submissionVersion: request.rowVersion + 1, submittedOnThisAttempt: occurredAt.toISOString(),
         snapshots: snapshotChanges.map(change => ({ id: change.id, snapshot: change.after })) },
     }];
     if (receipt) audits.push(receipt.record({ requestId, rowVersion: request.rowVersion + 1, lineId: null, firstLineSaved: false }));

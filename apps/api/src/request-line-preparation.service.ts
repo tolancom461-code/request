@@ -113,6 +113,8 @@ export class RequestLinePreparationService {
     const changes: Array<{ id: string; before: Record<string, string>; after: Record<string, string> }> = [];
     for (const line of activeLines) {
       const before = {
+        itemIdSnapshot: line.itemIdSnapshot,
+        requestedQuantity: line.requestedQuantity.toFixed(),
         branchItemIdSnapshot: line.branchItemIdSnapshot,
         itemUnitIdSnapshot: line.itemUnitIdSnapshot,
         supplierIdSnapshot: line.supplierIdSnapshot,
@@ -135,6 +137,8 @@ export class RequestLinePreparationService {
         id: line.id,
         before,
         after: {
+          itemIdSnapshot: snapshot.itemIdSnapshot,
+          requestedQuantity: snapshot.requestedQuantity.toFixed(),
           branchItemIdSnapshot: snapshot.branchItemIdSnapshot,
           itemUnitIdSnapshot: snapshot.itemUnitIdSnapshot,
           supplierIdSnapshot: snapshot.supplierIdSnapshot,

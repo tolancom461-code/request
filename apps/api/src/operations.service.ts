@@ -419,6 +419,7 @@ export class OperationsService {
           );
           for (const g of groups) {
             if (g.buy === null) throw new BadRequestException("Missing purchase quantity.");
+            const base = units.find(u => u.itemId === g.itemId && u.isBaseUnit)!;
             for (const part of g.parts) {
               const a = state.allocation[part.lineId];
               if (!+part.buy) continue;
@@ -430,12 +431,22 @@ export class OperationsService {
                 const request = rows.find(r => r.id === part.requestId)!;
                 const list = sheets.get(s.supplierId) ?? [];
                 list.push({
+                  // One issued row per supplier share. Historical snapshots stay untouched.
+                  sheetLineId: randomUUID(),
+                  requestId: request.id,
+                  requestItemId: part.lineId,
+                  branchId: request.branch.id,
+                  supplierId: s.supplierId,
+                  itemUnitId: base.id,
+                  unitId: base.unitId,
+                  factor: base.conversionFactorToBase.toFixed(),
+                  basis: a.basis,
                   request: request.requestNumber,
                   branch: request.branch.nameAr,
                   sku: item(g.itemId).sku,
                   itemId: g.itemId,
                   name: item(g.itemId).nameAr,
-                  unit: units.find(u => u.itemId === g.itemId && u.isBaseUnit)!.unit.nameAr,
+                  unit: base.unit.nameAr,
                   quantity: s.quantity,
                   supplier: price.name,
                   cost: price[a.basis] ?? price.reference,

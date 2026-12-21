@@ -1,0 +1,646 @@
+# قاموس بيانات روم
+
+[فهرس التوثيق](README.md) · [البنية التقنية](ARCHITECTURE_AR.md) · [الصلاحيات](ACCESS_AR.md)
+
+يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-21.
+
+## كيف أتتبّع عملية؟
+
+| السؤال | مسار المعلومة | ما يجب الانتباه إليه |
+| --- | --- | --- |
+| لماذا يرى المستخدم هذا الفرع؟ | `users` ← `user_roles` ← `roles` ← `role_permissions` ← `permissions`. يصل `user_branch_scopes` الحساب بالفروع، ويحفظ `server_sessions` معلومات الجلسات عند استخدامه | الإسناد وحده لا يمنح صلاحية الإجراء. راجع شروط الدور والخدمة |
+| من أين تأتي شاشة الفرع؟ | `branches` و`branch_pos_settings` للهوية والترتيب. `branch_items` يربط الفرع بالصنف في `items`، والتصنيف في `categories` | الصنف المشترك بين فرعين له بطاقة واحدة وروابط مستقلة |
+| ما وحدة الصنف ومورّده؟ | `item_units` يربط `items` بـ`units` ويحفظ معامل التحويل. `item_suppliers` يربط الأصناف بـ`suppliers`، والافتراضي في `items.default_supplier_id` | لا تجمع كميات أو تقارن أسعار وحدات مختلفة دون تحويل موثوق |
+| ما رقم الطلب ومن وافق عليه؟ | ابحث عن `requests.request_number` ثم اتبع معرفه في `request_items` و`request_approvals` و`request_status_history`. راجع `audit_logs` للأثر و`notifications` للتنبيهات | عدّاد `document_number_sequences` مستقل لكل بادئة وسنة. يتولّى `row_version` كشف التعديلات المتزامنة وفق الخدمة |
+| كيف أجمع الطلبات الصادرة للمورد؟ | `requests.warehouse_run_id` يشير إلى `warehouse_runs`، و`warehouse_sheets.run_id` يجمع قوائم الموردين لتلك الدفعة | تحفظ الدفعة الحالة في `state` وتحفظ القائمة نسخة الإصدار في `snapshot`. يتفرد رقم القائمة ولا تتكرر قائمة المورد داخل الدفعة |
+| كيف كان يُسجّل الشراء؟ | `purchase_plans` لخطة طلب واحد. `purchase_allocations` لتوزيع البنود و`purchase_sheets` للقوائم و`purchase_receipts` للمشتريات المرتبطة بالتوزيع. `opening_purchases` لسجل الافتتاح | لا تربط إيصالًا بقائمة `warehouse_sheets` بمجرد تشابه رقم أو مورد |
+| كيف أرجع إلى ملف الاستيراد؟ | `historical_import_batches` للملف، و`historical_import_rows` للصف الأصلي والمعالجة. `historical_documents` للمستند و`historical_document_lines` لبنوده، و`historical_entities` لهويات المصدر | يحفظ المصدر النوع والنظام والرقم معًا. معرّف الكيان التاريخي لا يكفي وحده لتحديد معرّف الصنف التشغيلي |
+
+## تتبّع التقديم والإصدار من SP-001
+
+| الموضع | البيانات المحفوظة في السجلات الجديدة |
+| --- | --- |
+| `audit_logs.after_data` عند `first_submitted` و`returned_request_resubmitted` | `branchId` و`submissionVersion` و`submittedOnThisAttempt`. لكل بند في `snapshots` معرّف السطر، وداخل `snapshot` معرّف الصنف و`requestedQuantity` ومعرّف وحدة الصنف ومعاملها وكمية الأساس والمورد |
+| `warehouse_runs.state` | الرصيد المفحوص وتعديلات البنود وكميات الشراء اليدوية والتوزيع. تعديل المستودع لا يكتب فوق بند الاعتماد |
+| `warehouse_sheets.snapshot` | معرّف `sheetLineId` لكل سطر، و`requestId` و`requestItemId` و`branchId` و`itemId` و`supplierId` و`itemUnitId` و`unitId` و`factor` و`basis` مع بيانات العرض والكمية والتكلفة التقديرية عند الإصدار |
+
+هذه مفاتيح داخل JSON. لا تفرض القاعدة مفاتيح خارجية على محتوى JSON. تقبل القراءة غيابها في السجلات السابقة. يضمن [ترحيل SP-001](../prisma/migrations/20261221120000_smart_purchasing_foundation/migration.sql) وجود صلاحية الصور ومنحها لمدير النظام. كانت الصلاحية موجودة في قاعدة التشغيل، فأُضيف رابط واحد في `role_permissions` وسُجل الترحيل في `_prisma_migrations` دون تغيير هيكل الجداول أو إعادة كتابة المستندات. يبدأ حفظ المفاتيح الجديدة عند نشر كود التطبيق.
+
+## صيانة القاموس
+
+حدّث شرح المسار هنا مع أي تغيير دلالي. يُولّد التفصيل أدناه من تعريفات المشروع وملفات الترحيل. العمود الأول يحمل الاسم الفعلي، ويليه اسم حقل Prisma ونوعه. تشير `?` إلى قبول قيمة فارغة، و`@id` إلى مفتاح رئيسي و`@unique` إلى قيد فريد. تظهر القيود المركبة والفهارس بأسماء حقول النموذج. يعرض بند العلاقة المفتاح في جهة التخزين، مع الحقول المرجعية وسياسة الحذف المصرّح بها.
+
+<!-- schema:start -->
+## تفصيل المخطط
+
+35 جدولًا · 266 عمودًا · 61 علاقة · 7 مجموعات قيم · 14 ترحيلًا في المشروع
+
+### ملفات الترحيل
+
+- [20260824090000_canonical_phase2a_tidb_baseline](../prisma/migrations/20260824090000_canonical_phase2a_tidb_baseline/migration.sql)
+- [20260824170000_add_server_sessions_fallback](../prisma/migrations/20260824170000_add_server_sessions_fallback/migration.sql)
+- [20260929174500_optional_email_username_login](../prisma/migrations/20260929174500_optional_email_username_login/migration.sql)
+- [20261123090000_item_setup_supplier](../prisma/migrations/20261123090000_item_setup_supplier/migration.sql)
+- [20261123110000_unify_item_supplier](../prisma/migrations/20261123110000_unify_item_supplier/migration.sql)
+- [20261123160000_central_document_numbering](../prisma/migrations/20261123160000_central_document_numbering/migration.sql)
+- [20261124153000_purchase_workflow](../prisma/migrations/20261124153000_purchase_workflow/migration.sql)
+- [20261124160000_opening_purchases](../prisma/migrations/20261124160000_opening_purchases/migration.sql)
+- [20261130160000_historical_records](../prisma/migrations/20261130160000_historical_records/migration.sql)
+- [20261215160000_branch_pos_settings](../prisma/migrations/20261215160000_branch_pos_settings/migration.sql)
+- [20261215180000_branch_urdu_name](../prisma/migrations/20261215180000_branch_urdu_name/migration.sql)
+- [20261215210000_supplier_reference_cost](../prisma/migrations/20261215210000_supplier_reference_cost/migration.sql)
+- [20261219120000_operations_center](../prisma/migrations/20261219120000_operations_center/migration.sql)
+- [20261221120000_smart_purchasing_foundation](../prisma/migrations/20261221120000_smart_purchasing_foundation/migration.sql)
+
+### القيم المتاحة
+
+- `RecordStatus` ← `active`، `inactive`
+- `RequestStatus` ← `draft`، `pending_approval`، `returned`، `rejected`، `approved`، `sent_to_warehouse`، `preparing`، `ready`، `dispatched`، `completed`
+- `RequestLineStatus` ← `active`، `excluded`
+- `ActorType` ← `user`، `system`
+- `ApprovalDecision` ← `approved`، `returned`، `rejected`
+- `PurchasePlanStatus` ← `draft`، `issued`
+- `PurchaseCostBasis` ← `last`، `average`
+
+### users · User
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `username` | `username` | `String` | `@unique @db.VarChar(100)` |
+| `email` | `email` | `String?` | `@unique @db.VarChar(320)` |
+| `password_hash` | `passwordHash` | `String?` | `@db.VarChar(255)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
+| `deleted_at` | `deletedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+### roles · Role
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `code` | `code` | `String` | `@unique @db.VarChar(100)` |
+| `name` | `name` | `String` | `@db.VarChar(150)` |
+| `description` | `description` | `String?` | `@db.VarChar(500)` |
+
+### permissions · Permission
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `code` | `code` | `String` | `@unique @db.VarChar(120)` |
+| `name` | `name` | `String` | `@db.VarChar(150)` |
+| `description` | `description` | `String?` | `@db.VarChar(500)` |
+
+### user_roles · UserRole
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `user_id` | `userId` | `String` | `@db.Char(36)` |
+| `role_id` | `roleId` | `String` | `@db.Char(36)` |
+
+`@@id([userId, roleId])` · `@@index([roleId])`
+
+- `user` ← `users` · `@relation(fields: [userId], references: [id], onDelete: Cascade)`
+- `role` ← `roles` · `@relation(fields: [roleId], references: [id], onDelete: Cascade)`
+
+### role_permissions · RolePermission
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `role_id` | `roleId` | `String` | `@db.Char(36)` |
+| `permission_id` | `permissionId` | `String` | `@db.Char(36)` |
+
+`@@id([roleId, permissionId])` · `@@index([permissionId])`
+
+- `role` ← `roles` · `@relation(fields: [roleId], references: [id], onDelete: Cascade)`
+- `permission` ← `permissions` · `@relation(fields: [permissionId], references: [id], onDelete: Cascade)`
+
+### branch_pos_settings · BranchPosSettings
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `branch_id` | `branchId` | `String` | `@id @db.Char(36)` |
+| `logo_data_url` | `logoDataUrl` | `String?` | `@db.MediumText` |
+| `category_order` | `categoryOrder` | `Json` | — |
+| `revision` | `revision` | `Int` | `@default(1)` |
+
+- `branch` ← `branches` · `@relation(fields: [branchId], references: [id], onDelete: Cascade)`
+
+### branches · Branch
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `code` | `code` | `String` | `@unique @db.VarChar(50)` |
+| `name_ar` | `nameAr` | `String` | `@db.VarChar(200)` |
+| `name_en` | `nameEn` | `String` | `@db.VarChar(200)` |
+| `name_ur` | `nameUr` | `String?` | `@db.VarChar(200)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
+
+### user_branch_scopes · UserBranchScope
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `user_id` | `userId` | `String` | `@db.Char(36)` |
+| `branch_id` | `branchId` | `String` | `@db.Char(36)` |
+
+`@@id([userId, branchId])` · `@@index([branchId])`
+
+- `user` ← `users` · `@relation(fields: [userId], references: [id], onDelete: Cascade)`
+- `branch` ← `branches` · `@relation(fields: [branchId], references: [id], onDelete: Cascade)`
+
+### suppliers · Supplier
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `supplier_code` | `supplierCode` | `String` | `@unique @db.VarChar(80)` |
+| `supplier_name` | `supplierName` | `String` | `@db.VarChar(200)` |
+| `tax_number` | `taxNumber` | `String?` | `@unique @db.VarChar(100)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+| `deleted_at` | `deletedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+### units · Unit
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `code` | `code` | `String` | `@unique @db.VarChar(40)` |
+| `name_ar` | `nameAr` | `String` | `@db.VarChar(100)` |
+| `name_en` | `nameEn` | `String?` | `@db.VarChar(100)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+
+### categories · Category
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `name_ur` | `nameUr` | `String?` | `@db.VarChar(200)` |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `code` | `code` | `String` | `@unique @db.VarChar(50)` |
+| `name_ar` | `nameAr` | `String` | `@db.VarChar(200)` |
+| `name_en` | `nameEn` | `String?` | `@db.VarChar(200)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+| `deleted_at` | `deletedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+### items · Item
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `sku` | `sku` | `String` | `@unique @db.VarChar(80)` |
+| `barcode` | `barcode` | `String?` | `@unique @db.VarChar(120)` |
+| `category_id` | `categoryId` | `String` | `@db.Char(36)` |
+| `name_ar` | `nameAr` | `String` | `@db.VarChar(250)` |
+| `name_en` | `nameEn` | `String?` | `@db.VarChar(250)` |
+| `name_ur` | `nameUr` | `String?` | `@db.VarChar(250)` |
+| `image_object_key` | `imageObjectKey` | `String?` | `@db.VarChar(500)` |
+| `default_supplier_id` | `defaultSupplierId` | `String?` | `@db.Char(36)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+| `deleted_at` | `deletedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+`@@index([categoryId])` · `@@index([defaultSupplierId])`
+
+- `category` ← `categories` · `@relation(fields: [categoryId], references: [id], onDelete: Restrict)`
+- `defaultSupplier` ← `suppliers` · `@relation("ItemDefaultSupplier", fields: [defaultSupplierId], references: [id], onDelete: Restrict)`
+
+### item_suppliers · ItemSupplier
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `reference_cost` | `referenceCost` | `Decimal?` | `@db.Decimal(24, 12)` |
+| `reference_unit_id` | `referenceUnitId` | `String?` | `@db.Char(36)` |
+| `reference_source` | `referenceSource` | `String?` | `@db.VarChar(500)` |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+
+`@@id([itemId, supplierId])` · `@@index([supplierId])`
+
+- `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Restrict)`
+
+### item_units · ItemUnit
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `unit_id` | `unitId` | `String` | `@db.Char(36)` |
+| `conversion_factor_to_base` | `conversionFactorToBase` | `Decimal` | `@db.Decimal(18, 6)` |
+| `is_base_unit` | `isBaseUnit` | `Boolean` | `@default(false)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+| `active_base_item_id` | `activeBaseItemId` | `String?` | `@unique @db.Char(36)` |
+
+`@@unique([itemId, unitId])` · `@@index([itemId, status])` · `@@index([unitId])`
+
+- `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Restrict)`
+- `unit` ← `units` · `@relation(fields: [unitId], references: [id], onDelete: Restrict)`
+
+### branch_items · BranchItem
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `branch_id` | `branchId` | `String` | `@db.Char(36)` |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `status` | `status` | `RecordStatus` | `@default(active)` |
+| `deleted_at` | `deletedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+`@@unique([branchId, itemId])` · `@@index([itemId])`
+
+- `branch` ← `branches` · `@relation(fields: [branchId], references: [id], onDelete: Restrict)`
+- `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Restrict)`
+
+### warehouse_runs · WarehouseRun
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `kind` | `kind` | `String` | `@db.VarChar(12)` |
+| `revision` | `revision` | `Int` | `@default(1)` |
+| `state` | `state` | `Json` | — |
+| `created_by_user_id` | `createdByUserId` | `String` | `@db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `issued_at` | `issuedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+`@@index([kind,issuedAt])` · `@@index([createdByUserId])`
+
+- `createdBy` ← `users` · `@relation(fields:[createdByUserId],references:[id],onDelete:Restrict)`
+
+### warehouse_sheets · WarehouseSheet
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `run_id` | `runId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `number` | `number` | `String` | `@unique @db.VarChar(80)` |
+| `snapshot` | `snapshot` | `Json` | — |
+
+`@@unique([runId,supplierId])` · `@@index([supplierId])`
+
+- `run` ← `warehouse_runs` · `@relation(fields:[runId],references:[id],onDelete:Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
+
+### requests · RequestRecord
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `fulfillment_kind` | `fulfillmentKind` | `String?` | `@db.VarChar(12)` |
+| `warehouse_run_id` | `warehouseRunId` | `String?` | `@db.Char(36)` |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `request_number` | `requestNumber` | `String` | `@unique @db.VarChar(80)` |
+| `branch_id` | `branchId` | `String` | `@db.Char(36)` |
+| `created_by_user_id` | `createdByUserId` | `String` | `@db.Char(36)` |
+| `status` | `status` | `RequestStatus` | `@default(draft)` |
+| `row_version` | `rowVersion` | `Int` | `@default(1)` |
+| `submitted_at` | `submittedAt` | `DateTime?` | `@db.DateTime(3)` |
+| `approved_at` | `approvedAt` | `DateTime?` | `@db.DateTime(3)` |
+| `warehouse_available_at` | `warehouseAvailableAt` | `DateTime?` | `@db.DateTime(3)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
+
+`@@index([warehouseRunId])` · `@@index([fulfillmentKind,status])` · `@@index([branchId, status])` · `@@index([createdByUserId, status])`
+
+- `warehouseRun` ← `warehouse_runs` · `@relation(fields:[warehouseRunId], references:[id],onDelete:Restrict)`
+- `branch` ← `branches` · `@relation(fields: [branchId], references: [id], onDelete: Restrict)`
+- `createdBy` ← `users` · `@relation("RequestCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)`
+
+### request_items · RequestItem
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `request_id` | `requestId` | `String` | `@db.Char(36)` |
+| `branch_item_id_snapshot` | `branchItemIdSnapshot` | `String` | `@db.Char(36)` |
+| `item_id_snapshot` | `itemIdSnapshot` | `String` | `@db.Char(36)` |
+| `item_unit_id_snapshot` | `itemUnitIdSnapshot` | `String` | `@db.Char(36)` |
+| `supplier_id_snapshot` | `supplierIdSnapshot` | `String` | `@db.Char(36)` |
+| `supplier_code_snapshot` | `supplierCodeSnapshot` | `String` | `@db.VarChar(80)` |
+| `supplier_name_snapshot` | `supplierNameSnapshot` | `String` | `@db.VarChar(200)` |
+| `requested_quantity` | `requestedQuantity` | `Decimal` | `@db.Decimal(18, 6)` |
+| `conversion_factor_snapshot` | `conversionFactorSnapshot` | `Decimal` | `@db.Decimal(18, 6)` |
+| `base_quantity_snapshot` | `baseQuantitySnapshot` | `Decimal` | `@db.Decimal(18, 6)` |
+| `line_status` | `lineStatus` | `RequestLineStatus` | `@default(active)` |
+| `added_after_first_submission` | `addedAfterFirstSubmission` | `Boolean` | `@default(false)` |
+| `added_by_user_id` | `addedByUserId` | `String?` | `@db.Char(36)` |
+| `added_at` | `addedAt` | `DateTime?` | `@db.DateTime(3)` |
+| `removed_by_user_id` | `removedByUserId` | `String?` | `@db.Char(36)` |
+| `removed_at` | `removedAt` | `DateTime?` | `@db.DateTime(3)` |
+| `removal_reason` | `removalReason` | `String?` | `@db.VarChar(500)` |
+
+`@@index([requestId, lineStatus])` · `@@index([branchItemIdSnapshot])` · `@@index([itemIdSnapshot])` · `@@index([itemUnitIdSnapshot])` · `@@index([supplierIdSnapshot])` · `@@index([addedByUserId])` · `@@index([removedByUserId])`
+
+- `request` ← `requests` · `@relation(fields: [requestId], references: [id], onDelete: Restrict)`
+- `branchItemSnapshot` ← `branch_items` · `@relation("RequestItemBranchItemSnapshot", fields: [branchItemIdSnapshot], references: [id], onDelete: Restrict)`
+- `itemSnapshot` ← `items` · `@relation("RequestItemItemSnapshot", fields: [itemIdSnapshot], references: [id], onDelete: Restrict)`
+- `itemUnitSnapshot` ← `item_units` · `@relation("RequestItemUnitSnapshot", fields: [itemUnitIdSnapshot], references: [id], onDelete: Restrict)`
+- `supplierSnapshot` ← `suppliers` · `@relation("RequestItemSupplierSnapshot", fields: [supplierIdSnapshot], references: [id], onDelete: Restrict)`
+- `addedBy` ← `users` · `@relation("RequestItemAddedBy", fields: [addedByUserId], references: [id], onDelete: SetNull)`
+- `removedBy` ← `users` · `@relation("RequestItemRemovedBy", fields: [removedByUserId], references: [id], onDelete: SetNull)`
+
+### request_approvals · RequestApproval
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `request_id` | `requestId` | `String` | `@db.Char(36)` |
+| `actor_user_id` | `actorUserId` | `String` | `@db.Char(36)` |
+| `decision` | `decision` | `ApprovalDecision` | — |
+| `comment` | `comment` | `String?` | `@db.VarChar(1000)` |
+| `decided_at` | `decidedAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([requestId, decidedAt])` · `@@index([actorUserId])`
+
+- `request` ← `requests` · `@relation(fields: [requestId], references: [id], onDelete: Restrict)`
+- `actor` ← `users` · `@relation("ApprovalActor", fields: [actorUserId], references: [id], onDelete: Restrict)`
+
+### request_status_history · RequestStatusHistory
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `request_id` | `requestId` | `String` | `@db.Char(36)` |
+| `actor_type` | `actorType` | `ActorType` | — |
+| `actor_user_id` | `actorUserId` | `String?` | `@db.Char(36)` |
+| `from_status` | `fromStatus` | `RequestStatus?` | — |
+| `to_status` | `toStatus` | `RequestStatus` | — |
+| `reason` | `reason` | `String?` | `@db.VarChar(1000)` |
+| `occurred_at` | `occurredAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([requestId, occurredAt])` · `@@index([actorUserId])`
+
+- `request` ← `requests` · `@relation(fields: [requestId], references: [id], onDelete: Restrict)`
+- `actorUser` ← `users` · `@relation("StatusHistoryUserActor", fields: [actorUserId], references: [id], onDelete: SetNull)`
+
+### audit_logs · AuditLog
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `actor_type` | `actorType` | `ActorType` | — |
+| `actor_user_id` | `actorUserId` | `String?` | `@db.Char(36)` |
+| `entity_type` | `entityType` | `String` | `@db.VarChar(100)` |
+| `entity_id` | `entityId` | `String` | `@db.Char(36)` |
+| `action` | `action` | `String` | `@db.VarChar(120)` |
+| `before_data` | `beforeData` | `Json?` | — |
+| `after_data` | `afterData` | `Json?` | — |
+| `occurred_at` | `occurredAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([entityType, entityId, occurredAt])` · `@@index([actorUserId])`
+
+- `actorUser` ← `users` · `@relation("AuditUserActor", fields: [actorUserId], references: [id], onDelete: SetNull)`
+
+### notifications · Notification
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `recipient_user_id` | `recipientUserId` | `String` | `@db.Char(36)` |
+| `type` | `type` | `String` | `@db.VarChar(120)` |
+| `payload` | `payload` | `Json` | — |
+| `read_at` | `readAt` | `DateTime?` | `@db.DateTime(3)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([recipientUserId, readAt])`
+
+- `recipient` ← `users` · `@relation(fields: [recipientUserId], references: [id], onDelete: Restrict)`
+
+### server_sessions · ServerSession
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @db.Char(36)` |
+| `user_id` | `userId` | `String` | `@db.Char(36)` |
+| `csrf_token` | `csrfToken` | `String` | `@db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@db.DateTime(3)` |
+| `last_seen_at` | `lastSeenAt` | `DateTime` | `@db.DateTime(3)` |
+| `expires_at` | `expiresAt` | `DateTime` | `@db.DateTime(3)` |
+
+`@@index([userId])` · `@@index([expiresAt])`
+
+- `user` ← `users` · `@relation(fields: [userId], references: [id], onDelete: Cascade)`
+
+### document_number_sequences · DocumentNumberSequence
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `prefix` | `prefix` | `String` | `@db.VarChar(16)` |
+| `year` | `year` | `Int` | — |
+| `last_value` | `lastValue` | `BigInt` | `@default(0) @db.UnsignedBigInt` |
+| `updated_at` | `updatedAt` | `DateTime` | `@default(now()) @updatedAt @db.DateTime(3)` |
+
+`@@id([prefix, year])`
+
+### purchase_plans · PurchasePlan
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `request_id` | `requestId` | `String` | `@unique @db.Char(36)` |
+| `revision` | `revision` | `Int` | `@default(1)` |
+| `status` | `status` | `PurchasePlanStatus` | `@default(draft)` |
+| `basis` | `basis` | `PurchaseCostBasis` | — |
+| `created_by_user_id` | `createdByUserId` | `String` | `@db.Char(36)` |
+| `issued_by_user_id` | `issuedByUserId` | `String?` | `@db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
+| `issued_at` | `issuedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+`@@index([createdByUserId])` · `@@index([issuedByUserId])`
+
+- `request` ← `requests` · `@relation(fields: [requestId], references: [id], onDelete: Restrict)`
+- `createdBy` ← `users` · `@relation("PurchasePlanCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)`
+- `issuedBy` ← `users` · `@relation("PurchasePlanIssuer", fields: [issuedByUserId], references: [id], onDelete: Restrict)`
+
+### purchase_allocations · PurchaseAllocation
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `plan_id` | `planId` | `String` | `@db.Char(36)` |
+| `request_item_id` | `requestItemId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `quantity` | `quantity` | `Decimal` | `@db.Decimal(18, 6)` |
+| `estimated_unit_cost` | `estimatedUnitCost` | `Decimal?` | `@db.Decimal(38, 6)` |
+| `sheet_id` | `sheetId` | `String?` | `@db.Char(36)` |
+
+`@@unique([planId, requestItemId, supplierId])` · `@@index([requestItemId])` · `@@index([supplierId])` · `@@index([sheetId])`
+
+- `plan` ← `purchase_plans` · `@relation(fields: [planId], references: [id], onDelete: Restrict)`
+- `requestItem` ← `request_items` · `@relation(fields: [requestItemId], references: [id], onDelete: Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Restrict)`
+- `sheet` ← `purchase_sheets` · `@relation(fields: [sheetId], references: [id], onDelete: Restrict)`
+
+### purchase_sheets · PurchaseSheet
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `plan_id` | `planId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `number` | `number` | `String` | `@unique @db.VarChar(80)` |
+| `supplier_code` | `supplierCode` | `String` | `@db.VarChar(80)` |
+| `supplier_name` | `supplierName` | `String` | `@db.VarChar(200)` |
+| `issued_at` | `issuedAt` | `DateTime` | `@db.DateTime(3)` |
+
+`@@unique([planId, supplierId])` · `@@index([supplierId])`
+
+- `plan` ← `purchase_plans` · `@relation(fields: [planId], references: [id], onDelete: Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Restrict)`
+
+### purchase_receipts · PurchaseReceipt
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `operation_id` | `operationId` | `String` | `@unique @db.Char(36)` |
+| `allocation_id` | `allocationId` | `String` | `@db.Char(36)` |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `quantity` | `quantity` | `Decimal` | `@db.Decimal(18, 6)` |
+| `base_quantity` | `baseQuantity` | `Decimal` | `@db.Decimal(36, 12)` |
+| `unit_cost` | `unitCost` | `Decimal` | `@db.Decimal(18, 6)` |
+| `net_amount` | `netAmount` | `Decimal` | `@db.Decimal(36, 12)` |
+| `purchased_on` | `purchasedOn` | `DateTime` | `@db.Date` |
+| `invoice_reference` | `invoiceReference` | `String?` | `@db.VarChar(200)` |
+| `recorded_by_user_id` | `recordedByUserId` | `String` | `@db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([itemId, supplierId, purchasedOn, createdAt])` · `@@index([allocationId])` · `@@index([supplierId])` · `@@index([recordedByUserId])`
+
+- `allocation` ← `purchase_allocations` · `@relation(fields: [allocationId], references: [id], onDelete: Restrict)`
+- `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Restrict)`
+- `recordedBy` ← `users` · `@relation(fields: [recordedByUserId], references: [id], onDelete: Restrict)`
+
+### opening_purchases · OpeningPurchase
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `operation_id` | `operationId` | `String` | `@unique @db.Char(36)` |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `item_unit_id` | `itemUnitId` | `String` | `@db.Char(36)` |
+| `supplier_code` | `supplierCode` | `String` | `@db.VarChar(80)` |
+| `supplier_name` | `supplierName` | `String` | `@db.VarChar(200)` |
+| `unit_code` | `unitCode` | `String` | `@db.VarChar(40)` |
+| `quantity` | `quantity` | `Decimal` | `@db.Decimal(18, 6)` |
+| `base_quantity` | `baseQuantity` | `Decimal` | `@db.Decimal(36, 12)` |
+| `unit_cost` | `unitCost` | `Decimal` | `@db.Decimal(18, 6)` |
+| `net_amount` | `netAmount` | `Decimal` | `@db.Decimal(36, 12)` |
+| `purchased_on` | `purchasedOn` | `DateTime` | `@db.Date` |
+| `invoice_reference` | `invoiceReference` | `String?` | `@db.VarChar(200)` |
+| `recorded_by_user_id` | `recordedByUserId` | `String` | `@db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([itemId, supplierId, purchasedOn, createdAt])` · `@@index([supplierId])` · `@@index([itemUnitId])` · `@@index([recordedByUserId])`
+
+- `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Restrict)`
+- `itemUnit` ← `item_units` · `@relation(fields: [itemUnitId], references: [id], onDelete: Restrict)`
+- `recordedBy` ← `users` · `@relation(fields: [recordedByUserId], references: [id], onDelete: Restrict)`
+
+### historical_entities · HistoricalEntity
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `kind` | `kind` | `String` | `@db.VarChar(20)` |
+| `source_key` | `sourceKey` | `String` | `@unique @db.VarChar(80)` |
+| `source_code` | `sourceCode` | `String?` | `@db.VarChar(250)` |
+| `name` | `name` | `String` | `@db.VarChar(500)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([kind, name(length: 100)])`
+
+### historical_import_batches · HistoricalImportBatch
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `kind` | `kind` | `String` | `@db.VarChar(20)` |
+| `file_name` | `fileName` | `String` | `@db.VarChar(255)` |
+| `file_hash` | `fileHash` | `String` | `@db.VarChar(64)` |
+| `row_count` | `rowCount` | `Int` | — |
+| `created_by_user_id` | `createdByUserId` | `String` | `@db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@unique([kind, fileHash])` · `@@index([createdByUserId])`
+
+- `createdBy` ← `users` · `@relation(fields: [createdByUserId], references: [id], onDelete: Restrict)`
+
+### historical_import_rows · HistoricalImportRow
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `batch_id` | `batchId` | `String` | `@db.Char(36)` |
+| `source_row` | `sourceRow` | `Int` | — |
+| `source_document_number` | `sourceDocumentNumber` | `String?` | `@db.VarChar(200)` |
+| `sheet_name` | `sheetName` | `String` | `@db.VarChar(100)` |
+| `raw_data` | `rawData` | `Json` | — |
+| `normalized_data` | `normalizedData` | `Json` | — |
+| `issues` | `issues` | `Json` | — |
+| `status` | `status` | `String` | `@default("pending") @db.VarChar(20)` |
+| `document_id` | `documentId` | `String?` | `@db.Char(36)` |
+
+`@@unique([batchId, sourceRow])` · `@@index([batchId, status])` · `@@index([batchId, status, sourceDocumentNumber], map: "hist_rows_batch_status_number_idx")` · `@@index([documentId])`
+
+- `batch` ← `historical_import_batches` · `@relation(fields: [batchId], references: [id], onDelete: Restrict)`
+- `document` ← `historical_documents` · `@relation(fields: [documentId], references: [id], onDelete: Restrict)`
+
+### historical_documents · HistoricalDocument
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `kind` | `kind` | `String` | `@db.VarChar(20)` |
+| `source_system` | `sourceSystem` | `String` | `@default("digetra") @db.VarChar(40)` |
+| `number` | `number` | `String` | `@db.VarChar(200)` |
+| `source_url` | `sourceUrl` | `String?` | `@db.VarChar(1000)` |
+| `document_date` | `documentDate` | `DateTime?` | `@db.Date` |
+| `source_status` | `sourceStatus` | `String?` | `@db.VarChar(100)` |
+| `supplier_id` | `supplierId` | `String?` | `@db.Char(36)` |
+| `branch_id` | `branchId` | `String?` | `@db.Char(36)` |
+| `warehouse_id` | `warehouseId` | `String?` | `@db.Char(36)` |
+| `content_hash` | `contentHash` | `String` | `@db.VarChar(64)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@unique([kind, sourceSystem, number])` · `@@index([supplierId, documentDate])` · `@@index([branchId, documentDate])` · `@@index([warehouseId, documentDate])` · `@@index([kind, documentDate])`
+
+- `supplier` ← `historical_entities` · `@relation("HistoricalSupplier", fields: [supplierId], references: [id], onDelete: Restrict)`
+- `branch` ← `historical_entities` · `@relation("HistoricalBranch", fields: [branchId], references: [id], onDelete: Restrict)`
+- `warehouse` ← `historical_entities` · `@relation("HistoricalWarehouse", fields: [warehouseId], references: [id], onDelete: Restrict)`
+
+### historical_document_lines · HistoricalDocumentLine
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `document_id` | `documentId` | `String` | `@db.Char(36)` |
+| `position` | `position` | `Int` | — |
+| `source_row` | `sourceRow` | `Int` | — |
+| `item_id` | `itemId` | `String?` | `@db.Char(36)` |
+| `unit_id` | `unitId` | `String?` | `@db.Char(36)` |
+| `source_code` | `sourceCode` | `String?` | `@db.VarChar(250)` |
+| `source_name` | `sourceName` | `String` | `@db.VarChar(500)` |
+| `source_unit` | `sourceUnit` | `String` | `@db.VarChar(250)` |
+| `quantity` | `quantity` | `Decimal?` | `@db.Decimal(24, 6)` |
+| `unit_cost` | `unitCost` | `Decimal?` | `@db.Decimal(24, 12)` |
+| `total_cost` | `totalCost` | `Decimal?` | `@db.Decimal(36, 12)` |
+| `tax_label` | `taxLabel` | `String?` | `@db.VarChar(250)` |
+| `reference` | `reference` | `String?` | `@db.VarChar(1000)` |
+| `issues` | `issues` | `Json` | — |
+| `source_data` | `sourceData` | `Json` | — |
+
+`@@unique([documentId, position])` · `@@index([itemId, documentId])` · `@@index([unitId])`
+
+- `document` ← `historical_documents` · `@relation(fields: [documentId], references: [id], onDelete: Restrict)`
+- `item` ← `historical_entities` · `@relation("HistoricalItem", fields: [itemId], references: [id], onDelete: Restrict)`
+- `unit` ← `historical_entities` · `@relation("HistoricalUnit", fields: [unitId], references: [id], onDelete: Restrict)`
+<!-- schema:end -->
