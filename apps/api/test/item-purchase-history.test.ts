@@ -34,6 +34,21 @@ function importedFixture(rows = [original()], payloads: unknown[] = []) {
 const card = { id: itemId, sku: "000123", barcode: null, nameAr: "حليب" };
 
 describe("item card historical purchases", () => {
+  test("limits large history reads, preserves identity ambiguity and isolates supplier names per item", async () => {
+    const items = Array.from({ length: 151 }, (_, i) => ({ ...card, id: "i-" + i, sku: String(i) }));
+    const f = importedFixture([
+      original({ sourceCode: "0" }), original({ id: "tail", sourceCode: "150" }),
+      original({ id: "ambiguous", sourceCode: "5" }),
+    ]);
+    const sameName = { ...suppliers[1]!, name: suppliers[0]!.name };
+    const result = await f.helper.loadMany(f.tx, [...items, { ...items[5]!, id: "another" }],
+      [suppliers[0]!, sameName], new Map([["i-0", [suppliers[0]!]], ["i-150", [sameName]]]));
+    expect(f.find.mock.calls.map(([arg]) => arg.where.OR[0].sourceCode.in.length)).toEqual([150, 1]);
+    expect(result.get("i-0")?.[0]?.supplierId).toBe(supplierId);
+    expect(result.get("i-150")?.[0]?.supplierId).toBe(otherSupplierId);
+    expect(result.size).toBe(2);
+  });
+
   test("shows raw dates, document references, zero prices and nullable source values without a base unit", async () => {
     const f = importedFixture([original({ unitCost: decimal("0"), reference: "مرجع 7" }), original({ id: "null", unitCost: null }, { id: "hd2", documentDate: null, number: "P0002" })]);
     const rows = await f.helper.load(f.tx, card, suppliers);

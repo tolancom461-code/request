@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { invalidatePurchaseHistory } from "./purchase-price-summaries.js";
 import { createHash, randomUUID } from "node:crypto";
 import { PrismaService } from "./prisma.service.js";
 import { parseHistoricalWorkbook } from "./historical-import-parser.js";
@@ -323,6 +324,7 @@ export class HistoricalService {
           await tx.historicalDocumentLine.createMany({ data: lines.slice(offset, offset + 250) });
         }
         await tx.auditLog.createMany({ data: audits });
+        if (batch.kind === "purchase") await invalidatePurchaseHistory(tx);
       }
       // One parameterized update links the whole selected group and appends conflict reasons to each row's own issues.
       const changes = Prisma.join(updates.map(update => Prisma.sql`

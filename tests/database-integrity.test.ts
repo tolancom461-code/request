@@ -115,6 +115,41 @@ describe("Phase 2A TiDB historical integrity", () => {
     } finally { await cleanup(data.user.email); }
   });
 
+  it("DB-003 refreshes more than one batch of changed lines and rolls back both batches together", async () => {
+    const { request, branch, user, category, supplier, unit } = await fixture();
+    const batch = Array.from({ length: 101 }, (_, i) => ({
+      itemId: randomUUID(), unitId: randomUUID(), linkId: randomUUID(), quantity: (i + 1) + ".123456",
+    }));
+    try {
+      await expect(prisma.$transaction(async tx => {
+        await tx.item.createMany({ data: batch.map(r => ({
+          id: r.itemId, sku: r.itemId, nameAr: "اختبار", categoryId: category.id, defaultSupplierId: supplier.id,
+        })) });
+        await tx.itemUnit.createMany({ data: batch.map(r => ({
+          id: r.unitId, itemId: r.itemId, unitId: unit.id, conversionFactorToBase: 1,
+          isBaseUnit: true, activeBaseItemId: r.itemId,
+        })) });
+        await tx.branchItem.createMany({ data: batch.map(r => ({ id: r.linkId, branchId: branch.id, itemId: r.itemId })) });
+        await tx.requestItem.createMany({ data: batch.map(r => ({
+          requestId: request.id, branchItemIdSnapshot: r.linkId, itemIdSnapshot: r.itemId, itemUnitIdSnapshot: r.unitId,
+          supplierIdSnapshot: supplier.id, supplierCodeSnapshot: supplier.supplierCode, supplierNameSnapshot: "old",
+          requestedQuantity: r.quantity, conversionFactorSnapshot: 1, baseQuantitySnapshot: 1,
+        })) });
+        const changes = await linePreparation.refreshAuthoritativeSnapshots(tx, request.id, branch.id);
+        expect(changes).toHaveLength(101);
+        const saved = await tx.requestItem.findMany({ where: { requestId: request.id } });
+        const quantities = new Map(batch.map(r => [r.itemId as string, r.quantity]));
+        expect(saved).toHaveLength(101);
+        for (const line of saved) {
+          expect(line.supplierNameSnapshot).toBe(supplier.supplierName);
+          expect(line.baseQuantitySnapshot.toFixed()).toBe(quantities.get(line.itemIdSnapshot));
+        }
+        throw new Error("rollback DB-003 fixture");
+      }, { timeout: 60000 })).rejects.toThrow("rollback DB-003 fixture");
+      expect(await prisma.requestItem.count({ where: { requestId: request.id } })).toBe(0);
+    } finally { await cleanup(user.email); }
+  });
+
   it("TC-DB-02 makes first submission concurrency-safe with exactly one transition and audit event", async () => {
     const data = await fixture();
     try {

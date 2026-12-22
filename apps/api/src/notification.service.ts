@@ -1,10 +1,9 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
-import { Prisma, RecordStatus } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
 
 type Tx = Prisma.TransactionClient;
 type NotificationListInput = { page: number; pageSize: number; state: "all" | "read" | "unread"; direction: "asc" | "desc" };
-type Recipient = { id: string };
 type RequestWithBranch = {
   id: string;
   requestNumber: string;
@@ -12,35 +11,25 @@ type RequestWithBranch = {
   createdByUserId: string;
   branch: { id: string; code: string; nameAr: string; nameEn: string; nameUr?: string | null };
 };
+type RequestHeader = Omit<RequestWithBranch, "branch">;
+
+// Match AccessService's photo-only override for accounts with legacy role combinations.
+const operationalRecipient = Prisma.sql`u.status = 'active' AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM user_roles pr JOIN roles photo ON photo.id = pr.role_id
+                  WHERE pr.user_id = u.id AND photo.code = 'restaurant_assistant')`;
 
 @Injectable()
 export class NotificationService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  private async requestWithBranch(tx: Tx, requestId: string): Promise<RequestWithBranch> {
-    return tx.requestRecord.findUniqueOrThrow({
-      where: { id: requestId },
-      select: { id: true, requestNumber: true, branchId: true, createdByUserId: true, branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } } },
-    });
-  }
-
-  private async activeOwner(tx: Tx, userId: string) {
-    return tx.user.findFirst({ where: { id: userId, status: RecordStatus.active, deletedAt: null }, select: { id: true } });
-  }
-
-  private async scopedPermissionRecipients(tx: Tx, permissionCode: string, branchId: string): Promise<Recipient[]> {
-    return tx.user.findMany({
-      where: {
-        status: RecordStatus.active,
-        deletedAt: null,
-        roles: { some: { role: { permissions: { some: { permission: { code: permissionCode } } } } } },
-        OR: [
-          { roles: { some: { role: { code: "system_admin" } } } },
-          { branchScopes: { some: { branchId } } },
-        ],
-      },
-      select: { id: true },
-    });
+  private async branchWithOwner(tx: Tx, header: RequestHeader) {
+    const [branch] = await tx.$queryRaw<(RequestWithBranch["branch"] & { ownerId: string | null })[]>`
+      SELECT b.id, b.code, b.name_ar AS nameAr, b.name_en AS nameEn, b.name_ur AS nameUr,
+             (SELECT u.id FROM users u WHERE u.id = ${header.createdByUserId} AND ${operationalRecipient}) AS ownerId
+      FROM branches b
+      WHERE b.id = ${header.branchId}`;
+    if (!branch) throw new NotFoundException("Request branch was not found.");
+    return branch;
   }
 
   private payload(request: RequestWithBranch, event: string, occurredAt: Date, route: string, reason?: string | null): Prisma.InputJsonValue {
@@ -55,11 +44,31 @@ export class NotificationService {
     };
   }
 
-  private async create(tx: Tx, type: string, recipients: Recipient[], payload: Prisma.InputJsonValue, occurredAt: Date) {
-    const recipientIds = [...new Set(recipients.map((recipient) => recipient.id))];
-    if (!recipientIds.length) return 0;
-    await tx.notification.createMany({ data: recipientIds.map((recipientUserId) => ({ recipientUserId, type, payload, createdAt: occurredAt })) });
-    return recipientIds.length;
+  private notifyScoped(tx: Tx, branchId: string, occurredAt: Date,
+    permission: "request.review" | "warehouse.process", type: string, payload: Prisma.InputJsonValue,
+    owner?: { id: string; payload: Prisma.InputJsonValue }) {
+    // EXISTS gives one delivery per user even when several roles grant permission.
+    // An administrator bypasses branch scope only. The creator's approval is a separate event.
+    const approved = owner ? Prisma.sql`
+      UNION ALL SELECT UUID(), ${owner.id}, 'request.approved', ${JSON.stringify(owner.payload)}, ${occurredAt}`
+      : Prisma.empty;
+    return tx.$executeRaw`
+      INSERT INTO notifications (id, recipient_user_id, type, payload, created_at)
+      SELECT UUID(), u.id, ${type}, ${JSON.stringify(payload)}, ${occurredAt}
+      FROM users u
+      WHERE ${operationalRecipient}
+        AND EXISTS (
+          SELECT 1 FROM user_roles ur
+          JOIN role_permissions rp ON rp.role_id = ur.role_id
+          JOIN permissions p ON p.id = rp.permission_id
+          WHERE ur.user_id = u.id AND p.code = ${permission}
+        )
+        AND (
+          EXISTS (SELECT 1 FROM user_branch_scopes bs WHERE bs.user_id = u.id AND bs.branch_id = ${branchId})
+          OR EXISTS (SELECT 1 FROM user_roles ar JOIN roles r ON r.id = ar.role_id
+                     WHERE ar.user_id = u.id AND r.code = 'system_admin')
+        )
+      ${approved}`;
   }
 
   async operationsChanges(tx: Tx, changes: { request: RequestWithBranch; reason: string }[]) {
@@ -76,7 +85,7 @@ export class NotificationService {
       LEFT JOIN user_branch_scopes bs ON bs.user_id = u.id AND bs.branch_id IN (${Prisma.join(branches)})
       LEFT JOIN (user_roles ar JOIN roles adm ON adm.id = ar.role_id AND adm.code = 'system_admin')
         ON ar.user_id = u.id
-      WHERE u.status = 'active' AND u.deleted_at IS NULL AND (adm.id IS NOT NULL OR bs.branch_id IS NOT NULL)`;
+      WHERE ${operationalRecipient} AND (adm.id IS NOT NULL OR bs.branch_id IS NOT NULL)`;
     const at = new Date();
     const data = changes.flatMap(({ request, reason }) => {
       const payload = this.payload(request, "warehouse_adjusted", at, "#/manager/requisitions", reason);
@@ -86,37 +95,27 @@ export class NotificationService {
     if (data.length) await tx.notification.createMany({ data });
   }
 
-  async pendingApprovalInTransaction(tx: Tx, requestId: string, occurredAt: Date, loaded?: RequestWithBranch) {
-    const request = loaded ?? await this.requestWithBranch(tx, requestId);
-    const recipients = await this.scopedPermissionRecipients(tx, "request.review", request.branchId);
-    return this.create(tx, "request.pending_approval", recipients, this.payload(request, "pending_approval", occurredAt, `#/manager/requisitions/${request.id}/review`), occurredAt);
+  async pendingApprovalInTransaction(tx: Tx, request: RequestWithBranch, occurredAt: Date) {
+    return this.notifyScoped(tx, request.branchId, occurredAt, "request.review", "request.pending_approval",
+      this.payload(request, "pending_approval", occurredAt, `#/manager/requisitions/${request.id}/review`));
   }
 
-  async creatorStatusInTransaction(tx: Tx, requestId: string, type: "request.returned" | "request.rejected", event: "returned" | "rejected", occurredAt: Date, reason: string | null) {
-    const request = await this.requestWithBranch(tx, requestId);
-    const owner = await this.activeOwner(tx, request.createdByUserId);
-    return this.create(tx, type, owner ? [owner] : [], this.payload(request, event, occurredAt, "#/requisitions", reason), occurredAt);
+  async creatorStatusInTransaction(tx: Tx, header: RequestHeader, event: "returned" | "rejected", occurredAt: Date, reason: string) {
+    const branch = await this.branchWithOwner(tx, header);
+    if (!branch.ownerId) return 0;
+    const payload = this.payload({ ...header, branch }, event, occurredAt, "#/requisitions", reason);
+    const result = await tx.notification.createMany({ data: [{
+      recipientUserId: branch.ownerId, type: `request.${event}`, payload, createdAt: occurredAt,
+    }] });
+    return result.count;
   }
 
-  async approvedAndWarehouseInTransaction(tx: Tx, header: Omit<RequestWithBranch, "branch">, occurredAt: Date) {
-    const [branch] = await tx.$queryRaw<(RequestWithBranch["branch"] & { ownerId: string | null })[]>`
-      SELECT b.id, b.code, b.name_ar AS nameAr, b.name_en AS nameEn, b.name_ur AS nameUr, u.id AS ownerId
-      FROM branches b LEFT JOIN users u ON u.id = ${header.createdByUserId}
-        AND u.status = 'active' AND u.deleted_at IS NULL
-      WHERE b.id = ${header.branchId}`;
-    if (!branch) throw new NotFoundException("Request branch was not found.");
+  async approvedAndWarehouseInTransaction(tx: Tx, header: RequestHeader, occurredAt: Date) {
+    const branch = await this.branchWithOwner(tx, header);
     const request = { ...header, branch };
-    const warehouseRecipients = await this.scopedPermissionRecipients(tx, "warehouse.process", request.branchId);
     const payload = this.payload(request, "sent_to_warehouse", occurredAt, `#/warehouse/requests/${request.id}`);
-    const rows = warehouseRecipients.map(({ id }) => ({
-      recipientUserId: id, type: "warehouse.request_available", payload, createdAt: occurredAt,
-    }));
-    if (branch.ownerId) rows.push({
-      recipientUserId: branch.ownerId, type: "request.approved", createdAt: occurredAt,
-      payload: this.payload(request, "approved", occurredAt, "#/requisitions"),
-    });
-    if (rows.length) await tx.notification.createMany({ data: rows });
-    return rows.length;
+    return this.notifyScoped(tx, request.branchId, occurredAt, "warehouse.process", "warehouse.request_available",
+      payload, branch.ownerId ? { id: branch.ownerId, payload: this.payload(request, "approved", occurredAt, "#/requisitions") } : undefined);
   }
 
   async list(userId: string, input: NotificationListInput) {

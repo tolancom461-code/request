@@ -167,6 +167,8 @@ model Supplier {
   purchaseReceipts PurchaseReceipt[]
   openingPurchases OpeningPurchase[]
 
+  priceSummaries PurchasePriceSummary[]
+
   @@map("suppliers")
 }
 
@@ -177,6 +179,8 @@ model Unit {
   nameEn   String?      @map("name_en") @db.VarChar(100)
   status   RecordStatus @default(active)
   itemUnits ItemUnit[]
+
+  priceSummaries PurchasePriceSummary[]
 
   @@map("units")
 }
@@ -215,9 +219,54 @@ model Item {
   purchaseReceipts PurchaseReceipt[]
   openingPurchases OpeningPurchase[]
 
+  priceSummaries PurchasePriceSummary[]
+
   @@index([categoryId])
   @@index([defaultSupplierId])
   @@map("items")
+}
+
+// A new import or a source identity remap invalidates projections from earlier revisions.
+model PurchasePriceState {
+  id       Int @id
+  revision Int @default(1)
+
+  @@map("purchase_price_state")
+}
+
+model PurchasePriceSummary {
+  itemId             String    @map("item_id") @db.Char(36)
+  supplierId         String    @map("supplier_id") @db.Char(36)
+  baseUnitId         String?   @map("base_unit_id") @db.Char(36)
+  historyRevision    Int       @map("history_revision")
+  inputKey           String    @map("input_key") @db.Char(64)
+  nativeCount        Int       @map("native_count")
+  purchaseCount      Int       @map("purchase_count")
+  historicalCount    Int       @map("historical_count")
+  excludedUnit       Int       @map("excluded_unit")
+  excludedTax        Int       @map("excluded_tax")
+  excludedInvalid    Int       @map("excluded_invalid")
+  totalAmount        Decimal   @map("total_amount") @db.Decimal(65, 24)
+  totalBaseQuantity  Decimal   @map("total_base_quantity") @db.Decimal(65, 24)
+  averageCost        Decimal?  @map("average_cost") @db.Decimal(65, 6)
+  minimumCost        Decimal?  @map("minimum_cost") @db.Decimal(65, 6)
+  maximumCost        Decimal?  @map("maximum_cost") @db.Decimal(65, 6)
+  lastCost           Decimal?  @map("last_cost") @db.Decimal(65, 6)
+  lastAmount         Decimal?  @map("last_amount") @db.Decimal(65, 24)
+  lastBaseQuantity   Decimal?  @map("last_base_quantity") @db.Decimal(65, 24)
+  lastPurchasedOn    DateTime? @map("last_purchased_on") @db.Date
+  lastDocument       String?   @map("last_document") @db.VarChar(1000)
+  lastSource         String?   @map("last_source") @db.VarChar(12)
+  lastMovementId     String?   @map("last_movement_id") @db.Char(36)
+  refreshedAt        DateTime  @map("refreshed_at") @db.DateTime(3)
+  item               Item      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  supplier           Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  baseUnit           Unit?     @relation(fields: [baseUnitId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, supplierId])
+  @@index([supplierId])
+  @@index([baseUnitId])
+  @@map("purchase_price_summaries")
 }
 
 model ItemSupplier {

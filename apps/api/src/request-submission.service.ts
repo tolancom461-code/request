@@ -80,7 +80,7 @@ export class RequestSubmissionService {
     }];
     if (receipt) audits.push(receipt.record({ requestId, rowVersion: request.rowVersion + 1, lineId: null, firstLineSaved: false }));
     await tx.auditLog.createMany({ data: audits });
-    await this.notifications?.pendingApprovalInTransaction(tx, request.id, occurredAt, request);
+    await this.notifications?.pendingApprovalInTransaction(tx, request, occurredAt);
     if (receipt) return { ...request, submittedAt, status: RequestStatus.pending_approval, rowVersion: request.rowVersion + 1 };
     return tx.requestRecord.findUniqueOrThrow({ where: { id: request.id } });
   }

@@ -245,4 +245,11 @@ it("prices imported purchases in the requested unit, merges ROM and freezes the 
   expect((await view()).allocations[0].estimatedUnitCost).toBe("66");
   expect(await prisma.openingPurchase.count({where:{itemId,supplierId:vendor.id}})).toBe(1);
   expect(await prisma.purchaseReceipt.count({where:{itemId,supplierId:vendor.id}})).toBe(1);
+  const summary = await prisma.purchasePriceSummary.findUniqueOrThrow({
+    where: { itemId_supplierId: { itemId, supplierId: vendor.id } },
+  });
+  expect(summary).toMatchObject({ lastSource: "warehouse", lastDocument: "INV-" + suffix,
+    nativeCount: 2, purchaseCount: 3, historicalCount: 1 });
+  expect([summary.totalBaseQuantity, summary.totalAmount, summary.minimumCost, summary.maximumCost,
+    summary.averageCost, summary.lastCost].map(value => value?.toFixed())).toEqual(["14", "168", "10", "14", "12", "13.333333"]);
 });

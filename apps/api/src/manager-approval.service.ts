@@ -235,13 +235,12 @@ export class ManagerApprovalService {
   private async reasonDecision(userId: string, requestId: string, input: ReasonDecisionInput, decision: ApprovalDecision, toStatus: RequestStatus, action: string) {
     const reason = input.reason.trim();
     if (!reason) throw new BadRequestException("A manager decision reason is required.");
-    await this.assertScopedRequest(userId, requestId);
     return this.prisma.$transaction(async (tx) => {
       const request = await this.lockScopedPendingRequest(tx, userId, requestId, input.expectedRowVersion);
       const occurredAt = new Date();
       await this.recordManagerDecision(tx, { requestId, actorUserId: userId, decision, reason, fromStatus: RequestStatus.pending_approval, toStatus, action, occurredAt });
       await this.bumpLockedRequestVersion(tx, request, { status: toStatus });
-      await this.notifications.creatorStatusInTransaction(tx, requestId, toStatus === RequestStatus.returned ? "request.returned" : "request.rejected", toStatus === RequestStatus.returned ? "returned" : "rejected", occurredAt, reason);
+      await this.notifications.creatorStatusInTransaction(tx, request, toStatus === RequestStatus.returned ? "returned" : "rejected", occurredAt, reason);
       return this.detailInTransaction(tx, requestId);
     }, { maxWait: 10_000, timeout: 60_000 });
   }

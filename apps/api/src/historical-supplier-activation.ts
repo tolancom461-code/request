@@ -1,3 +1,4 @@
+import { invalidatePurchaseHistory } from "./purchase-price-summaries.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { buildHistoricalRelationships, historicalItemKey, historicalItemName, historicalPartyName,
@@ -161,12 +162,13 @@ export class HistoricalSupplierActivationService {
   private initialized = new Set<string>();
   constructor(private readonly prisma: ActivationClient) {}
 
-  private audit(tx: ActivationPrisma, plan: HistoricalSupplierActivationPlan, actor: HistoricalSupplierActivationActor,
+  private async audit(tx: ActivationPrisma, plan: HistoricalSupplierActivationPlan, actor: HistoricalSupplierActivationActor,
     suffix: string, afterData: Prisma.InputJsonValue) {
-    return tx.auditLog.createMany({ data: [{ id: stableId("historical-supplier-activation-audit", plan.operationId + ":" + suffix),
+    const added = await tx.auditLog.createMany({ data: [{ id: stableId("historical-supplier-activation-audit", plan.operationId + ":" + suffix),
       actorType: actor.type, actorUserId: actor.userId, entityType: "historical_supplier_activation", entityId: plan.operationId,
       action: suffix === "bootstrap" ? "history.suppliers_activation_prepared" : "history.suppliers_activation_applied",
       afterData: { operationId: plan.operationId, sourceFingerprint: plan.sourceFingerprint, ...afterData as object } }], skipDuplicates: true });
+    if (added.count) await invalidatePurchaseHistory(tx);
   }
 
   private async bootstrap(plan: HistoricalSupplierActivationPlan, actor: HistoricalSupplierActivationActor) {

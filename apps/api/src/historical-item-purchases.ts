@@ -118,7 +118,8 @@ export class HistoricalItemPurchaseHistory {
   }
 
   // Resolve all original item identities in one pass, even for a multi-line warehouse request.
-  async loadMany(tx: Tx, items: readonly CardHistoryItem[], suppliers: readonly CardHistorySupplier[]) {
+  async loadMany(tx: Tx, items: readonly CardHistoryItem[], suppliers: readonly CardHistorySupplier[],
+    linked?: ReadonlyMap<string, readonly CardHistorySupplier[]>) {
     const index = await this.mappings(tx);
     const result = new Map<string, HistoricalCardPurchase[]>();
     const byIdentity = new Map<string, string | null>();
@@ -140,37 +141,50 @@ export class HistoricalItemPurchaseHistory {
     }
     if (!byIdentity.size) return result;
     const codes = [...codeSet];
-    const candidates: Prisma.HistoricalDocumentLineWhereInput[] = [
-      ...(codes.length ? [{ sourceCode: { in: codes } }] : []),
-      ...(missingCode ? [{ sourceCode: null }, { sourceCode: "" }] : []),
-    ];
-    const rows = await tx.historicalDocumentLine.findMany({
-      where: { quantity: { gt: 0 }, document: { kind: "purchase", sourceStatus: { in: ["أمر شراء", "مقفل"] } }, OR: candidates },
-      select: { id: true, sourceCode: true, sourceName: true, sourceUnit: true, quantity: true, unitCost: true,
-        sourceRow: true, taxLabel: true, reference: true,
-        document: { select: { id: true, number: true, documentDate: true, sourceUrl: true,
-          supplier: { select: { id: true, name: true, sourceCode: true } } } } },
-    });
     const byId = new Map(suppliers.map(supplier => [supplier.id, supplier]));
-    const byName = new Map<string, CardHistorySupplier | undefined>();
-    for (const supplier of byId.values()) {
-      const key = partyKey(supplier.name);
-      if (key) byName.set(key, byName.has(key) ? undefined : supplier);
+    // Supplier-name fallback must not depend on other items present in a rebuild batch.
+    function names(candidates: Iterable<CardHistorySupplier>) {
+      const byName = new Map<string, CardHistorySupplier | undefined>();
+      for (const supplier of candidates) {
+        const key = partyKey(supplier.name);
+        if (key) byName.set(key, byName.has(key) ? undefined : supplier);
+      }
+      return byName;
     }
-    for (const line of rows) {
-      const itemId = byIdentity.get(historicalItemKey(line.sourceCode, line.sourceName));
-      if (!itemId || !line.document.supplier) continue;
-      const sourceSupplier = line.document.supplier;
-      const mappedId = index.suppliers.get(partyKey(sourceSupplier.name));
-      const supplier = mappedId ? byId.get(mappedId) : byName.get(partyKey(sourceSupplier.name));
-      const purchases = result.get(itemId) ?? [];
-      result.set(itemId, purchases);
-      purchases.push({ id: line.id, source: "historical", supplierId: supplier?.id || sourceSupplier.id,
-        supplierCode: supplier?.code || sourceSupplier.sourceCode || "", supplierName: sourceSupplier.name,
-        quantity: line.quantity?.toFixed() ?? null, unitCode: line.sourceUnit, unitCost: line.unitCost?.toFixed() ?? null,
-        purchasedOn: line.document.documentDate?.toISOString().slice(0, 10) ?? null, invoiceReference: line.reference,
-        documentId: line.document.id, documentNumber: line.document.number, sourceUrl: line.document.sourceUrl,
-        sourceRow: line.sourceRow, taxLabel: line.taxLabel });
+    const fallback = names(byId.values());
+    const byItem = new Map(Array.from(linked ?? [], ([id, local]) => [id, names(local)]));
+    // Resolve ambiguous identities across the entire request before splitting the
+    // historical fetch. Include no-code lines once, even when no codes are present.
+    const seen = new Set<string>();
+    for (let offset = 0; offset < Math.max(1, codes.length); offset += 150) {
+      const batch = codes.slice(offset, offset + 150);
+      const candidates: Prisma.HistoricalDocumentLineWhereInput[] = [
+        ...(batch.length ? [{ sourceCode: { in: batch } }] : []),
+        ...(offset === 0 && missingCode ? [{ sourceCode: null }, { sourceCode: "" }] : []),
+      ];
+      const rows = await tx.historicalDocumentLine.findMany({
+        where: { quantity: { gt: 0 }, document: { kind: "purchase", sourceStatus: { in: ["أمر شراء", "مقفل"] } }, OR: candidates },
+        select: { id: true, sourceCode: true, sourceName: true, sourceUnit: true, quantity: true, unitCost: true,
+          sourceRow: true, taxLabel: true, reference: true,
+          document: { select: { id: true, number: true, documentDate: true, sourceUrl: true,
+            supplier: { select: { id: true, name: true, sourceCode: true } } } } },
+      });
+      for (const line of rows) {
+        const itemId = byIdentity.get(historicalItemKey(line.sourceCode, line.sourceName));
+        if (!itemId || !line.document.supplier || seen.has(line.id)) continue;
+        seen.add(line.id);
+        const sourceSupplier = line.document.supplier;
+        const mappedId = index.suppliers.get(partyKey(sourceSupplier.name));
+        const supplier = mappedId ? byId.get(mappedId) : (byItem.get(itemId) ?? fallback).get(partyKey(sourceSupplier.name));
+        const purchases = result.get(itemId) ?? [];
+        result.set(itemId, purchases);
+        purchases.push({ id: line.id, source: "historical", supplierId: supplier?.id || sourceSupplier.id,
+          supplierCode: supplier?.code || sourceSupplier.sourceCode || "", supplierName: sourceSupplier.name,
+          quantity: line.quantity?.toFixed() ?? null, unitCode: line.sourceUnit, unitCost: line.unitCost?.toFixed() ?? null,
+          purchasedOn: line.document.documentDate?.toISOString().slice(0, 10) ?? null, invoiceReference: line.reference,
+          documentId: line.document.id, documentNumber: line.document.number, sourceUrl: line.document.sourceUrl,
+          sourceRow: line.sourceRow, taxLabel: line.taxLabel });
+      }
     }
     return result;
   }

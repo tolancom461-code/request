@@ -41,6 +41,30 @@
 
 لبيئة جديدة طبّق الترحيلات عبر Prisma وتحقق من سجلها، ثم راجع [فحص ترتيب الأعمدة وخطط القراءة](../scripts/sql/explain-tidb-reads.sql). إذا توقف الترحيل افحص كل اسم وأعمدته قبل أي استئناف، فقد تنجح بعض أوامر إنشاء الفهارس فقط. لا تسجّل الترحيل كمكتمل قبل تحقق الأربعة. يفحص [اختبار التكامل](../tests/read-indexes.integration.test.ts) وجودها وظهورها وترتيب أعمدتها كاملة في قاعدة اختبار معزولة.
 
+## ملخصات أسعار الشراء · DB-004
+
+يضيف [الترحيل](../prisma/migrations/20261222160000_purchase_price_summaries/migration.sql) جدولين. تبقى الحركات الأصلية في جداولها. الملخص قابل لإعادة البناء، ولا ينشئ رابط توريد أو يُفعّل صنفًا أو يُحدّث قائمة صدرت سابقًا.
+
+| الحقول | معناها وكيف تُراجع |
+| --- | --- |
+| `purchase_price_summaries.item_id, supplier_id` | المفتاح الأساسي المركب يمنع تكرار الملخص. تشير العلاقات إلى الصنف والمورّد ووحدة الأساس عند توفرها. يُحذف الصف المشتق عند الحذف الفعلي لأي أصل مرتبط به. تبقى صلاحية العرض مشروطة بالربط النشط ونطاق المستخدم |
+| `purchase_count, historical_count, total_amount, total_base_quantity` | عدد الحركات المحتسبة بعد منع التكرار، والجزء المستورد منها، ومجموع الصافي وكمية الأساس. تُعدّ البنود المستقلة ولا يلزم أن يساوي عددها عدد الفواتير |
+| `average_cost, minimum_cost, maximum_cost, last_cost` | أسعار وحدة الأساس إلى ست منازل. غياب السعر يمثّل بقيمة فارغة. تختلف هذه الحالة عن تكلفة فعلية مسجلة بصفر |
+| `last_purchased_on, last_document, last_source, last_movement_id` | التاريخ والمرجع المتاح ونوع الحركة ومعرّفها. ارجع إلى بند المستند التاريخي أو الافتتاحية أو الإيصال بحسب المصدر. يحتفظ `last_amount, last_base_quantity` بالأصل قبل تقريب السعر |
+| `excluded_unit, excluded_tax, excluded_invalid` | أعداد البنود المستوردة المستبعدة لالتباس التحويل أو الضريبة أو نقص شروط الصلاحية. راجع المصدر قبل تعديل الوحدات |
+| `purchase_price_state` | صف واحد بمعرّف 1. يتزايد `revision` عند استيراد مشتريات جديدة أو تسجيل خرائط التفعيل. تقارنه الخدمة مع `history_revision` وتفحص `input_key` و`native_count` قبل قبول الملخص. يصف `refreshed_at` وقت البناء فقط |
+
+### تشغيل البناء والمطابقة
+
+بعد الترحيل وتوليد Prisma Client، شغّل [أداة الملخصات](../scripts/purchase-price-summaries.ts) من جذر المشروع ببيئة الاتصال المقصودة. تقبل الأداة قاعدة التشغيل على TiDB أو قاعدة اختبار محلية معزولة باتصال مشفّر. يحدّد اسم القاعدة الوجهة صراحةً. الأمر الأول يكتب في جدول الملخصات فقط، والثاني يعيد الحساب دون كتابة.
+
+```powershell
+node node_modules/tsx/dist/cli.mjs scripts/purchase-price-summaries.ts --apply REQUEST
+node node_modules/tsx/dist/cli.mjs scripts/purchase-price-summaries.ts --verify REQUEST
+```
+
+كل دفعة تضم حتى 150 بطاقة. يقفل البناء صفوفها بترتيب المعرّف ويطابق ما كُتب داخل المعاملة. عند الخطأ تتراجع الدفعة المتأثرة، وتبقى الدفعات الناجحة. أعد التشغيل بعد استقرار الاستيراد إذا تغيّر إصدار التاريخ. تأكد من خروج الأداة بنجاح و`mismatches = 0`. يقيس `priced` الروابط ذات حركة صالحة، ويعدّ `missingBase` الروابط التي تفتقد وحدة أساس، وقد تخص عدة روابط الصنف نفسه. لا يقيس التحقق صحة المستند الورقي أو صحة إدخال المصدر يدويًا. راجع [قواعد القراءة](ARCHITECTURE_AR.md#أسعار-المستودع--db-004) و[اختبارات المطابقة](../tests/price-summaries.integration.test.ts).
+
 ## صيانة القاموس
 
 حدّث شرح المسار هنا مع أي تغيير دلالي. يُولّد التفصيل أدناه من تعريفات المشروع وملفات الترحيل. العمود الأول يحمل الاسم الفعلي، ويليه اسم حقل Prisma ونوعه. تشير `?` إلى قبول قيمة فارغة، و`@id` إلى مفتاح رئيسي و`@unique` إلى قيد فريد. تظهر القيود المركبة والفهارس بأسماء حقول النموذج. يعرض بند العلاقة المفتاح في جهة التخزين، مع الحقول المرجعية وسياسة الحذف المصرّح بها.
@@ -48,7 +72,7 @@
 <!-- schema:start -->
 ## تفصيل المخطط
 
-35 جدولًا · 266 عمودًا · 61 علاقة · 7 مجموعات قيم · 15 ترحيلًا في المشروع
+37 جدولًا · 292 عمودًا · 64 علاقة · 7 مجموعات قيم · 16 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -67,6 +91,7 @@
 - [20261219120000_operations_center](../prisma/migrations/20261219120000_operations_center/migration.sql)
 - [20261221120000_smart_purchasing_foundation](../prisma/migrations/20261221120000_smart_purchasing_foundation/migration.sql)
 - [20261222120000_tidb_read_indexes](../prisma/migrations/20261222120000_tidb_read_indexes/migration.sql)
+- [20261222160000_purchase_price_summaries](../prisma/migrations/20261222160000_purchase_price_summaries/migration.sql)
 
 ### القيم المتاحة
 
@@ -222,6 +247,48 @@
 
 - `category` ← `categories` · `@relation(fields: [categoryId], references: [id], onDelete: Restrict)`
 - `defaultSupplier` ← `suppliers` · `@relation("ItemDefaultSupplier", fields: [defaultSupplierId], references: [id], onDelete: Restrict)`
+
+### purchase_price_state · PurchasePriceState
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `Int` | `@id` |
+| `revision` | `revision` | `Int` | `@default(1)` |
+
+### purchase_price_summaries · PurchasePriceSummary
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `base_unit_id` | `baseUnitId` | `String?` | `@db.Char(36)` |
+| `history_revision` | `historyRevision` | `Int` | — |
+| `input_key` | `inputKey` | `String` | `@db.Char(64)` |
+| `native_count` | `nativeCount` | `Int` | — |
+| `purchase_count` | `purchaseCount` | `Int` | — |
+| `historical_count` | `historicalCount` | `Int` | — |
+| `excluded_unit` | `excludedUnit` | `Int` | — |
+| `excluded_tax` | `excludedTax` | `Int` | — |
+| `excluded_invalid` | `excludedInvalid` | `Int` | — |
+| `total_amount` | `totalAmount` | `Decimal` | `@db.Decimal(65, 24)` |
+| `total_base_quantity` | `totalBaseQuantity` | `Decimal` | `@db.Decimal(65, 24)` |
+| `average_cost` | `averageCost` | `Decimal?` | `@db.Decimal(65, 6)` |
+| `minimum_cost` | `minimumCost` | `Decimal?` | `@db.Decimal(65, 6)` |
+| `maximum_cost` | `maximumCost` | `Decimal?` | `@db.Decimal(65, 6)` |
+| `last_cost` | `lastCost` | `Decimal?` | `@db.Decimal(65, 6)` |
+| `last_amount` | `lastAmount` | `Decimal?` | `@db.Decimal(65, 24)` |
+| `last_base_quantity` | `lastBaseQuantity` | `Decimal?` | `@db.Decimal(65, 24)` |
+| `last_purchased_on` | `lastPurchasedOn` | `DateTime?` | `@db.Date` |
+| `last_document` | `lastDocument` | `String?` | `@db.VarChar(1000)` |
+| `last_source` | `lastSource` | `String?` | `@db.VarChar(12)` |
+| `last_movement_id` | `lastMovementId` | `String?` | `@db.Char(36)` |
+| `refreshed_at` | `refreshedAt` | `DateTime` | `@db.DateTime(3)` |
+
+`@@id([itemId, supplierId])` · `@@index([supplierId])` · `@@index([baseUnitId])`
+
+- `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Cascade)`
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Cascade)`
+- `baseUnit` ← `units` · `@relation(fields: [baseUnitId], references: [id], onDelete: Cascade)`
 
 ### item_suppliers · ItemSupplier
 

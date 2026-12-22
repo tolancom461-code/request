@@ -122,6 +122,24 @@ beforeAll(async () => {
 afterAll(async () => { await cleanup(); await app?.close(); await prisma.$disconnect(); });
 
 describe("Phase 8 notifications, audit and activity", () => {
+  it("DB-003 excludes disabled and photo-only users even with legacy review and warehouse roles", async () => {
+    const photo = await createUser(["restaurant_assistant", "branch_manager", "warehouse_manager"], [branchId]);
+    const disabled = await createUser(["branch_manager", "warehouse_manager"], [branchId]);
+    await prisma.user.update({ where: { id: disabled.id }, data: { status: "inactive" } });
+    const sent = await approve(await createPending());
+    const notices = await prisma.notification.findMany({
+      where: { payload: { path: "$.requestId", equals: sent.id } },
+    });
+    expect(notices.some(n => n.recipientUserId === photo.id || n.recipientUserId === disabled.id)).toBe(false);
+    expect(notices.filter(n => n.recipientUserId === duplicateManager.userId && n.type === "request.pending_approval")).toHaveLength(1);
+    const handoff = notices.filter(n => n.recipientUserId === warehouse.userId && n.type === "warehouse.request_available");
+    expect(handoff).toHaveLength(1);
+    expect(handoff[0].payload).toMatchObject({
+      event: "sent_to_warehouse", branch: { id: branchId, nameAr: "فرع إشعارات" },
+      occurredAt: handoff[0].createdAt.toISOString(),
+    });
+  });
+
   it("TC-P8-01 fans out pending approval only to effective scoped reviewers and deduplicates role membership", async () => {
     const pending = await createPending();
     const recipients = await prisma.notification.findMany({ where: { type: "request.pending_approval", payload: { path: "$.requestId", equals: pending.id } }, select: { recipientUserId: true } });

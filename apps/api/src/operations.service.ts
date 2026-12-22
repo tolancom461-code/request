@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable } from "@nestjs/common";
-import { Prisma } from "@prisma/client";
+import { Prisma, type RequestStatus } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { PrismaService } from "./prisma.service.js";
 import { BranchScopeService, type BranchScope } from "./security.js";
@@ -7,7 +7,7 @@ import { NotificationService } from "./notification.service.js";
 import { DocumentNumberingService } from "./document-numbering.service.js";
 import { PurchaseService } from "./purchase.service.js";
 import { timed } from "./operation-timing.js";
-import { activeItemUnits, orderHeader, withLines, type OrderRow as Row } from "./operations-data.js";
+import { activeItemUnits, inboxBranches, orderFields, orderHeader, withLines, type OrderRow as Row } from "./operations-data.js";
 import { StorageService } from "./storage.service.js";
 import {
   assign,
@@ -40,6 +40,9 @@ function entries(rows: Row[]): Entry[] {
 const asJson = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 const conflict = () => new ConflictException("Operations changed. Refresh and review the current quantities.");
 const orderBy = [{ approvedAt: "asc" }, { id: "asc" }] satisfies Prisma.RequestRecordOrderByWithRelationInput[];
+const reviewedStatuses: RequestStatus[] = [
+  "rejected", "returned", "sent_to_warehouse", "preparing", "ready", "dispatched", "completed",
+];
 
 @Injectable()
 export class OperationsService {
@@ -108,9 +111,7 @@ export class OperationsService {
     const scope = await this.scopes.scopeFor(user);
     const where: Prisma.RequestRecordWhereInput = {
       ...scopeWhere(scope),
-      status: history
-        ? { in: ["rejected", "returned", "sent_to_warehouse", "preparing", "ready", "dispatched", "completed"] }
-        : "pending_approval",
+      status: history ? { in: reviewedStatuses } : "pending_approval",
       ...(q
         ? {
             OR: [
@@ -123,35 +124,35 @@ export class OperationsService {
           }
         : {}),
     };
-    const { rows, total, counts } = await timed("transaction", () => this.db.$transaction(async tx => {
-      const headers = await tx.requestRecord.findMany({
+    const { rows, total, pending, rejected, accepted, logos } = await timed("transaction", () => this.db.$transaction(async tx => {
+      const orders = await tx.requestRecord.findMany({
         where,
-        select: orderHeader,
+        select: orderFields,
         take: 15,
         skip: (page - 1) * 15,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       });
+      const { headers, logos } = await inboxBranches(tx, orders);
       const rows = await withLines(tx, headers);
       const counts = await tx.requestRecord.groupBy({
         by: ["status"], where: scopeWhere(scope), _count: { _all: true, approvedAt: true },
       });
-      const total = await tx.requestRecord.count({ where });
-      return { rows, total, counts };
+      const pending = counts.find(c => c.status === "pending_approval")?._count._all ?? 0;
+      const rejected = counts.find(c => c.status === "rejected")?._count._all ?? 0;
+      const accepted = counts.reduce((n, c) => n + c._count.approvedAt, 0);
+      // The counters share the inbox scope, but deliberately ignore the search term.
+      let total = pending;
+      if (q) total = await tx.requestRecord.count({ where });
+      else if (history) total = counts.reduce((n, c) => n + (reviewedStatuses.includes(c.status) ? c._count._all : 0), 0);
+      return { rows, total, pending, rejected, accepted, logos };
     }, { timeout: 30000 }));
-    const pending = counts.find(c => c.status === "pending_approval")?._count._all ?? 0;
-    const rejected = counts.find(c => c.status === "rejected")?._count._all ?? 0;
-    const accepted = counts.reduce((n, c) => n + c._count.approvedAt, 0);
-    const logos = await this.db.branchPosSettings.findMany({
-      where: { branchId: { in: rows.map(r => r.branch.id) } },
-      select: { branchId: true, logoDataUrl: true },
-    });
     return {
       orders: this.format(rows),
       total,
       pending,
       accepted,
       rejected,
-      logos: Object.fromEntries(logos.map(x => [x.branchId, x.logoDataUrl])),
+      logos,
       items: await this.catalogue(this.db, rows, false),
     };
   }

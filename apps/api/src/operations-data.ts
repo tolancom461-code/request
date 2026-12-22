@@ -1,12 +1,38 @@
 import { Prisma } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient;
-export const orderHeader = {
+export const orderFields = {
   id: true, requestNumber: true, createdByUserId: true, branchId: true,
-  branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } },
   createdAt: true, approvedAt: true, rowVersion: true, status: true, fulfillmentKind: true, warehouseRunId: true,
 } satisfies Prisma.RequestRecordSelect;
+export const orderHeader = {
+  ...orderFields,
+  branch: { select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true } },
+} satisfies Prisma.RequestRecordSelect;
 type Header = Prisma.RequestRecordGetPayload<{ select: typeof orderHeader }>;
+
+// Only fetch branches on this scoped page. A large logo crosses the connection once
+// even when all 15 orders come from the same branch.
+export async function inboxBranches(tx: Tx, orders: Omit<Header, "branch">[]) {
+  const logos: Record<string, string | null> = {};
+  if (!orders.length) return { headers: [], logos };
+  const ids = [...new Set(orders.map(r => r.branchId))];
+  const rows = await tx.$queryRaw<(Header["branch"] & { settingsId: string | null; logo: string | null })[]>`
+    SELECT b.id, b.code, b.name_ar AS nameAr, b.name_en AS nameEn, b.name_ur AS nameUr,
+           s.branch_id AS settingsId, s.logo_data_url AS logo
+    FROM branches b LEFT JOIN branch_pos_settings s ON s.branch_id = b.id
+    WHERE b.id IN (${Prisma.join(ids)})`;
+  const branches = new Map(rows.map(({ settingsId, logo, ...branch }) => {
+    if (settingsId) logos[settingsId] = logo;
+    return [branch.id, branch] as const;
+  }));
+  const headers = orders.map(order => {
+    const branch = branches.get(order.branchId);
+    if (!branch) throw new Error("Missing branch for a scoped request.");
+    return { ...order, branch };
+  });
+  return { headers, logos };
+}
 
 type Detail = {
   requestId: string; id: string; requestedQuantity: Prisma.Decimal; conversionFactorSnapshot: Prisma.Decimal;

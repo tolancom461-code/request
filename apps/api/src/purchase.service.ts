@@ -1,5 +1,6 @@
 import { activeItemUnits } from "./operations-data.js";
-import { comparisonPrices, comparisonTotals, referencePrice, useReference, type ComparisonTotals } from "./warehouse-prices.js";
+import { comparisonPrices, referencePrice, useReference } from "./warehouse-prices.js";
+import { priceKey as costKey, refreshPurchasePrices, warehousePriceTotals } from "./purchase-price-summaries.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma, RequestStatus, type PurchaseCostBasis } from "@prisma/client";
 import { DocumentNumberingService, NUMBERING_TIME_ZONE } from "./document-numbering.service.js";
@@ -46,7 +47,7 @@ const activeLineInclude = {
   itemUnitSnapshot: { include: { unit: true } },
 } satisfies Prisma.RequestItemInclude;
 type Line = Prisma.RequestItemGetPayload<{ include: typeof activeLineInclude }>;
-const costKey = (itemId: string, supplierId: string) => `${itemId}:${supplierId}`;
+
 const dateOnly = (date: Date) => date.toISOString().slice(0, 10);
 const sortedIds = (ids: string[]) => [...new Set(ids)].sort();
 type PriceLine = {
@@ -143,39 +144,16 @@ export class PurchaseService {
   }
 
   private async warehouseTotals(tx: Tx, lines: PriceLine[], loadedUnits?: PriceUnits) {
-    const totals = new Map<string, ComparisonTotals>();
-    if (!lines.length) return totals;
-    const items = new Map(lines.map(line => [line.itemIdSnapshot, line.itemSnapshot]));
-    const suppliers = new Map(lines.flatMap(supplierChoices).map(s => [s.id, { id: s.id, code: s.supplierCode, name: s.supplierName }]));
-    const where = { itemId: { in: [...items.keys()] } };
-    const select = { id: true, itemId: true, supplierId: true, baseQuantity: true, netAmount: true,
-      purchasedOn: true, createdAt: true, invoiceReference: true };
-    const [history, units, receipts, openings] = await Promise.all([
-      this.historicalHistory.loadMany(tx, [...items.values()], [...suppliers.values()]),
-      loadedUnits ?? activeItemUnits(tx, [...items.keys()]),
-      tx.purchaseReceipt.findMany({ where, select }),
-      tx.openingPurchase.findMany({ where, select }),
-    ]);
-    function byItem<T extends { itemId: string }>(rows: T[]) {
-      const index = new Map<string, T[]>();
-      for (const row of rows) {
-        const entries = index.get(row.itemId) ?? [];
-        entries.push(row);
-        index.set(row.itemId, entries);
-      }
-      return index;
-    }
-    const itemUnits = byItem(units);
-    const itemReceipts = byItem(receipts);
-    const itemOpenings = byItem(openings);
-    for (const itemId of items.keys()) {
-      const prices = comparisonTotals(itemUnits.get(itemId) ?? [], history.get(itemId) ?? [],
-        itemReceipts.get(itemId) ?? [], itemOpenings.get(itemId) ?? []);
-      const base = itemUnits.get(itemId)?.find(u => u.isBaseUnit && u.activeBaseItemId === itemId && u.conversionFactorToBase.eq(1));
-      for (const link of items.get(itemId)!.supplierLinks) {
-        useReference(prices, link.supplierId, referencePrice(link, base?.unitId));
-      }
-      for (const [supplierId, summary] of prices) totals.set(costKey(itemId, supplierId), summary);
+    const items = new Map(lines.map(line => [line.itemIdSnapshot, {
+      ...line.itemSnapshot,
+      suppliers: supplierChoices(line).map(s => ({ id: s.id, code: s.supplierCode, name: s.supplierName })),
+    }]));
+    const units = loadedUnits ?? await activeItemUnits(tx, [...items.keys()]);
+    const totals = await warehousePriceTotals(tx, [...items.values()], units);
+    const bases = new Map(units.filter(u => u.isBaseUnit && u.activeBaseItemId === u.itemId
+      && u.conversionFactorToBase.eq(1)).map(u => [u.itemId, u.unitId]));
+    for (const item of items.values()) for (const link of item.supplierLinks) {
+      useReference(totals, costKey(item.id, link.supplierId), referencePrice(link, bases.get(item.id)));
     }
     return totals;
   }
@@ -345,10 +323,12 @@ export class PurchaseService {
         const { _sum } = await tx.purchaseReceipt.aggregate({ where: { allocationId: allocation.id }, _sum: { quantity: true } });
         if (quantity.plus(_sum.quantity ?? 0).gt(allocation.quantity)) throw new ConflictException({ code: "PURCHASE_QUANTITY_EXCEEDED", message: "Purchased quantity exceeds the remaining allocation." });
         const { itemIdSnapshot: itemId, conversionFactorSnapshot } = allocation.requestItem;
+        await tx.$queryRaw`SELECT id FROM items WHERE id = ${itemId} FOR UPDATE`;
         const receipt = await tx.purchaseReceipt.create({ data: {
           operationId: input.operationId, allocationId: allocation.id, itemId, supplierId: allocation.supplierId,
           quantity, unitCost, baseQuantity: quantity.mul(conversionFactorSnapshot), netAmount: quantity.mul(unitCost), purchasedOn, invoiceReference, recordedByUserId: userId,
         } });
+        await refreshPurchasePrices(tx, itemId, [allocation.supplierId]);
         await this.audit(tx, userId, requestId, "purchase.receipt_recorded", { receiptId: receipt.id, allocationId: allocation.id, quantity: quantity.toFixed(), unitCost: unitCost.toFixed(), purchasedOn: input.purchasedOn, invoiceReference });
       }, Prisma.TransactionIsolationLevel.ReadCommitted);
     } catch (error) {
@@ -501,6 +481,7 @@ export class PurchaseService {
           };
         });
         const { count } = await tx.openingPurchase.createMany({ data });
+        await refreshPurchasePrices(tx, itemId, sortedIds(pending.map(row => row.supplierId)));
         await tx.auditLog.create({ data: {
           actorType: "user", actorUserId: userId, entityType: "item", entityId: itemId, action: "purchase.opening_recorded",
           afterData: { count, operationIds: pending.map(row => row.operationId) },

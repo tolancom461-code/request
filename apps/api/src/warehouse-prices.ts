@@ -9,6 +9,7 @@ type Unit = {
 type Native = {
   id: string; supplierId: string; purchasedOn: Date; createdAt: Date;
   baseQuantity: Prisma.Decimal; netAmount: Prisma.Decimal; invoiceReference: string | null;
+  sheetNumber?: string | null;
 };
 type Movement = {
   id: string; supplierId: string; date: string; source: "warehouse" | "opening" | "historical";
@@ -83,8 +84,16 @@ type Group = { rows: Movement[]; excluded: Reasons };
 export type ComparisonTotals = {
   reference?: ReferencePrice;
   last: Movement | undefined; totalAmount: Prisma.Decimal; totalBaseQuantity: Prisma.Decimal;
+  purchaseCount: number; minimumCost: Prisma.Decimal | null; maximumCost: Prisma.Decimal | null;
+  basePrices?: { last: Prisma.Decimal; average: Prisma.Decimal };
   historicalCount: number; excluded: Reasons;
 };
+
+export function emptyComparison(): ComparisonTotals {
+  return { last: undefined, totalAmount: new Decimal(0), totalBaseQuantity: new Decimal(0),
+    purchaseCount: 0, minimumCost: null, maximumCost: null, historicalCount: 0,
+    excluded: { unit: 0, tax: 0, invalid: 0 } };
+}
 
 type ReferencePrice = { cost: string; source: string };
 type PriceLink = Pick<Prisma.ItemSupplierGetPayload<{}>, "referenceUnitId" | "referenceCost" | "referenceSource">;
@@ -98,11 +107,7 @@ export function referencePrice(link: PriceLink, baseUnitId: string | undefined):
 export function useReference(totals: Map<string, ComparisonTotals>, supplierId: string, reference: ReferencePrice | undefined) {
   if (!reference || totals.get(supplierId)?.last) return;
   const current = totals.get(supplierId);
-  totals.set(supplierId, {
-    reference, last: undefined, historicalCount: 0,
-    totalAmount: new Decimal(0), totalBaseQuantity: new Decimal(0),
-    excluded: current?.excluded ?? { unit: 0, tax: 0, invalid: 0 },
-  });
+  totals.set(supplierId, { ...(current ?? emptyComparison()), reference });
 }
 
 export function comparisonTotals(units: readonly Unit[], history: readonly HistoricalCardPurchase[],
@@ -120,7 +125,7 @@ export function comparisonTotals(units: readonly Unit[], history: readonly Histo
       groupFor(row.supplierId).rows.push({
         id: row.id, supplierId: row.supplierId, date: row.purchasedOn.toISOString().slice(0, 10),
         source, base: new Decimal(row.baseQuantity), amount: new Decimal(row.netAmount),
-        order: row.createdAt.getTime(), document: row.invoiceReference?.trim() || "", references: [reference(row.invoiceReference)],
+        order: row.createdAt.getTime(), document: row.invoiceReference?.trim() || row.sheetNumber || "", references: [reference(row.invoiceReference)],
       });
     }
   }
@@ -146,7 +151,7 @@ export function comparisonTotals(units: readonly Unit[], history: readonly Histo
   for (const [supplierId, { rows, excluded }] of groups) {
     const seen = new Map<string, Movement["source"]>();
     const ids = new Set<string>();
-    const result: ComparisonTotals = { last: undefined, totalAmount: new Decimal(0), totalBaseQuantity: new Decimal(0), historicalCount: 0, excluded };
+    const result = { ...emptyComparison(), excluded };
     // For a shared invoice prefer recorded receipts, then openings, then imports.
     // Keep all distinct lines from the winning source, including partial receipts.
     for (const row of rows.sort(compare)) {
@@ -157,6 +162,10 @@ export function comparisonTotals(units: readonly Unit[], history: readonly Histo
       if (refs.some(ref => seen.has(ref) && seen.get(ref) !== row.source)) continue;
       for (const ref of refs) seen.set(ref, row.source);
       result.last ??= row;
+      result.purchaseCount++;
+      const cost = row.amount.div(row.base);
+      if (result.minimumCost === null || cost.lt(result.minimumCost)) result.minimumCost = cost;
+      if (result.maximumCost === null || cost.gt(result.maximumCost)) result.maximumCost = cost;
       result.totalAmount = result.totalAmount.add(row.amount);
       result.totalBaseQuantity = result.totalBaseQuantity.add(row.base);
       if (row.source === "historical") result.historicalCount++;
@@ -168,12 +177,14 @@ export function comparisonTotals(units: readonly Unit[], history: readonly Histo
 
 export function comparisonPrices(row: ComparisonTotals | undefined, factor: Prisma.Decimal) {
   const last = row?.last;
+  // Avoid rounding twice for packs: convert from the exact amounts before rounding.
+  const ready = factor.eq(1) ? row?.basePrices : undefined;
   return {
     reference: !last && row?.reference ? {
       source: row.reference.source, cost: new Decimal(row.reference.cost).mul(factor).toDecimalPlaces(6).toFixed(),
     } : undefined,
-    lastCost: last ? last.amount.mul(factor).div(last.base).toDecimalPlaces(6).toFixed() : null,
-    averageCost: row && last ? row.totalAmount.mul(factor).div(row.totalBaseQuantity).toDecimalPlaces(6).toFixed() : null,
+    lastCost: ready?.last.toFixed() ?? (last ? last.amount.mul(factor).div(last.base).toDecimalPlaces(6).toFixed() : null),
+    averageCost: ready?.average.toFixed() ?? (row && last ? row.totalAmount.mul(factor).div(row.totalBaseQuantity).toDecimalPlaces(6).toFixed() : null),
     lastPurchasedAt: last?.date ?? null,
     lastDocument: last?.document || null,
     historicalCount: row?.historicalCount ?? 0,

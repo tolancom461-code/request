@@ -21,8 +21,12 @@ export class RequestLinePreparationService {
 
   // Load only the links and units needed for this transaction, never product images.
   async snapshotResolver(tx: Transaction, branchId: string, inputs: SnapshotInput[]) {
-    const { links, units: byId } = await this.suppliers.resolveCartInputs(tx,
+    const selections = await this.suppliers.resolveCartInputs(tx,
       [...new Set(inputs.map(x => x.branchItemId))], [...new Set(inputs.map(x => x.itemUnitId))], branchId);
+    return this.resolver(selections);
+  }
+
+  private resolver({ links, units: byId }: Awaited<ReturnType<ItemSupplierService["resolveCartInputs"]>>) {
     return (input: SnapshotInput) => {
       const requestedQuantity = new Decimal(input.requestedQuantity);
       if (!requestedQuantity.isFinite() || requestedQuantity.lte(0) || requestedQuantity.gte("1e12") || requestedQuantity.decimalPlaces() > 6) {
@@ -105,11 +109,11 @@ export class RequestLinePreparationService {
   }
 
   async refreshAuthoritativeSnapshots(tx: Transaction, requestId: string, branchId: string) {
-    const activeLines = await tx.requestItem.findMany({ where: { requestId, lineStatus: "active" } });
+    const inputs = await this.suppliers.submissionInputs(tx, requestId, branchId);
+    const activeLines = inputs.lines;
     if (!activeLines.length) throw new BadRequestException("A request requires at least one active line.");
-    const resolve = await this.snapshotResolver(tx, branchId, activeLines.map(line => ({
-      branchItemId: line.branchItemIdSnapshot, itemUnitId: line.itemUnitIdSnapshot, requestedQuantity: line.requestedQuantity,
-    })));
+    const resolve = this.resolver(inputs);
+    const updates: Array<{ id: string; snapshot: ReturnType<typeof resolve> }> = [];
     const changes: Array<{ id: string; before: Record<string, string>; after: Record<string, string> }> = [];
     for (const line of activeLines) {
       const before = {
@@ -131,7 +135,7 @@ export class RequestLinePreparationService {
       if (line.itemIdSnapshot !== snapshot.itemIdSnapshot || line.supplierIdSnapshot !== snapshot.supplierIdSnapshot ||
           line.supplierCodeSnapshot !== snapshot.supplierCodeSnapshot || line.supplierNameSnapshot !== snapshot.supplierNameSnapshot ||
           !line.conversionFactorSnapshot.eq(snapshot.conversionFactorSnapshot) || !line.baseQuantitySnapshot.eq(snapshot.baseQuantitySnapshot)) {
-        await tx.requestItem.update({ where: { id: line.id }, data: snapshot });
+        updates.push({ id: line.id, snapshot });
       }
       changes.push({
         id: line.id,
@@ -148,6 +152,24 @@ export class RequestLinePreparationService {
           baseQuantitySnapshot: snapshot.baseQuantitySnapshot.toString(),
         },
       });
+    }
+    // Validate the entire cart before writing. Never overwrite quantities or selected
+    // units from the client, and keep the number of bound parameters bounded.
+    for (let offset = 0; offset < updates.length; offset += 100) {
+      const batch = updates.slice(offset, offset + 100);
+      const cases = (key: keyof ReturnType<typeof resolve>) => Prisma.sql`CASE id
+        ${Prisma.join(batch.map(({ id, snapshot }) => Prisma.sql`WHEN ${id} THEN ${snapshot[key]}`), " ")} END`;
+      const changed = await tx.$executeRaw`
+        UPDATE request_items SET
+          item_id_snapshot = ${cases("itemIdSnapshot")},
+          supplier_id_snapshot = ${cases("supplierIdSnapshot")},
+          supplier_code_snapshot = ${cases("supplierCodeSnapshot")},
+          supplier_name_snapshot = ${cases("supplierNameSnapshot")},
+          conversion_factor_snapshot = ${cases("conversionFactorSnapshot")},
+          base_quantity_snapshot = ${cases("baseQuantitySnapshot")}
+        WHERE request_id = ${requestId} AND line_status = 'active'
+          AND id IN (${Prisma.join(batch.map(row => row.id))})`;
+      if (changed !== batch.length) throw new ConflictException("Request lines changed during submission.");
     }
     return changes;
   }

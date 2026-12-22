@@ -107,7 +107,7 @@ describe("historical operational supplier plan", () => {
 
 function fixture(inventory = empty()) {
   let state = { items: inventory.items.map(item => ({ ...item })), suppliers: inventory.suppliers.map(supplier => ({ ...supplier })),
-    categories: inventory.categories.map(category => ({ ...category })), links: [...inventory.itemSuppliers], audits: [] as any[] };
+    categories: inventory.categories.map(category => ({ ...category })), links: [...inventory.itemSuppliers], audits: [] as any[], priceRevision: 1 };
   let failLinks = false;
   const matches = (row: any, where: any) => Object.entries(where || {}).every(([key, value]: [string, any]) =>
     value && typeof value === "object" && "in" in value ? value.in.includes(row[key]) : row[key] === value);
@@ -128,6 +128,7 @@ function fixture(inventory = empty()) {
     auditLog: { createMany: async ({ data }: any) => { let count = 0; for (const row of data) if (!state.audits.some(before => before.id === row.id)) { state.audits.push(structuredClone(row)); count++; } return { count }; } },
     $queryRaw: async () => [],
     $executeRaw: async (parts: TemplateStringsArray, changes: any) => {
+      if (parts.join("").includes("UPDATE purchase_price_state")) { state.priceRevision++; return 1; }
       assertKnownItemColumns(parts.join("?"));
       let count = 0;
       for (let index = 0; index < changes.values.length; index += 2) {
@@ -159,6 +160,7 @@ describe("historical operational supplier apply", () => {
     const second = await f.service.execute(plan);
     expect(second.counts).toEqual({ categoriesCreated: 0, suppliersCreated: 0, itemsCreated: 0, linksCreated: 0, defaultsAssigned: 0, itemsSkipped: 0 });
     expect(f.state().audits).toHaveLength(2);
+    expect(f.state().priceRevision).toBe(3); // one per new mapping audit, none on replay
     expect(f.state().audits[1].afterData).toMatchObject({ operationId: plan.operationId, sourceFingerprint: plan.sourceFingerprint,
       items: [{ itemId: plan.items[0].id, sourceCode: "001", sourceLineIds: ["a", "b"] }] });
   });

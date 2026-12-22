@@ -18,7 +18,7 @@ function fixture(inputs: HistoricalNormalizedData[], kind = "purchase") {
   let state = {
     rows: inputs.map((row, index) => ({ id: `row${index}`, batchId: "batch", sourceRow: index + 5,
       sourceDocumentNumber: row.number || null, normalizedData: row, rawData: { original: index }, issues: [], status: "pending", documentId: null })),
-    docs: [] as any[], entities: [] as any[], lines: [] as any[], audits: [] as any[],
+    docs: [] as any[], entities: [] as any[], lines: [] as any[], audits: [] as any[], priceRevision: 1,
   };
   let failLines = false;
   const matches = (row: any, where: any): boolean => Object.entries(where).every(([key, value]: [string, any]) => {
@@ -30,6 +30,7 @@ function fixture(inputs: HistoricalNormalizedData[], kind = "purchase") {
       ? [...new Set(state.rows.filter(row => row.status === "pending").map(row => row.sourceDocumentNumber))].slice(0, 20).map(number => ({ number }))
       : [{ id: "batch" }]),
     $executeRaw: vi.fn(async (_strings: TemplateStringsArray, changes: Prisma.Sql, batchId: string) => {
+      if (_strings.join("").includes("UPDATE purchase_price_state")) { state.priceRevision++; return 1; }
       const changesByNumber = new Map<string | null, { status: string; documentId: string | null; reason: string | null }>();
       for (let index = 0; index < changes.values.length; index += 4) {
         changesByNumber.set(changes.values[index] as string | null, {
@@ -146,10 +147,12 @@ describe("historical import document integrity", () => {
     expect(f.tx.historicalEntity.findMany).toHaveBeenCalledTimes(1);
     expect(f.tx.historicalDocumentLine.createMany).toHaveBeenCalledTimes(1);
     expect(f.tx.auditLog.createMany).toHaveBeenCalledTimes(1);
-    expect(f.tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(f.tx.$executeRaw).toHaveBeenCalledTimes(2); // status batch and price invalidation
+    expect(f.state().priceRevision).toBe(2);
     expect(f.state().entities.filter(entity => entity.kind === "supplier")).toHaveLength(20);
     const second = await f.service.commit("user", "batch");
     expect(second.processedDocuments).toBe(4); expect(second.done).toBe(true);
+    expect(f.state().priceRevision).toBe(3);
     expect(f.state().docs).toHaveLength(24); expect(f.state().lines).toHaveLength(24); expect(f.state().audits).toHaveLength(24);
     expect(f.state().rows.every(row => row.status === "imported" && row.documentId)).toBe(true);
   });
@@ -168,6 +171,7 @@ describe("historical import document integrity", () => {
       normalized({ number: "INT2", partyName: "فرع ب", warehouseName: "المستودع ب" }),
     ], "transfer");
     await f.service.commit("user", "batch");
+    expect(f.state().priceRevision).toBe(1);
     const branches = new Map(f.state().entities.filter(entity => entity.kind === "branch").map(entity => [entity.name, entity.id]));
     const warehouses = new Map(f.state().entities.filter(entity => entity.kind === "warehouse").map(entity => [entity.name, entity.id]));
     expect(f.state().docs[0]).toMatchObject({ branchId: branches.get("فرع أ"), warehouseId: warehouses.get("المستودع أ"), supplierId: null });

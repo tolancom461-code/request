@@ -346,3 +346,96 @@ it("SP-01 limits administrator photo writes to items of the selected branch and 
     await db.item.updateMany({where:{id:potato.itemId,imageObjectKey:key},data:{imageObjectKey:null}});
   }
 });
+
+it("DB-003 rejects a partially invalid cart, refreshes changed snapshots together and accepts a replay once", async () => {
+  const draft = await call(employee, "/requisitions", { branchId });
+  const path = "/requisitions/" + draft.id;
+  let version = draft.rowVersion;
+  for (const item of [potato, milk, oil]) {
+    const line = await call(employee, path + "/items", {
+      branchItemId: item.branchItemId, itemUnitId: item.packId, requestedQuantity: "2.5", expectedRowVersion: version,
+    });
+    version = line.rowVersion;
+  }
+  const headers = sessions[employee].headers;
+  sessions[employee].headers = {
+    ...headers, "x-cart-actor": sessions[employee].id, "x-cart-generation": "2", "x-cart-operation": randomUUID(),
+  };
+  const send = (status: number) => call(employee, path + "/submit", { expectedRowVersion: version }, status);
+  const notices = () => db.notification.findMany({ where: {
+    type: "request.pending_approval", payload: { path: "$.requestId", equals: draft.id },
+  } });
+  const newOwner = { where: { id: potato.itemId }, data: { defaultSupplierId: alternative } };
+  try {
+    await db.item.update(newOwner);
+    await db.itemUnit.update({ where: { id: milk.packId }, data: { conversionFactorToBase: "12.345678" } });
+    await db.branchItem.update({ where: { id: oil.branchItemId }, data: { status: "inactive" } });
+    await send(400);
+    await db.branchItem.update({ where: { id: oil.branchItemId }, data: { status: "active" } });
+    await db.itemUnit.update({ where: { id: oil.packId }, data: { status: "inactive" } });
+    await send(400);
+    expect(await db.requestRecord.findUniqueOrThrow({ where: { id: draft.id } }))
+      .toMatchObject({ status: "draft", rowVersion: version, submittedAt: null });
+    expect(await db.requestItem.count({ where: { requestId: draft.id, supplierIdSnapshot: alternative } })).toBe(0);
+    expect(await notices()).toHaveLength(0);
+    await db.itemUnit.update({ where: { id: oil.packId }, data: { status: "active" } });
+    await send(201);
+    await send(201);
+    const lines = await db.requestItem.findMany({ where: { requestId: draft.id } });
+    expect(lines).toHaveLength(3);
+    const saved = (p: Product) => lines.find(l => l.itemIdSnapshot === p.itemId)!;
+    expect(saved(potato).supplierIdSnapshot).toBe(alternative);
+    expect(saved(potato).baseQuantitySnapshot.toFixed()).toBe("25");
+    expect(saved(milk).supplierIdSnapshot).toBe(supplierId);
+    expect(saved(milk).conversionFactorSnapshot.toFixed()).toBe("12.345678");
+    expect(saved(milk).baseQuantitySnapshot.toFixed()).toBe("30.864195");
+    expect(saved(oil).baseQuantitySnapshot.toFixed()).toBe("10");
+    const logs = await db.auditLog.findMany({ where: { entityId: draft.id, action: "first_submitted" } });
+    expect(logs).toHaveLength(1);
+    for (const data of [logs[0].beforeData, logs[0].afterData]) {
+      expect((data as { snapshots: unknown[] }).snapshots).toHaveLength(3);
+    }
+    const received = (await notices()).filter(n => n.recipientUserId === sessions[manager].id);
+    expect(received).toHaveLength(1);
+    expect(received[0].payload).toMatchObject({ requestId: draft.id, branch: { id: branchId } });
+  } finally {
+    sessions[employee].headers = headers;
+    await db.item.update({ where: { id: potato.itemId }, data: { defaultSupplierId: supplierId } });
+    await db.itemUnit.update({ where: { id: milk.packId }, data: { conversionFactorToBase: 24 } });
+    await db.itemUnit.update({ where: { id: oil.packId }, data: { status: "active" } });
+    await db.branchItem.update({ where: { id: oil.branchItemId }, data: { status: "active" } });
+  }
+});
+
+it("DB-003 keeps pagination, scoped totals, search and logos consistent across both inbox views", async () => {
+  const initial = await call(manager, "/operations/inbox");
+  const history = await call(manager, "/operations/inbox?history=1");
+  const key = "DB003-" + tag;
+  const seed = { branchId, createdByUserId: sessions[employee].id, submittedAt: new Date() };
+  const logo = "data:image/png;base64,c2FtcGxl";
+  await db.branchPosSettings.create({ data: { branchId, categoryOrder: [], logoDataUrl: logo } });
+  await db.branchPosSettings.create({ data: { branchId: other, categoryOrder: [], logoDataUrl: "outside" } });
+  await db.requestRecord.createMany({ data: [
+    ...Array.from({ length: 16 }, (_, i) => ({
+      ...seed, requestNumber: key + "-" + i, status: "pending_approval" as const,
+    })),
+    { ...seed, requestNumber: key + "-out", status: "pending_approval", branchId: other },
+    { ...seed, requestNumber: key + "-rejected", status: "rejected" },
+    { ...seed, requestNumber: key + "-returned", status: "returned" },
+    { ...seed, requestNumber: key + "-draft", status: "draft", submittedAt: null },
+  ] });
+  const page = await call(manager, "/operations/inbox");
+  expect(page).toMatchObject({ total: initial.total + 16, pending: initial.pending + 16,
+    accepted: initial.accepted, rejected: initial.rejected + 1 });
+  expect(page.logos).toEqual({ [branchId]: logo });
+  const search = await call(manager, "/operations/inbox?q=" + key + "&page=2");
+  expect(search).toMatchObject({ total: 16, pending: page.pending });
+  expect(search.orders).toHaveLength(1);
+  const empty = await call(manager, "/operations/inbox?q=" + key + "&page=3");
+  expect(empty).toMatchObject({ total: 16, orders: [], logos: {}, items: {} });
+  const reviewed = await call(manager, "/operations/inbox?history=1");
+  expect(reviewed.total).toBe(history.total + 2);
+  const filtered = await call(manager, "/operations/inbox?history=1&q=" + key + "-returned");
+  expect(filtered).toMatchObject({ total: 1, pending: page.pending, rejected: page.rejected });
+  expect(filtered.orders[0].status).toBe("returned");
+});
