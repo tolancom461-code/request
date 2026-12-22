@@ -34,10 +34,14 @@ async function call(role: Role, path: string, body?: object, expected = body ? 2
   const {headers, ip} = sessions[role];
   const response = await app.inject({method, url: prefix + path, headers, remoteAddress: ip, payload: body});
   expect(response.statusCode, role + " " + path + " " + response.statusCode).toBe(expected);
+  if (expected >= 400) expect(response.headers["server-timing"]).toBeUndefined();
   if (expected === 201 && (path === "/operations/issue" || path === "/operations/warehouse")) {
     const timing = String(response.headers["server-timing"]);
     expect(timing).toContain("access;dur=");
     expect(timing).toContain("transaction;dur=");
+    expect(timing).toContain("tx_open;dur=");
+    expect(timing).toContain("tx_close;dur=");
+    expect(timing).toMatch(/db;dur=\d+\.\d;desc="\d+ calls"/);
     expect(timing.includes("pricing;dur=")).toBe(path === "/operations/issue");
   }
   return response.json();
@@ -161,6 +165,14 @@ async function batch(id: string, inspect = false) {
 }
 const input = (b:Batch) => ({kind:b.kind,runId:b.id,revision:b.revision,
   requests:b.orders.map(({id,version})=>({id,version}))});
+
+if (process.env.ROM_PROFILE_LOCAL === "1" && new URL(url).hostname === "127.0.0.1") {
+  it("DB-005 profiles the monthly flow on an isolated MySQL instance", async () => {
+    const { profileMonthly } = await import("./operation-profile.js");
+    await profileMonthly({app, db, branchId, supplierId, milk, branch:sessions[employee],
+      manager:sessions[manager], warehouse:sessions[warehouse]});
+  }, 240_000);
+}
 
 it("SP-02/03 simulates return, approval, stock count, pack edit and two supplier lists", async () => {
   const pending=await submit([{item:potato,quantity:"255"},{item:milk,quantity:"72"},{item:oil,quantity:"4"}]);

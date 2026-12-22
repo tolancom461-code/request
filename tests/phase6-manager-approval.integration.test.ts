@@ -11,6 +11,17 @@ const prisma = new PrismaClient({ datasources: { db: { url: secureMysqlUrl(proce
 const password = "phase6-test-password";
 const url = (path: string) => `/api/v1${path}`;
 type Login = { cookie: string; csrf: string };
+function expectSubmissionTiming(header: string) {
+  const fields = header.split(", ");
+  expect(fields.map(field => field.split(";")[0]).sort()).toEqual([
+    "access", "db", "db_max", "grants", "rom", "session", "transaction", "tx_close", "tx_open",
+  ]);
+  for (const field of fields) {
+    expect(field).toMatch(field.startsWith("db;")
+      ? /^db;dur=\d+\.\d;desc="[1-9]\d* calls"$/
+      : /^\w+;dur=\d+\.\d$/);
+  }
+}
 let app: NestFastifyApplication;
 let suffix = "";
 let branchId = "";
@@ -185,7 +196,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     const submissionTime = Date.now() - sent;
     expect(submitted.status).toBe(201);
     expect(submitted.body.status).toBe("pending_approval");
-    expect(submitted.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d, access;dur=\d+\.\d, transaction;dur=\d+\.\d$/);
+    expectSubmissionTiming(submitted.headers["server-timing"]);
     expect(submitted.body.items.filter((x: { lineStatus: string }) => x.lineStatus === "active")).toHaveLength(20);
     const inbox = await request(app.getHttpServer()).get(url("/operations/inbox?history=0&page=1&q=")).set("Cookie", managerLogin.cookie);
     expect(inbox.status).toBe(200);
@@ -220,7 +231,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     expect(await prisma.requestRecord.findUnique({where:{id}})).toMatchObject({status:"draft",rowVersion});
     expect(await prisma.requestItem.count({where:{requestId:id,lineStatus:"active"}})).toBe(1);
     const result = await send(edits).expect(201);
-    expect(result.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d, access;dur=\d+\.\d, transaction;dur=\d+\.\d$/);
+    expectSubmissionTiming(result.headers["server-timing"]);
     expect(result.body).toMatchObject({id,submissionKey:key,requestNumber:draft.body.requestNumber,status:"pending_approval",
       rowVersion:rowVersion+3,items:[{requestedQuantity:"3",lineStatus:"active"}]});
     expect((await send(edits).expect(201)).body).toEqual(result.body);

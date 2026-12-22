@@ -167,7 +167,7 @@ class FoundationController {
 @Module({
   controllers: [OperationsController, AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, PurchaseController, PurchaseHistoryController, NotificationController],
   providers: [
-    PrismaService,
+    { provide: PrismaService, useFactory: PrismaService.create },
     SessionService,
     SessionEvents,
     AccessService,

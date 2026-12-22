@@ -6,7 +6,7 @@ import { BranchScopeService, type BranchScope } from "./security.js";
 import { NotificationService } from "./notification.service.js";
 import { DocumentNumberingService } from "./document-numbering.service.js";
 import { PurchaseService } from "./purchase.service.js";
-import { timed } from "./operation-timing.js";
+import { measuredTransaction, timed } from "./operation-timing.js";
 import { activeItemUnits, inboxBranches, orderFields, orderHeader, withLines, type OrderRow as Row } from "./operations-data.js";
 import { StorageService } from "./storage.service.js";
 import {
@@ -124,7 +124,7 @@ export class OperationsService {
           }
         : {}),
     };
-    const { rows, total, pending, rejected, accepted, logos } = await timed("transaction", () => this.db.$transaction(async tx => {
+    const { rows, total, pending, rejected, accepted, logos } = await timed("transaction", () => measuredTransaction(this.db, async tx => {
       const orders = await tx.requestRecord.findMany({
         where,
         select: orderFields,
@@ -188,7 +188,7 @@ export class OperationsService {
   }
   async list(user: string, worker: boolean, view: "open" | "issued" | "all" = "open") {
     const scope = await this.scopes.scopeFor(user);
-    return timed("transaction", () => this.db.$transaction(
+    return timed("transaction", () => measuredTransaction(this.db,
       async tx => {
         const rows = await withLines(tx, await tx.requestRecord.findMany({
           where: {
@@ -249,7 +249,7 @@ export class OperationsService {
   }
   async prices(user: string, ids: string[]) {
     const scope = await this.scopes.scopeFor(user);
-    return timed("transaction", () => this.db.$transaction(
+    return timed("transaction", () => measuredTransaction(this.db,
       async tx => {
         const lines = await tx.requestItem.findMany({
           where: {

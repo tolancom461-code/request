@@ -1,4 +1,5 @@
 import { scheduleSync } from "./background-client";
+import { workspaceRequest } from "./operation-metrics";
 import { imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 export { resourceFor } from "./sync-contract";
 import { forgetRequestPages, pageKey, pages, pending, requestStorageOnce } from "./offline-db";
@@ -105,17 +106,17 @@ export function cacheable(path: string) {
 
 export async function workspaceFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const scope = current.scope;
-  if (!scope) return fetch(path, init);
+  if (!scope) return workspaceRequest("", path, init);
   if (!cacheable(path) || (init.method ?? "GET") !== "GET") {
     if (!current.connected) throw new Error(i18n.t("liveRequired"));
-    return fetch(path, { ...init, headers: scopedHeaders(scope, init.headers),
+    return workspaceRequest(scope, path, { ...init, headers: scopedHeaders(scope, init.headers),
       signal: init.signal ?? AbortSignal.timeout(60000) });
   }
   const key = pageKey(scope, path);
   if (current.connected) {
     let response: Response | undefined;
     try {
-      response = await fetch(path, { ...init, headers: scopedHeaders(scope, init.headers),
+      response = await workspaceRequest(scope, path, { ...init, headers: scopedHeaders(scope, init.headers),
         signal: AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(20000)]) });
     } catch (error) {
       if (init.signal?.aborted) throw error;
@@ -194,7 +195,7 @@ export async function syncWork(scope: string, signal: AbortSignal) {
   const headers = scopedHeaders(scope);
   const options = { credentials: "same-origin", cache: "no-store", headers,
     signal: AbortSignal.any([signal, AbortSignal.timeout(imagePath.test(work.path) ? imageTimeoutMs : 60000)]) } as const;
-  const token = await fetch("/api/v1/auth/csrf", options);
+  const token = await workspaceRequest(scope, "/api/v1/auth/csrf", options);
   if (!active()) return;
   if ([401,403].includes(token.status)) return endSession();
   if (!token.ok) throw new Error("CSRF unavailable");
@@ -204,7 +205,7 @@ export async function syncWork(scope: string, signal: AbortSignal) {
   const payload = wireBody(work.path, work.body, headers);
   current.sending = work.key;
   try {
-    const response = await fetch(work.path, { ...options, method: work.method, body: payload });
+    const response = await workspaceRequest(scope, work.path, { ...options, method: work.method, body: payload });
     if (!active()) return;
     if (response.status === 401) return endSession();
     if (response.status === 403) {

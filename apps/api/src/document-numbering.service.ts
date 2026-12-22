@@ -1,6 +1,7 @@
 import { ConflictException, Inject, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
+import { measuredTransaction } from "./operation-timing.js";
 
 // Every automatically numbered document type is registered here with its own unique prefix.
 export const DOCUMENT_NUMBERING = {
@@ -23,7 +24,7 @@ export class DocumentNumberingService {
   async transaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>, isolationLevel?: Prisma.TransactionIsolationLevel): Promise<T> {
     for (let attempt = 0; attempt < 6; attempt++) {
       try {
-        return await this.prisma.$transaction(work, { maxWait: 30_000, timeout: 60_000, isolationLevel });
+        return await measuredTransaction(this.prisma, work, { maxWait: 30_000, timeout: 60_000, isolationLevel });
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError)) throw error;
         // Raw SELECT/INSERT deadlocks surface as P2010 with the MySQL error number.

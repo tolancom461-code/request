@@ -1,4 +1,4 @@
-import { timed } from "./operation-timing.js";
+import { measuredTransaction, timed } from "./operation-timing.js";
 import { cartReceipt } from "./cart-receipt.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import type { BranchScope } from "./security.js";
@@ -94,7 +94,7 @@ export class RequestSubmissionService {
 
   submitSavedCart(requestId: string, actorUserId: string, expectedRowVersion: number | undefined,
     status: "draft" | "returned", operationId: string, scope: BranchScope) {
-    return timed("transaction", () => this.prisma.$transaction(
+    return timed("transaction", () => measuredTransaction(this.prisma,
       tx => this.submitCartInTransaction(tx, requestId, actorUserId, expectedRowVersion, status, operationId, scope),
       { maxWait: 10_000, timeout: 60_000 },
     ));

@@ -108,7 +108,7 @@ export class AccessGuard implements CanActivate {
     const http = context.switchToHttp();
     const request = http.getRequest<AuthenticatedRequest>();
     const id = this.sessions.requestSessionId(request);
-    const session = await this.sessions.get(id);
+    const session = await timed("session", () => this.sessions.get(id));
     if (!session) {
       if (id && this.sessions.wasDisabled(id)) {
         // EventSource cannot read the error body. Preserve the reason for its /me recheck.
@@ -122,7 +122,7 @@ export class AccessGuard implements CanActivate {
       this.sessions.assertCsrf(session, request.headers["x-csrf-token"] as string | undefined, request.headers.origin);
     }
 
-    const access = await this.access.forUser(session.userId);
+    const access = await timed("grants", () => this.access.forUser(session.userId));
     const expectedScope = request.headers["x-rom-scope"];
     if (expectedScope !== undefined && expectedScope !== workspaceScope(access)) {
       throw new ForbiddenException({ code: "WORKSPACE_CHANGED", message: "Workspace access has changed." });

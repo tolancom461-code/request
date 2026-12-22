@@ -64,6 +64,7 @@ import { resolveLocale } from "./theme";
 import { accountDisabled, endSession, notifySessionExpired, PAGE_PERMISSION_DENIED_EVENT, SESSION_EXPIRED_EVENT, watchSession } from "./session-events";
 import { brand } from "./brand";
 import { SyncNotice, useWorkspaceSync } from "./workspace-sync";
+import { OperationTimings } from "./components/operation-timings";
 import { revokeWorkspace, storedGrant } from "./workspace-store";
 import { branchAccess, forgetAccess } from "./branch-cache";
 import { resolveWorkspaceAccess } from "./workspace-access";
@@ -364,6 +365,9 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
             branch={dedicated ? user.posBranchId : undefined} cart={permissions.includes("request.submit")}
             open={backupOpen} show={showBackup} live={workspace.live} />}
           <SyncNotice state={workspace} />
+          {(dedicated || user.workspaceScope) && new URLSearchParams(window.location.search).get("romTiming") === "1" &&
+            <OperationTimings key={user.id + ":" + (user.workspaceScope ?? user.posBranchId)}
+              scope={dedicated ? "" : user.workspaceScope!} />}
           {!online && !dedicated && !workspace.enabled && <OfflineNotice message={t("offlineBanner")} />}
           <Suspense fallback={<RouteLoading />}>
           {workspace.ready && renderWorkspace()}

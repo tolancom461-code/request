@@ -1,4 +1,4 @@
-import { timed } from "./operation-timing.js";
+import { measuredTransaction, timed } from "./operation-timing.js";
 import { compareRequestEvents } from "./request-history.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, ApprovalDecision, Prisma, RequestStatus } from "@prisma/client";
@@ -219,7 +219,7 @@ export class ManagerApprovalService {
   }
 
   async approve(userId: string, requestId: string, input: DecisionInput, minimal = false) {
-    return timed("transaction", () => this.prisma.$transaction(async (tx) => {
+    return timed("transaction", () => measuredTransaction(this.prisma, async (tx) => {
       const request = await this.lockScopedPendingRequest(tx, userId, requestId, input.expectedRowVersion);
       await this.validateApprovalLines(tx, requestId);
       const occurredAt = new Date();
