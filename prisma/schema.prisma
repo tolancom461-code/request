@@ -324,6 +324,7 @@ model RequestRecord {
 
   @@index([branchId, status])
   @@index([createdByUserId, status])
+  @@index([status, updatedAt, id], map: "requests_status_updated_id_idx")
   @@map("requests")
 }
 
@@ -411,6 +412,7 @@ model AuditLog {
 
   @@index([entityType, entityId, occurredAt])
   @@index([actorUserId])
+  @@index([occurredAt, id], map: "audit_logs_time_id_idx")
   @@map("audit_logs")
 }
 
@@ -654,6 +656,7 @@ model HistoricalDocument {
   @@index([branchId, documentDate])
   @@index([warehouseId, documentDate])
   @@index([kind, documentDate])
+  @@index([documentDate, number, id], map: "hist_docs_date_number_id_idx")
   @@map("historical_documents")
 }
 
@@ -681,5 +684,6 @@ model HistoricalDocumentLine {
   @@unique([documentId, position])
   @@index([itemId, documentId])
   @@index([unitId])
+  @@index([sourceCode, documentId], map: "hist_lines_source_code_doc_idx")
   @@map("historical_document_lines")
 }

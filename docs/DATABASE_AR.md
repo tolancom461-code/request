@@ -2,7 +2,7 @@
 
 [فهرس التوثيق](README.md) · [البنية التقنية](ARCHITECTURE_AR.md) · [الصلاحيات](ACCESS_AR.md)
 
-يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-21.
+يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-22.
 
 ## كيف أتتبّع عملية؟
 
@@ -26,6 +26,21 @@
 
 هذه مفاتيح داخل JSON. لا تفرض القاعدة مفاتيح خارجية على محتوى JSON. تقبل القراءة غيابها في السجلات السابقة. يضمن [ترحيل SP-001](../prisma/migrations/20261221120000_smart_purchasing_foundation/migration.sql) وجود صلاحية الصور ومنحها لمدير النظام. كانت الصلاحية موجودة في قاعدة التشغيل، فأُضيف رابط واحد في `role_permissions` وسُجل الترحيل في `_prisma_migrations` دون تغيير هيكل الجداول أو إعادة كتابة المستندات. أثبت [الفحص بعد النشر](TESTS_AR.md) حفظ نسختي تقديم مستقلتين ومعرّف لكل حصة في القوائم الثلاث. تُستمد حالة الإصدار من `warehouse_runs.issued_at`، وقد يبقى الطلب بحالة `sent_to_warehouse` بعد صدور القوائم.
 
+## فهارس القراءة · DB-002
+
+يضيف [الترحيل](../prisma/migrations/20261222120000_tidb_read_indexes/migration.sql) أربعة فهارس عادية. تقرأها القاعدة بالترتيب المناسب للاستعلام، وتُحدّثها عند كتابة المفاتيح. تقبل تكرار القيم ولا تغيّر شروط الحفظ أو تحدد هوية الصنف أو تنشئ أسعارًا جديدة.
+
+| الجدول والفهرس | الأعمدة بالترتيب | الاستخدام |
+| --- | --- | --- |
+| `historical_document_lines.hist_lines_source_code_doc_idx` | `source_code, document_id` | البحث بأكواد المصدر وربط البنود برؤوس المشتريات |
+| `historical_documents.hist_docs_date_number_id_idx` | `document_date, number, id` | الصفحة الأحدث من المستندات مع ثبات الترتيب عند تعادل التاريخ والرقم |
+| `audit_logs.audit_logs_time_id_idx` | `occurred_at, id` | سجل التدقيق المرتب زمنيًا عبر الكيانات |
+| `requests.requests_status_updated_id_idx` | `status, updated_at, id` | أحدث الطلبات المعلقة في قائمة المراجعة عند اختيار حالة واحدة |
+
+بقيت فهارس الفرع والحالة، والمستند وموضع البند، وسجل الكيان، والمشتريات الافتتاحية والإيصالات كما هي. لا تتغير المفاتيح الخارجية أو علاقات الفروع والمورّدين. تبيّن [مراجعة المسارات](ARCHITECTURE_AR.md#تحسين-الأداء-على-tidb) متى يُستفاد من كل مفتاح.
+
+لبيئة جديدة طبّق الترحيلات عبر Prisma وتحقق من سجلها، ثم راجع [فحص ترتيب الأعمدة وخطط القراءة](../scripts/sql/explain-tidb-reads.sql). إذا توقف الترحيل افحص كل اسم وأعمدته قبل أي استئناف، فقد تنجح بعض أوامر إنشاء الفهارس فقط. لا تسجّل الترحيل كمكتمل قبل تحقق الأربعة. يفحص [اختبار التكامل](../tests/read-indexes.integration.test.ts) وجودها وظهورها وترتيب أعمدتها كاملة في قاعدة اختبار معزولة.
+
 ## صيانة القاموس
 
 حدّث شرح المسار هنا مع أي تغيير دلالي. يُولّد التفصيل أدناه من تعريفات المشروع وملفات الترحيل. العمود الأول يحمل الاسم الفعلي، ويليه اسم حقل Prisma ونوعه. تشير `?` إلى قبول قيمة فارغة، و`@id` إلى مفتاح رئيسي و`@unique` إلى قيد فريد. تظهر القيود المركبة والفهارس بأسماء حقول النموذج. يعرض بند العلاقة المفتاح في جهة التخزين، مع الحقول المرجعية وسياسة الحذف المصرّح بها.
@@ -33,7 +48,7 @@
 <!-- schema:start -->
 ## تفصيل المخطط
 
-35 جدولًا · 266 عمودًا · 61 علاقة · 7 مجموعات قيم · 14 ترحيلًا في المشروع
+35 جدولًا · 266 عمودًا · 61 علاقة · 7 مجموعات قيم · 15 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -51,6 +66,7 @@
 - [20261215210000_supplier_reference_cost](../prisma/migrations/20261215210000_supplier_reference_cost/migration.sql)
 - [20261219120000_operations_center](../prisma/migrations/20261219120000_operations_center/migration.sql)
 - [20261221120000_smart_purchasing_foundation](../prisma/migrations/20261221120000_smart_purchasing_foundation/migration.sql)
+- [20261222120000_tidb_read_indexes](../prisma/migrations/20261222120000_tidb_read_indexes/migration.sql)
 
 ### القيم المتاحة
 
@@ -303,7 +319,7 @@
 | `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
 | `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
 
-`@@index([warehouseRunId])` · `@@index([fulfillmentKind,status])` · `@@index([branchId, status])` · `@@index([createdByUserId, status])`
+`@@index([warehouseRunId])` · `@@index([fulfillmentKind,status])` · `@@index([branchId, status])` · `@@index([createdByUserId, status])` · `@@index([status, updatedAt, id], map: "requests_status_updated_id_idx")`
 
 - `warehouseRun` ← `warehouse_runs` · `@relation(fields:[warehouseRunId], references:[id],onDelete:Restrict)`
 - `branch` ← `branches` · `@relation(fields: [branchId], references: [id], onDelete: Restrict)`
@@ -390,7 +406,7 @@
 | `after_data` | `afterData` | `Json?` | — |
 | `occurred_at` | `occurredAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
 
-`@@index([entityType, entityId, occurredAt])` · `@@index([actorUserId])`
+`@@index([entityType, entityId, occurredAt])` · `@@index([actorUserId])` · `@@index([occurredAt, id], map: "audit_logs_time_id_idx")`
 
 - `actorUser` ← `users` · `@relation("AuditUserActor", fields: [actorUserId], references: [id], onDelete: SetNull)`
 
@@ -611,7 +627,7 @@
 | `content_hash` | `contentHash` | `String` | `@db.VarChar(64)` |
 | `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
 
-`@@unique([kind, sourceSystem, number])` · `@@index([supplierId, documentDate])` · `@@index([branchId, documentDate])` · `@@index([warehouseId, documentDate])` · `@@index([kind, documentDate])`
+`@@unique([kind, sourceSystem, number])` · `@@index([supplierId, documentDate])` · `@@index([branchId, documentDate])` · `@@index([warehouseId, documentDate])` · `@@index([kind, documentDate])` · `@@index([documentDate, number, id], map: "hist_docs_date_number_id_idx")`
 
 - `supplier` ← `historical_entities` · `@relation("HistoricalSupplier", fields: [supplierId], references: [id], onDelete: Restrict)`
 - `branch` ← `historical_entities` · `@relation("HistoricalBranch", fields: [branchId], references: [id], onDelete: Restrict)`
@@ -638,7 +654,7 @@
 | `issues` | `issues` | `Json` | — |
 | `source_data` | `sourceData` | `Json` | — |
 
-`@@unique([documentId, position])` · `@@index([itemId, documentId])` · `@@index([unitId])`
+`@@unique([documentId, position])` · `@@index([itemId, documentId])` · `@@index([unitId])` · `@@index([sourceCode, documentId], map: "hist_lines_source_code_doc_idx")`
 
 - `document` ← `historical_documents` · `@relation(fields: [documentId], references: [id], onDelete: Restrict)`
 - `item` ← `historical_entities` · `@relation("HistoricalItem", fields: [itemId], references: [id], onDelete: Restrict)`
