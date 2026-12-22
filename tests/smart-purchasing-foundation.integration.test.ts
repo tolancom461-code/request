@@ -34,6 +34,12 @@ async function call(role: Role, path: string, body?: object, expected = body ? 2
   const {headers, ip} = sessions[role];
   const response = await app.inject({method, url: prefix + path, headers, remoteAddress: ip, payload: body});
   expect(response.statusCode, role + " " + path + " " + response.statusCode).toBe(expected);
+  if (expected === 201 && (path === "/operations/issue" || path === "/operations/warehouse")) {
+    const timing = String(response.headers["server-timing"]);
+    expect(timing).toContain("access;dur=");
+    expect(timing).toContain("transaction;dur=");
+    expect(timing.includes("pricing;dur=")).toBe(path === "/operations/issue");
+  }
   return response.json();
 }
 
@@ -240,16 +246,41 @@ it("SP-03 bypasses inspection for a monthly order and never assumes an unknown b
   const monthly=await batch(pending.id);
   expect(monthly.kind).toBe("monthly");
   expect(monthly.groups[0]).toMatchObject({available:null,suggested:null,buy:null});
-  await call(warehouse,"/operations/warehouse",{...input(monthly),action:"defaults"});
+  const first=await call(warehouse,"/operations/warehouse",{...input(monthly),action:"defaults"});
   const unknown=await batch(pending.id);
+  expect(first.batch).toEqual(unknown);
+  expect(first.batch.orders[0].version).toBe(monthly.orders[0].version + 1);
   await call(warehouse,"/operations/issue",{...input(unknown),action:"issue"},400);
-  await call(warehouse,"/operations/warehouse",{...input(unknown),action:"buy",itemId:milk.itemId,quantity:"45"});
+  const saved=await call(warehouse,"/operations/warehouse",{...input(unknown),action:"buy",itemId:milk.itemId,quantity:"45"});
   const manual = await batch(pending.id);
+  expect(saved.batch).toEqual(manual);
   expect(manual.groups[0]).toMatchObject({available:null,suggested:null,buy:"45"});
   await call(warehouse,"/operations/warehouse",{...input(manual),action:"defaults"});
   const ready = await batch(pending.id);
   const issue = {...input(ready),action:"issue"};
-  await call(warehouse,"/operations/issue",issue);
+  const unit = await db.itemUnit.findUniqueOrThrow({where:{id:milk.unitId}});
+  const link = { itemId_supplierId: {itemId:milk.itemId, supplierId} };
+  await db.itemSupplier.update({where:link,data:{
+    referenceCost:"3.75",referenceSource:"Test",referenceUnitId:unit.unitId,
+  }});
+  const prices=await call(warehouse,"/operations/prices?ids="+pending.id);
+  expect(prices[milk.itemId]).toContainEqual(expect.objectContaining({
+    id:supplierId,last:null,average:null,reference:"3.75",
+  }));
+  await db.itemSupplier.update({where:link,data:{referenceCost:"4.25"}});
+  // A supplier disabled after assignment must never be issued from cached prices.
+  await db.supplier.update({where:{id:supplierId},data:{status:"inactive"}});
+  try {
+    await call(warehouse,"/operations/issue",issue,409);
+    expect(await db.warehouseSheet.count({where:{runId:ready.id}})).toBe(0);
+  } finally {
+    await db.supplier.update({where:{id:supplierId},data:{status:"active"}});
+  }
+  const confirmed=await call(warehouse,"/operations/issue",issue);
+  const archive=await call(warehouse,"/operations/warehouse?view=issued");
+  expect(archive.batches.find((b:Batch)=>b.id===ready.id)).toEqual(confirmed.batch);
+  expect(confirmed.batch.sheets[0].number).toMatch(/^Pur-/);
+  expect(confirmed.batch.sheets[0].snapshot[0].cost).toBe("4.25");
   await call(warehouse,"/operations/issue",issue,409);
   const sheets = await db.warehouseSheet.findMany({where:{runId:ready.id}});
   expect(sheets).toHaveLength(1);
@@ -257,6 +288,38 @@ it("SP-03 bypasses inspection for a monthly order and never assumes an unknown b
     requestId:pending.id,branchId,itemId:milk.itemId,quantity:"45",sheetLineId:expect.any(String),
   })]);
   expect(await db.purchaseReceipt.count({where:{itemId:milk.itemId}})).toBe(0);
+});
+
+it("keeps grouped warehouse notices and the returned batch inside each account's branch scope", async () => {
+  const link = await db.branchItem.create({data:{branchId:other,itemId:milk.itemId}});
+  const supplier = await db.supplier.findUniqueOrThrow({where:{id:supplierId}});
+  const ids: string[] = [];
+  for (const [branch, branchItemId] of [[branchId,milk.branchItemId],[other,link.id]]) {
+    const row = await db.requestRecord.create({ data: {
+      branchId:branch, createdByUserId:sessions[admin].id, requestNumber:"TEST-"+randomUUID(),
+      fulfillmentKind:"monthly", status:"sent_to_warehouse", approvedAt:new Date(),
+      items:{create:{branchItemIdSnapshot:branchItemId,itemIdSnapshot:milk.itemId,itemUnitIdSnapshot:milk.unitId,
+        supplierIdSnapshot:supplierId,supplierCodeSnapshot:supplier.supplierCode,supplierNameSnapshot:supplier.supplierName,
+        requestedQuantity:2,baseQuantitySnapshot:2,conversionFactorSnapshot:1}},
+    }});
+    ids.push(row.id);
+  }
+  const all=await call(admin,"/operations/warehouse");
+  const pending = all.batches.find((b:Batch)=>b.kind==="monthly" && !b.id);
+  const op={...input(pending),action:"buy",itemId:milk.itemId,quantity:"3"};
+  await call(warehouse,"/operations/warehouse",op,409);
+  const saved=await call(admin,"/operations/warehouse",op);
+  expect(saved.batch.orders.map((r:{id:string})=>r.id).sort()).toEqual([...ids].sort());
+  const limited=await call(warehouse,"/operations/warehouse");
+  expect(limited.batches.some((b:Batch)=>b.id===saved.batch.id)).toBe(false);
+  await call(warehouse,"/operations/warehouse",{...op,...input(saved.batch)},403);
+  const notices=await db.notification.findMany({where:{type:"warehouse.adjusted",
+    recipientUserId:{in:[sessions[manager].id,sessions[admin].id,sessions[worker].id]}}});
+  const received=(role:Role)=>notices.filter(n=>n.recipientUserId===sessions[role].id)
+    .map(n=>(n.payload as {requestId:string}).requestId).filter(id=>ids.includes(id)).sort();
+  expect(received(manager)).toEqual([ids[0]]);
+  expect(received(admin)).toEqual([...ids].sort());
+  expect(received(worker)).toEqual([]);
 });
 
 it("SP-01 limits administrator photo writes to items of the selected branch and audits the actor", async () => {

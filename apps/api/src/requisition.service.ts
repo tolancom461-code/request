@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { timed } from "./operation-timing.js";
 import { cartDetail } from "./cart-detail.js";
 import { CatalogChanges } from "./catalog-changes.js";
 import { saveCartBatch, type CartBatch } from "./cart-batch.js";
@@ -214,7 +215,7 @@ export class RequisitionService {
   }
 
   async batch(userId: string, requestId: string, batch: CartBatch, submitKey?: string) {
-    return this.prisma.$transaction(async tx => {
+    return timed("transaction", () => this.prisma.$transaction(async tx => {
       const [request] = await tx.$queryRaw<Array<{ branchId: string; rowVersion: number; status: RequestStatus; submittedAt: Date | null }>>`
         SELECT branch_id AS branchId, row_version AS rowVersion, status, submitted_at AS submittedAt
         FROM requests WHERE id = ${requestId} AND created_by_user_id = ${userId} FOR UPDATE`;
@@ -228,7 +229,7 @@ export class RequisitionService {
         await this.submissions.submitCartInTransaction(tx, requestId, userId, rowVersion, batch.status, submitKey, scope);
       }
       return { id: requestId, rowVersion, changes };
-    }, { maxWait: 10_000, timeout: 60_000 });
+    }, { maxWait: 10_000, timeout: 60_000 }));
   }
 
   private async mutateLine(userId: string, requestId: string, operationId: string | undefined,

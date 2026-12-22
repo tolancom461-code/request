@@ -29,6 +29,13 @@ const prisma = {
     ? (inactive ? [] : [{ updatedAt: new Date(start) }]) : [{
     id: userId, username: userId, email: null, roleCode: null, permissionCode: null, branchId: null,
   }],
+  $executeRaw: async (query: TemplateStringsArray, lastSeenAt: Date, expiresAt: Date, id: string, cutoff: Date) => {
+    if (!query.join("").includes("UPDATE server_sessions")) throw new Error("Unexpected write");
+    const current = rows.get(id);
+    if (!current || current.lastSeenAt >= cutoff) return 0;
+    rows.set(id, { ...current, lastSeenAt, expiresAt });
+    return 1;
+  },
   serverSession: {
     findMany: async ({ where }: { where: { userId: string } }) => [...rows.values()].filter(row => row.userId === where.userId),
     deleteMany: async ({ where }: { where: { userId: string } | { id: string } }) => {
@@ -38,11 +45,6 @@ const prisma = {
     },
     create: async ({ data }: { data: Stored }) => { rows.set(data.id, data); return data; },
     findUnique: async ({ where }: { where: { id: string } }) => rows.get(where.id) ?? null,
-    updateMany: async ({ where, data }: { where: { id: string }; data: Partial<Stored> }) => {
-      const row = { ...rows.get(where.id)!, ...data };
-      rows.set(where.id, row);
-      return { count: 1 };
-    },
     delete: async ({ where }: { where: { id: string } }) => rows.delete(where.id),
   },
 };

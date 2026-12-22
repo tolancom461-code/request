@@ -185,7 +185,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     const submissionTime = Date.now() - sent;
     expect(submitted.status).toBe(201);
     expect(submitted.body.status).toBe("pending_approval");
-    expect(submitted.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d$/);
+    expect(submitted.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d, access;dur=\d+\.\d, transaction;dur=\d+\.\d$/);
     expect(submitted.body.items.filter((x: { lineStatus: string }) => x.lineStatus === "active")).toHaveLength(20);
     const inbox = await request(app.getHttpServer()).get(url("/operations/inbox?history=0&page=1&q=")).set("Cookie", managerLogin.cookie);
     expect(inbox.status).toBe(200);
@@ -220,7 +220,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     expect(await prisma.requestRecord.findUnique({where:{id}})).toMatchObject({status:"draft",rowVersion});
     expect(await prisma.requestItem.count({where:{requestId:id,lineStatus:"active"}})).toBe(1);
     const result = await send(edits).expect(201);
-    expect(result.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d$/);
+    expect(result.headers["server-timing"]).toMatch(/^rom;dur=\d+\.\d, access;dur=\d+\.\d, transaction;dur=\d+\.\d$/);
     expect(result.body).toMatchObject({id,submissionKey:key,requestNumber:draft.body.requestNumber,status:"pending_approval",
       rowVersion:rowVersion+3,items:[{requestedQuantity:"3",lineStatus:"active"}]});
     expect((await send(edits).expect(201)).body).toEqual(result.body);

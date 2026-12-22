@@ -46,6 +46,20 @@ describe("Central numbering on TiDB", () => {
     expect(await numbering.transaction(tx => numbering.next(tx, "requisition", at))).toBe("Req-2090-0001");
     expect(await numbering.transaction(tx => numbering.next(tx, "requisition", at))).toBe("Req-2090-0002");
   });
+  it("keeps simultaneous supplier ranges separate and rolls the entire range back on failure", async () => {
+    const at = new Date("2093-06-01T12:00:00Z");
+    const reserve = (service: DocumentNumberingService, size: number) =>
+      service.transaction(tx => service.reserve(tx, "purchase", size, at));
+    expect(await reserve(numbering, 0)).toEqual([]);
+    await expect(numbering.transaction(async tx => {
+      await numbering.reserve(tx, "purchase", 7, at);
+      throw new Error("cancel test issue");
+    })).rejects.toThrow("cancel test issue");
+    const ranges = await Promise.all([reserve(numbering, 3), reserve(otherNumbering, 2)]);
+    expect(ranges.flat().sort()).toEqual([1, 2, 3, 4, 5].map(n => "Pur-2093-000" + n));
+    for (const range of ranges)
+      expect(+range.at(-1)!.slice(-4) - +range[0].slice(-4)).toBe(range.length - 1);
+  });
   it("issues distinct committed document numbers concurrently across service instances", async () => {
     const services = [numbering, otherNumbering];
     const results = await Promise.all(Array.from({ length: 16 }, (_, i) => {

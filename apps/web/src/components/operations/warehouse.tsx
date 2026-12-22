@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Banner,
   Grid,
@@ -108,9 +108,10 @@ function Quantity({
 }
 export function WarehousePage(p: Props & { detail?: string }) {
   const { t, kind, name } = useText(),
-    w = useWork(),
+    w = useWork(false),
     { portal, print } = usePrint();
-  const [board, load] = useState<{ endpoint: string; data?: Board; failed?: boolean }>(),
+  const generation = useRef(0);
+  const [board, load] = useState<{ endpoint: string; data?: Board; failed?: boolean; partial?: boolean }>(),
     [quote, price] = useState<{ ids: string; values: Prices }>(),
     [priceError, problem] = useState(false);
   const [tab, choose] = useState(0),
@@ -129,26 +130,26 @@ export function WarehousePage(p: Props & { detail?: string }) {
   const path = root + "warehouse";
   const endpoint = path + "?view=" + (p.detail ? "all" : archive ? "issued" : "open");
   // A successful issue changes the view before its first response arrives.
-  const { data, failed } = board?.endpoint === endpoint ? board : {};
+  const { data, failed, partial } = board?.endpoint === endpoint ? board : {};
   useEffect(() => {
-    let live = true;
+    const request = ++generation.current;
     read<Board>(endpoint)
       .then(r => {
-        if (live) {
+        if (generation.current === request) {
           load({ endpoint, data: r });
           block(false);
         }
       })
       .catch(() => {
-        if (live) {
-          load(previous => ({
-            endpoint, failed: true, data: previous?.endpoint === endpoint ? previous.data : undefined,
-          }));
+        if (generation.current === request) {
+          load(previous => previous?.endpoint === endpoint
+            ? { ...previous, failed: true }
+            : { endpoint, failed: true });
           block(false);
         }
       });
     return () => {
-      live = false;
+      generation.current++;
     };
   }, [p.refresh, w.revision, endpoint]);
   const all = data?.batches ?? [],
@@ -217,12 +218,37 @@ export function WarehousePage(p: Props & { detail?: string }) {
     show("group");
   };
   function write(op: { action: string; [k: string]: unknown }) {
-    if (!b || busy || b.issuedAt) return;
+    if (!b || !data || busy || b.issuedAt) return;
     const issuing = op.action === "issue";
     void w.run(
       async () => {
         const result = await post(root + (issuing ? "issue" : "warehouse"), { ...version(b), ...op });
-        block(true);
+        const saved = result?.batch;
+        // A refresh started before the write may finish after it. Never let
+        // that older board replace the confirmed revision or enable a replay.
+        generation.current++;
+        const expectedIds = new Set(b.orders.map(o => o.id));
+        if (saved && saved.id === result.runId && saved.revision === b.revision + 1 &&
+            Boolean(saved.issuedAt) === issuing && saved.kind === b.kind &&
+            saved.orders.length === expectedIds.size && saved.orders.every(o => expectedIds.delete(o.id))) {
+          if (issuing) {
+            load({
+              endpoint: path + "?view=" + (p.detail ? "all" : "issued"), partial: true,
+              data: { items: data.items, batches: [saved] },
+            });
+            w.refresh();
+          } else {
+            load(previous => {
+              const base = previous?.endpoint === endpoint && previous.data ? previous.data : data;
+              const batches = base.batches.map(x => keyOf(x) === keyOf(b) && x.revision <= b.revision ? saved : x);
+              return { endpoint, data: { ...base, batches } };
+            });
+          }
+        } else {
+          // Compatibility with servers returning only runId during rollout.
+          block(true);
+          w.refresh();
+        }
         compare("");
         ask(false);
         if (result?.runId) activate(result.runId);
@@ -446,16 +472,19 @@ export function WarehousePage(p: Props & { detail?: string }) {
         reload={w.refresh}
         metrics={[
           [
-            activeOrders.length,
+            partial ? "—" : activeOrders.length,
             archive
               ? t("طلبات صدرت", "Issued requests", "جاری شدہ")
               : t("طلبات معتمدة", "Approved requests", "منظور شدہ"),
           ],
-          [new Set(activeOrders.map(r => r.branch.id)).size, t("فروع", "Branches", "شاخیں")],
-          [supplierCount, t("موردون", "Suppliers", "سپلائرز")],
+          [partial ? "—" : new Set(activeOrders.map(r => r.branch.id)).size, t("فروع", "Branches", "شاخیں")],
+          [partial ? "—" : supplierCount, t("موردون", "Suppliers", "سپلائرز")],
         ]}
       />
       {!view && message}
+      {partial && !failed && (
+        <small role="status">{t("جارٍ تحميل بقية السجل…", "Loading earlier lists…", "باقی فہرستیں لوڈ ہو رہی ہیں…")}</small>
+      )}
       {!p.live && (
         <div className="notice warn">
           {t(
@@ -522,7 +551,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
           {tab === 2 && (
             <button
               className="btn"
-              disabled={!lists.length || (!archive && lists.some(x => x.title === "—"))}
+              disabled={partial || !lists.length || (!archive && lists.some(x => x.title === "—"))}
               onClick={() => print(lists)}
             >
               <Icon name="print" />

@@ -120,7 +120,7 @@ export async function read<T>(path: string, init?: RequestInit): Promise<T> {
 export async function post(path: string, body: unknown, label?: string) {
   async function send() {
     const { csrfToken } = await read<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" });
-    const data = await read<{ runId?: string }>(path, {
+    const data = await read<{ runId?: string; batch?: Batch }>(path, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
       body: JSON.stringify(body),
@@ -130,7 +130,7 @@ export async function post(path: string, body: unknown, label?: string) {
   }
   return label ? withQueue(path, "POST", body, label, send) : send();
 }
-export function useWork() {
+export function useWork(refreshAfterSave = true) {
   const { t } = useText();
   const [busy, setBusy] = useState(false),
     [msg, set] = useState(""),
@@ -146,7 +146,7 @@ export function useWork() {
     try {
       await fn();
       set(success);
-      reload(x => x + 1);
+      if (refreshAfterSave) reload(x => x + 1);
     } catch (e) {
       if (e instanceof Queued) {
         set(e.message);

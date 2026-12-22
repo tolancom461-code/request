@@ -149,6 +149,60 @@ it("waits for the issued board instead of rendering an empty archive from open r
   resolve(new Response(null, { status: 503 }));
   expect(await screen.findByText("تعذّر التحميل · إعادة المحاولة")).toBeTruthy();
 });
+it("uses the committed quantity and revision without reading the board or prices again", async () => {
+  const view = render(<WarehousePage {...p} />);
+  fireEvent.click(await screen.findByText("تجميع الأصناف للشراء"));
+  const quantity = await screen.findByRole("spinbutton");
+  await waitFor(() => expect((screen.getByText("مقارنة الأسعار") as HTMLButtonElement).disabled).toBe(false));
+  const first = { ...batch, revision: 2, groups: [{ ...batch.groups[0], buy: "7" }] };
+  const api = vi.mocked(workspaceFetch);
+  api.mockClear();
+  let release!: (response: Response) => void;
+  api.mockReturnValueOnce(new Promise<Response>(done => { release = done; }));
+  view.rerender(<WarehousePage {...p} refresh={1} />);
+  await waitFor(() => expect(api.mock.calls.length).toBe(2));
+  api.mockResolvedValueOnce(Response.json({ csrfToken: "test" }))
+    .mockResolvedValueOnce(Response.json({ runId: "run", batch: first }));
+  fireEvent.change(quantity, { target: { value: "7" } });
+  fireEvent.blur(quantity);
+  await screen.findByText(/تم الحفظ/);
+  release(Response.json({ items: { milk: item }, batches: [batch] }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect((screen.getByRole("spinbutton") as HTMLInputElement).value).toBe("7");
+  expect(api.mock.calls.slice(2).map(([url]) => url)).toEqual(["/api/v1/auth/csrf", "/api/v1/operations/warehouse"]);
+  fireEvent.click(screen.getByText("اعتماد الافتراضي للمتبقي"));
+  await waitFor(() => expect(posts[0]).toMatchObject({ action: "defaults", revision: 2 }));
+});
+it("shows the issued number immediately and keeps it visible if archive refresh fails", async () => {
+  const ready = { ...batch, state: { ...batch.state, allocation: {
+    line: { basis: "last", shares: [{ supplierId: "s0", quantity: "10" }] },
+  } } };
+  const issued = { ...ready, revision: 2, issuedAt: "2026-12-22", sheets: [{
+    id: "sheet", number: "Pur-2026-0033", snapshot: [{ supplier: "Supplier 0", quantity: "10",
+      cost: "10", request: order.number, sku: item.sku, name: item.nameAr, itemId: item.id, branch: "A", unit: "pc" }],
+  }] };
+  const api = vi.mocked(workspaceFetch);
+  api.mockResolvedValueOnce(Response.json({ items: { milk: item }, batches: [ready] }));
+  render(<WarehousePage {...p} />);
+  fireEvent.click(await screen.findByText("تجميع الأصناف للشراء"));
+  fireEvent.click(await screen.findByText("إصدار قوائم الشراء"));
+  let finish!: (response: Response) => void;
+  api.mockResolvedValueOnce(Response.json({ csrfToken: "test" }))
+    .mockResolvedValueOnce(Response.json({ runId: "run", batch: issued }))
+    .mockReturnValueOnce(new Promise<Response>(done => { finish = done; }));
+  fireEvent.click(screen.getByText("تأكيد الإصدار وقفل التعديل"));
+  expect(await screen.findByText("Pur-2026-0033")).toBeTruthy();
+  expect(screen.getByText("جارٍ تحميل بقية السجل…")).toBeTruthy();
+  expect((screen.getByText("طباعة القوائم") as HTMLButtonElement).disabled).toBe(true);
+  finish(new Response(null, { status: 503 }));
+  const retry = await screen.findByText("تعذر التحديث · إعادة المحاولة");
+  expect(screen.getByText("Pur-2026-0033")).toBeTruthy();
+  api.mockResolvedValueOnce(Response.json({ items: { milk: item }, batches: [issued] }));
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByText("تعذر التحديث · إعادة المحاولة")).toBeNull());
+  expect(screen.getAllByText("Pur-2026-0033")).toHaveLength(1);
+  expect(api.mock.calls.filter(([url]) => url.endsWith("/issue"))).toHaveLength(1);
+});
 it("highlights blanks, saves a draft and accepts explicit zero", async () => {
   const root = render(<InspectionPage {...p} />);
   fireEvent.click(await screen.findByText("حفظ واعتماد الفحص"));

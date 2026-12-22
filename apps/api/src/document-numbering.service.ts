@@ -37,14 +37,21 @@ export class DocumentNumberingService {
   }
 
   async next(tx: Prisma.TransactionClient, type: NumberingType, at = new Date()) {
+    return (await this.reserve(tx, type, 1, at))[0]!;
+  }
+
+  async reserve(tx: Prisma.TransactionClient, type: NumberingType, count: number, at = new Date()) {
+    if (!Number.isSafeInteger(count) || count < 0) throw new RangeError("Invalid document count.");
+    if (!count) return [];
     const { prefix, digits } = DOCUMENT_NUMBERING[type];
     const year = documentYear(at);
     // The upsert locks this prefix/year until the caller's document transaction commits.
     await tx.$executeRaw`INSERT INTO \`document_number_sequences\` (\`prefix\`, \`year\`, \`last_value\`, \`updated_at\`)
-      VALUES (${prefix}, ${year}, 1, CURRENT_TIMESTAMP(3))
-      ON DUPLICATE KEY UPDATE \`last_value\` = \`last_value\` + 1, \`updated_at\` = CURRENT_TIMESTAMP(3)`;
+      VALUES (${prefix}, ${year}, ${count}, CURRENT_TIMESTAMP(3))
+      ON DUPLICATE KEY UPDATE \`last_value\` = \`last_value\` + ${count}, \`updated_at\` = CURRENT_TIMESTAMP(3)`;
     const row = await tx.documentNumberSequence.findUniqueOrThrow({ where: { prefix_year: { prefix, year } } });
-    return formatDocumentNumber(prefix, year, row.lastValue, digits);
+    const first = row.lastValue - BigInt(count - 1);
+    return Array.from({ length: count }, (_, index) => formatDocumentNumber(prefix, year, first + BigInt(index), digits));
   }
 
   async status(at = new Date()) {

@@ -1,3 +1,4 @@
+import { activeItemUnits } from "./operations-data.js";
 import { comparisonPrices, comparisonTotals, referencePrice, useReference, type ComparisonTotals } from "./warehouse-prices.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma, RequestStatus, type PurchaseCostBasis } from "@prisma/client";
@@ -5,7 +6,7 @@ import { DocumentNumberingService, NUMBERING_TIME_ZONE } from "./document-number
 import { PrismaService } from "./prisma.service.js";
 import { BranchScopeService, type BranchScope } from "./security.js";
 import { HistoricalItemPurchaseHistory, matchesCardHistoryFilters, summarizeHistoricalPurchases,
-  type CardHistoryFilters } from "./historical-item-purchases.js";
+  type CardHistoryFilters, type CardHistoryItem } from "./historical-item-purchases.js";
 
 type Tx = Prisma.TransactionClient;
 type AllocationInput = { requestItemId: string; supplierId: string; quantity: string };
@@ -48,7 +49,12 @@ type Line = Prisma.RequestItemGetPayload<{ include: typeof activeLineInclude }>;
 const costKey = (itemId: string, supplierId: string) => `${itemId}:${supplierId}`;
 const dateOnly = (date: Date) => date.toISOString().slice(0, 10);
 const sortedIds = (ids: string[]) => [...new Set(ids)].sort();
-const supplierChoices = (line: Line) => line.itemSnapshot.supplierLinks.filter(({ supplier }) => supplier.status === "active" && !supplier.deletedAt).map(link => link.supplier);
+type PriceLine = {
+  itemIdSnapshot: string;
+  itemSnapshot: Pick<Line["itemSnapshot"], "id" | "sku" | "barcode" | "nameAr" | "supplierLinks">;
+};
+type PriceUnits = Awaited<ReturnType<typeof activeItemUnits>>;
+const supplierChoices = (line: PriceLine) => line.itemSnapshot.supplierLinks.filter(({ supplier }) => supplier.status === "active" && !supplier.deletedAt).map(link => link.supplier);
 
 function nativePrices(row: PurchaseTotals | undefined, factor: Prisma.Decimal | number) {
   return {
@@ -111,11 +117,20 @@ export class PurchaseService {
     return new Map(rows.map(row => [costKey(row.itemId, row.supplierId), row]));
   }
 
-  async operationsPrices(tx: Tx, ids: string[]) {
-    const lines = await tx.requestItem.findMany({where:{id:{in:ids}},include:activeLineInclude});
-    const totals = await this.warehouseTotals(tx,lines);
+  // Only use items read inside the scoped transaction. Always revalidate the supplier links.
+  async operationsPrices(tx: Tx, items: CardHistoryItem[], units?: PriceUnits) {
+    const links = await tx.itemSupplier.findMany({
+      where: { itemId: { in: items.map(i => i.id) }, supplier: { status: "active", deletedAt: null } },
+      include: { supplier: { select: supplierFields } },
+    });
+    const byItem = new Map(items.map(i => [i.id, [] as typeof links]));
+    for (const link of links) byItem.get(link.itemId)!.push(link);
+    const lines = items.map(item => ({
+      itemIdSnapshot: item.id, itemSnapshot: { ...item, supplierLinks: byItem.get(item.id)! },
+    }));
+    const totals = await this.warehouseTotals(tx, lines, units);
     const result = new Map<string, ReturnType<typeof offers>>();
-    function offers(line: Line){
+    function offers(line: PriceLine){
       return supplierChoices(line).map(s => {
         const row = totals.get(costKey(line.itemIdSnapshot,s.id));
         const p = comparisonPrices(row,new Decimal(1));
@@ -127,7 +142,7 @@ export class PurchaseService {
     return Object.fromEntries(result);
   }
 
-  private async warehouseTotals(tx: Tx, lines: Line[]) {
+  private async warehouseTotals(tx: Tx, lines: PriceLine[], loadedUnits?: PriceUnits) {
     const totals = new Map<string, ComparisonTotals>();
     if (!lines.length) return totals;
     const items = new Map(lines.map(line => [line.itemIdSnapshot, line.itemSnapshot]));
@@ -137,8 +152,7 @@ export class PurchaseService {
       purchasedOn: true, createdAt: true, invoiceReference: true };
     const [history, units, receipts, openings] = await Promise.all([
       this.historicalHistory.loadMany(tx, [...items.values()], [...suppliers.values()]),
-      tx.itemUnit.findMany({ where: { ...where, status: "active", unit: { status: "active" } },
-        select: { itemId: true, unitId: true, activeBaseItemId: true, isBaseUnit: true, conversionFactorToBase: true, unit: { select: { code: true, nameAr: true, nameEn: true } } } }),
+      loadedUnits ?? activeItemUnits(tx, [...items.keys()]),
       tx.purchaseReceipt.findMany({ where, select }),
       tx.openingPurchase.findMany({ where, select }),
     ]);

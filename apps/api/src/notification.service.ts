@@ -62,11 +62,28 @@ export class NotificationService {
     return recipientIds.length;
   }
 
-  async operationsChange(tx: Tx, requestId: string, reason: string) {
-    const request = await this.requestWithBranch(tx, requestId);
+  async operationsChanges(tx: Tx, changes: { request: RequestWithBranch; reason: string }[]) {
+    if (!changes.length) return;
+    const branches = [...new Set(changes.map(c => c.request.branchId))];
+    // Match the permission and the scope independently. Being an administrator
+    // bypasses branch scope only, not the requirement to hold request.review.
+    const recipients = await tx.$queryRaw<{ id: string; branchId: string | null; adminId: string | null }[]>`
+      SELECT DISTINCT u.id, bs.branch_id AS branchId, adm.id AS adminId
+      FROM users u
+      JOIN user_roles ur ON ur.user_id = u.id
+      JOIN role_permissions rp ON rp.role_id = ur.role_id
+      JOIN permissions p ON p.id = rp.permission_id AND p.code = 'request.review'
+      LEFT JOIN user_branch_scopes bs ON bs.user_id = u.id AND bs.branch_id IN (${Prisma.join(branches)})
+      LEFT JOIN (user_roles ar JOIN roles adm ON adm.id = ar.role_id AND adm.code = 'system_admin')
+        ON ar.user_id = u.id
+      WHERE u.status = 'active' AND u.deleted_at IS NULL AND (adm.id IS NOT NULL OR bs.branch_id IS NOT NULL)`;
     const at = new Date();
-    const recipients = await this.scopedPermissionRecipients(tx, "request.review", request.branchId);
-    return this.create(tx, "warehouse.adjusted", recipients, this.payload(request, "warehouse_adjusted", at, "#/manager/requisitions", reason), at);
+    const data = changes.flatMap(({ request, reason }) => {
+      const payload = this.payload(request, "warehouse_adjusted", at, "#/manager/requisitions", reason);
+      const ids = new Set(recipients.filter(r => r.adminId || r.branchId === request.branchId).map(r => r.id));
+      return [...ids].map(recipientUserId => ({ recipientUserId, type: "warehouse.adjusted", payload, createdAt: at }));
+    });
+    if (data.length) await tx.notification.createMany({ data });
   }
 
   async pendingApprovalInTransaction(tx: Tx, requestId: string, occurredAt: Date, loaded?: RequestWithBranch) {
@@ -81,15 +98,25 @@ export class NotificationService {
     return this.create(tx, type, owner ? [owner] : [], this.payload(request, event, occurredAt, "#/requisitions", reason), occurredAt);
   }
 
-  async approvedAndWarehouseInTransaction(tx: Tx, requestId: string, occurredAt: Date) {
-    const request = await this.requestWithBranch(tx, requestId);
-    const owner = await this.activeOwner(tx, request.createdByUserId);
+  async approvedAndWarehouseInTransaction(tx: Tx, header: Omit<RequestWithBranch, "branch">, occurredAt: Date) {
+    const [branch] = await tx.$queryRaw<(RequestWithBranch["branch"] & { ownerId: string | null })[]>`
+      SELECT b.id, b.code, b.name_ar AS nameAr, b.name_en AS nameEn, b.name_ur AS nameUr, u.id AS ownerId
+      FROM branches b LEFT JOIN users u ON u.id = ${header.createdByUserId}
+        AND u.status = 'active' AND u.deleted_at IS NULL
+      WHERE b.id = ${header.branchId}`;
+    if (!branch) throw new NotFoundException("Request branch was not found.");
+    const request = { ...header, branch };
     const warehouseRecipients = await this.scopedPermissionRecipients(tx, "warehouse.process", request.branchId);
-    const [creatorCount, warehouseCount] = await Promise.all([
-      this.create(tx, "request.approved", owner ? [owner] : [], this.payload(request, "approved", occurredAt, "#/requisitions"), occurredAt),
-      this.create(tx, "warehouse.request_available", warehouseRecipients, this.payload(request, "sent_to_warehouse", occurredAt, `#/warehouse/requests/${request.id}`), occurredAt),
-    ]);
-    return creatorCount + warehouseCount;
+    const payload = this.payload(request, "sent_to_warehouse", occurredAt, `#/warehouse/requests/${request.id}`);
+    const rows = warehouseRecipients.map(({ id }) => ({
+      recipientUserId: id, type: "warehouse.request_available", payload, createdAt: occurredAt,
+    }));
+    if (branch.ownerId) rows.push({
+      recipientUserId: branch.ownerId, type: "request.approved", createdAt: occurredAt,
+      payload: this.payload(request, "approved", occurredAt, "#/requisitions"),
+    });
+    if (rows.length) await tx.notification.createMany({ data: rows });
+    return rows.length;
   }
 
   async list(userId: string, input: NotificationListInput) {

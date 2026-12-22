@@ -6,6 +6,8 @@ import { BranchScopeService, type BranchScope } from "./security.js";
 import { NotificationService } from "./notification.service.js";
 import { DocumentNumberingService } from "./document-numbering.service.js";
 import { PurchaseService } from "./purchase.service.js";
+import { timed } from "./operation-timing.js";
+import { activeItemUnits, orderHeader, withLines, type OrderRow as Row } from "./operations-data.js";
 import { StorageService } from "./storage.service.js";
 import {
   assign,
@@ -21,41 +23,6 @@ type Tx = Prisma.TransactionClient;
 const D = Prisma.Decimal.clone({ precision: 60 });
 const scopeWhere = (s: BranchScope): Prisma.RequestRecordWhereInput =>
   s.isSystemAdmin ? {} : { branchId: { in: s.branchIds } };
-const fields = { id: true, code: true, nameAr: true, nameEn: true, nameUr: true };
-const select = {
-  id: true,
-  requestNumber: true,
-  branch: { select: fields },
-  createdAt: true,
-  approvedAt: true,
-  rowVersion: true,
-  status: true,
-  fulfillmentKind: true,
-  warehouseRunId: true,
-  items: {
-    where: { lineStatus: "active" },
-    orderBy: { id: "asc" },
-    select: {
-      id: true,
-      requestedQuantity: true,
-      conversionFactorSnapshot: true,
-      itemUnitIdSnapshot: true,
-      itemUnitSnapshot: { select: { unit: { select: { nameAr: true, nameEn: true } } } },
-      itemSnapshot: {
-        select: {
-          id: true,
-          sku: true,
-          nameAr: true,
-          nameEn: true,
-          nameUr: true,
-          imageObjectKey: true,
-          defaultSupplierId: true,
-        },
-      },
-    },
-  },
-} satisfies Prisma.RequestRecordSelect;
-type Row = Prisma.RequestRecordGetPayload<{ select: typeof select }>;
 function entries(rows: Row[]): Entry[] {
   return rows.flatMap(r =>
     r.items.map(l => ({
@@ -88,21 +55,13 @@ export class OperationsService {
   private async catalogue(tx: Tx, rows: Row[], manager: boolean) {
     const items = new Map(rows.flatMap(r => r.items.map(l => [l.itemSnapshot.id, l.itemSnapshot] as const)));
     const ids = [...items.keys()];
-    const units = await tx.itemUnit.findMany({
-      where: { itemId: { in: ids }, status: "active", unit: { status: "active" } },
-      select: {
-        id: true,
-        itemId: true,
-        conversionFactorToBase: true,
-        isBaseUnit: true,
-        unit: { select: { nameAr: true, nameEn: true, code: true } },
-      },
-      orderBy: { isBaseUnit: "desc" },
-    });
+    const units = await activeItemUnits(tx, ids);
+    const byItem = new Map(ids.map(id => [id, [] as typeof units]));
+    for (const unit of units) byItem.get(unit.itemId)!.push(unit);
     return Object.fromEntries(
       await Promise.all(
         [...items].map(async ([id, item]) => {
-          const { imageObjectKey, defaultSupplierId, ...labels } = item;
+          const { imageObjectKey, defaultSupplierId, barcode: _barcode, ...labels } = item;
           const image = imageObjectKey
             ? await this.storage.signedItemImageUrl(imageObjectKey).catch(() => null)
             : null;
@@ -112,14 +71,12 @@ export class OperationsService {
               ...labels,
               image,
               ...(manager ? { defaultSupplierId } : {}),
-              units: units
-                .filter(u => u.itemId === id)
-                .map(u => ({
-                  id: u.id,
-                  base: u.isBaseUnit,
-                  factor: u.conversionFactorToBase.toFixed(),
-                  ...u.unit,
-                })),
+              units: byItem.get(id)!.map(u => ({
+                id: u.id,
+                base: u.isBaseUnit,
+                factor: u.conversionFactorToBase.toFixed(),
+                ...u.unit,
+              })),
             },
           ] as const;
         })
@@ -166,19 +123,24 @@ export class OperationsService {
           }
         : {}),
     };
-    const [rows, total, pending, accepted, rejected] = await this.db.$transaction([
-      this.db.requestRecord.findMany({
+    const { rows, total, counts } = await timed("transaction", () => this.db.$transaction(async tx => {
+      const headers = await tx.requestRecord.findMany({
         where,
-        select,
+        select: orderHeader,
         take: 15,
         skip: (page - 1) * 15,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-      }),
-      this.db.requestRecord.count({ where }),
-      this.db.requestRecord.count({ where: { ...scopeWhere(scope), status: "pending_approval" } }),
-      this.db.requestRecord.count({ where: { ...scopeWhere(scope), approvedAt: { not: null } } }),
-      this.db.requestRecord.count({ where: { ...scopeWhere(scope), status: "rejected" } }),
-    ]);
+      });
+      const rows = await withLines(tx, headers);
+      const counts = await tx.requestRecord.groupBy({
+        by: ["status"], where: scopeWhere(scope), _count: { _all: true, approvedAt: true },
+      });
+      const total = await tx.requestRecord.count({ where });
+      return { rows, total, counts };
+    }, { timeout: 30000 }));
+    const pending = counts.find(c => c.status === "pending_approval")?._count._all ?? 0;
+    const rejected = counts.find(c => c.status === "rejected")?._count._all ?? 0;
+    const accepted = counts.reduce((n, c) => n + c._count.approvedAt, 0);
     const logos = await this.db.branchPosSettings.findMany({
       where: { branchId: { in: rows.map(r => r.branch.id) } },
       select: { branchId: true, logoDataUrl: true },
@@ -225,9 +187,9 @@ export class OperationsService {
   }
   async list(user: string, worker: boolean, view: "open" | "issued" | "all" = "open") {
     const scope = await this.scopes.scopeFor(user);
-    return this.db.$transaction(
+    return timed("transaction", () => this.db.$transaction(
       async tx => {
-        const rows = await tx.requestRecord.findMany({
+        const rows = await withLines(tx, await tx.requestRecord.findMany({
           where: {
             ...scopeWhere(scope),
             status: { in: ["sent_to_warehouse", "preparing"] },
@@ -240,9 +202,9 @@ export class OperationsService {
               ? { fulfillmentKind: "daily", warehouseRunId: null }
               : { fulfillmentKind: { in: ["daily", "monthly"] } }),
           },
-          select,
+          select: orderHeader,
           orderBy,
-        });
+        }));
         const runs = worker
           ? []
           : await tx.warehouseRun.findMany({
@@ -282,11 +244,11 @@ export class OperationsService {
         return { batches, items };
       },
       { timeout: 30000 }
-    );
+    ));
   }
   async prices(user: string, ids: string[]) {
     const scope = await this.scopes.scopeFor(user);
-    return this.db.$transaction(
+    return timed("transaction", () => this.db.$transaction(
       async tx => {
         const lines = await tx.requestItem.findMany({
           where: {
@@ -298,12 +260,13 @@ export class OperationsService {
             },
             lineStatus: "active",
           },
-          select: { id: true, itemIdSnapshot: true },
+          select: { itemSnapshot: { select: { id: true, sku: true, barcode: true, nameAr: true } } },
         });
-        return this.purchase.operationsPrices(tx, [...new Map(lines.map(l => [l.itemIdSnapshot, l.id])).values()]);
+        const items = new Map(lines.map(l => [l.itemSnapshot.id, l.itemSnapshot]));
+        return timed("pricing", () => this.purchase.operationsPrices(tx, [...items.values()]));
       },
       { timeout: 60000 }
-    );
+    ));
   }
   async write(user: string, op: Operation) {
     const scope = await this.scopes.scopeFor(user);
@@ -311,9 +274,9 @@ export class OperationsService {
       ids = op.requests.map(r => r.id).sort();
     if (new Set(ids).size !== ids.length) throw new BadRequestException();
     const runId = checking ? op.operationId : (op.runId ?? randomUUID());
-    return this.numbers.transaction(async tx => {
+    return timed("transaction", () => this.numbers.transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM requests WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
-      const current = await tx.warehouseRun.findUnique({
+      const current = !checking && !op.runId ? null : await tx.warehouseRun.findUnique({
         where: { id: runId },
         include: { requests: { select: { id: true, branchId: true } } },
       });
@@ -329,7 +292,7 @@ export class OperationsService {
         if (checking && current.createdByUserId === user) return { runId };
         if (current.issuedAt || current.revision !== op.revision || runId !== op.runId) throw conflict();
       } else if (op.runId || op.revision || (!checking && op.kind === "daily")) throw conflict();
-      const rows = await tx.requestRecord.findMany({
+      const rows = await withLines(tx, await tx.requestRecord.findMany({
         where: {
           ...scopeWhere(scope),
           status: { in: ["sent_to_warehouse", "preparing"] },
@@ -337,42 +300,46 @@ export class OperationsService {
           fulfillmentKind: op.kind,
           ...(op.runId ? { id: { in: ids } } : {}),
         },
-        select,
+        select: orderHeader,
         orderBy,
-      });
+      }));
       const versions = new Map(op.requests.map(r => [r.id, r.version]));
       if (rows.length !== ids.length || rows.some(r => versions.get(r.id) !== r.rowVersion || !r.items.length))
         throw conflict();
       const lines = entries(rows),
         itemIds = [...new Set(lines.map(l => l.itemId))];
-      const units = await tx.itemUnit.findMany({
-        where: { itemId: { in: itemIds }, status: "active", unit: { status: "active" } },
-        include: { unit: true },
-      });
-      const factors = new Map(
-        itemIds.map(i => [
-          i,
-          new Map(units.filter(u => u.itemId === i).map(u => [u.id, u.conversionFactorToBase.toFixed()])),
-        ])
-      );
-      for (const i of itemIds)
-        if (!units.some(u => u.itemId === i && u.isBaseUnit && u.conversionFactorToBase.eq(1))) throw conflict();
+      const units = await activeItemUnits(tx, itemIds);
+      const factors = new Map(itemIds.map(id => [id, new Map<string, string>()]));
+      const baseUnits = new Map<string, (typeof units)[number]>();
+      const unitsById = new Map(units.map(u => [u.id, u]));
+      for (const unit of units) {
+        factors.get(unit.itemId)!.set(unit.id, unit.conversionFactorToBase.toFixed());
+        if (unit.isBaseUnit && unit.conversionFactorToBase.eq(1)) baseUnits.set(unit.itemId, unit);
+      }
+      if (baseUnits.size !== itemIds.length) throw conflict();
+      const ordersById = new Map(rows.map(r => [r.id, r]));
       const state = current ? (structuredClone(current.state) as unknown as State) : newState();
       const action = checking ? "inspect" : op.action;
       const before = asJson(state);
       const groups = requirements(lines, state);
       const notices = new Map<string, string>();
+      const issued: Array<{ id: string; supplierId: string; number: string; runId: string; snapshot: Prisma.InputJsonValue }> = [];
+      let issuedAt: Date | null = null;
       if (checking) {
         state.stock = validateCounts(op.counts, factors);
       } else {
         for (const [itemId, a] of Object.entries(state.stock))
           if (factors.get(itemId)?.get(a.unitId) !== a.factor) throw conflict();
-        const links = await tx.itemSupplier.findMany({
-          where: { itemId: { in: itemIds }, supplier: { status: "active", deletedAt: null } },
-          include: { supplier: { select: { supplierName: true } } },
-        });
-        const allowed = (i: string) => new Set(links.filter(l => l.itemId === i).map(l => l.supplierId));
-        const item = (i: string) => rows.flatMap(r => r.items).find(l => l.itemSnapshot.id === i)!.itemSnapshot;
+        const links = op.action === "buy" || op.action === "edit" || op.action === "issue" ? [] :
+          await tx.itemSupplier.findMany({
+            where: { itemId: { in: itemIds }, supplier: { status: "active", deletedAt: null } },
+            select: { itemId: true, supplierId: true },
+          });
+        const suppliers = new Map(itemIds.map(id => [id, new Set<string>()]));
+        for (const link of links) suppliers.get(link.itemId)!.add(link.supplierId);
+        const allowed = (id: string) => suppliers.get(id)!;
+        const items = new Map(rows.flatMap(r => r.items.map(l => [l.itemSnapshot.id, l.itemSnapshot] as const)));
+        const item = (i: string) => items.get(i)!;
         if (op.action === "edit" || op.action === "buy") {
           const line = op.action === "edit" ? lines.find(l => l.id === op.lineId) : undefined;
           const g = groups.find(x => x.itemId === (op.action === "edit" ? line?.itemId : op.itemId));
@@ -381,7 +348,7 @@ export class OperationsService {
             const factor = factors.get(g.itemId)?.get(op.unitId);
             if (!line || !factor || !new D(op.quantity).gt(0)) throw new BadRequestException();
             const prev = state.edits[line.id] ?? line.original;
-            const unit = (id: string) => units.find(u => u.id === id)?.unit.nameAr ?? "";
+            const unit = (id: string) => unitsById.get(id)?.unit.nameAr ?? "";
             notices.set(
               line.requestId,
               `${item(g.itemId).nameAr} · ${prev.quantity} ${unit(prev.unitId)} ← ${op.quantity} ${unit(op.unitId)}`
@@ -413,13 +380,10 @@ export class OperationsService {
         } else {
           if (!current) throw conflict();
           const sheets = new Map<string, Array<Record<string, string | null>>>();
-          const prices = await this.purchase.operationsPrices(
-            tx,
-            groups.map(g => g.parts[0].lineId)
-          );
+          const prices = await timed("pricing", () => this.purchase.operationsPrices(tx, [...items.values()], units));
           for (const g of groups) {
             if (g.buy === null) throw new BadRequestException("Missing purchase quantity.");
-            const base = units.find(u => u.itemId === g.itemId && u.isBaseUnit)!;
+            const base = baseUnits.get(g.itemId)!;
             for (const part of g.parts) {
               const a = state.allocation[part.lineId];
               if (!+part.buy) continue;
@@ -427,8 +391,9 @@ export class OperationsService {
                 throw new BadRequestException("Incomplete distribution.");
               for (const s of a.shares) {
                 const price = prices[g.itemId]?.find(p => p.id === s.supplierId);
-                if (!price || !allowed(g.itemId).has(s.supplierId)) throw conflict();
-                const request = rows.find(r => r.id === part.requestId)!;
+                // operationsPrices returns only suppliers linked and active at issue time.
+                if (!price) throw conflict();
+                const request = ordersById.get(part.requestId)!;
                 const list = sheets.get(s.supplierId) ?? [];
                 list.push({
                   // One issued row per supplier share. Historical snapshots stay untouched.
@@ -455,20 +420,15 @@ export class OperationsService {
               }
             }
           }
-          const at = new Date();
+          issuedAt = new Date();
+          const numbers = await this.numbers.reserve(tx, "purchase", sheets.size, issuedAt);
           for (const [supplierId, snapshot] of sheets)
-            await tx.warehouseSheet.create({
-              data: {
-                supplierId,
-                snapshot: asJson(snapshot),
-                runId,
-                number: await this.numbers.next(tx, "purchase", at),
-              },
-            });
+            issued.push({ id: randomUUID(), supplierId, snapshot: asJson(snapshot), runId, number: numbers[issued.length] });
+          if (issued.length) await tx.warehouseSheet.createMany({ data: issued });
         }
       }
       if (!current) {
-        await tx.warehouseRun.create({
+        await tx.warehouseRun.createMany({
           data: { id: runId, kind: op.kind, state: asJson(state), createdByUserId: user },
         });
         const bound = await tx.requestRecord.updateMany({
@@ -482,13 +442,16 @@ export class OperationsService {
           data: {
             state: asJson(state),
             revision: { increment: 1 },
-            issuedAt: action === "issue" ? new Date() : undefined,
+            issuedAt: issuedAt ?? undefined,
           },
         });
         if (!saved.count) throw conflict();
       }
-      for (const [requestId, message] of notices) await this.notices.operationsChange(tx, requestId, message);
-      await tx.auditLog.create({
+      await this.notices.operationsChanges(tx, rows.flatMap(request => {
+        const reason = notices.get(request.id);
+        return reason ? [{ request, reason }] : [];
+      }));
+      await tx.auditLog.createMany({
         data: {
           actorType: "user",
           actorUserId: user,
@@ -499,11 +462,20 @@ export class OperationsService {
           afterData: asJson({
             op,
             state,
-            changes: [...notices].map(([id, msg]) => rows.find(r => r.id === id)?.requestNumber + " · " + msg),
+            changes: [...notices].map(([id, msg]) => ordersById.get(id)?.requestNumber + " · " + msg),
           }),
         },
       });
-      return { runId };
-    }, Prisma.TransactionIsolationLevel.ReadCommitted);
+      if (checking) return { runId };
+      // Only publish the result after commit. New monthly batches also increment their request versions.
+      return {
+        runId,
+        batch: {
+          id: runId, revision: op.revision + 1, kind: op.kind, state, issuedAt, sheets: issued,
+          orders: this.format(rows).map(o => ({ ...o, runId, version: o.version + (current ? 0 : 1) })),
+          groups: requirements(lines, state),
+        },
+      };
+    }, Prisma.TransactionIsolationLevel.ReadCommitted));
   }
 }

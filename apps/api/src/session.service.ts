@@ -129,11 +129,12 @@ export class SessionService implements OnModuleDestroy {
       return null;
     }
     if (stored.lastSeenAt.getTime() < now) {
-      const renewed = await this.prisma.serverSession.updateMany({
-        where: { id, lastSeenAt: { lt: new Date(now) } },
-        data: { lastSeenAt: new Date(now), expiresAt: new Date(this.expiry(stored.createdAt.getTime(), now)) },
-      });
-      if (renewed.count === 0) {
+      // A single conditional UPDATE is atomic. Avoid Prisma's extra BEGIN/COMMIT on every API call.
+      const renewed = await this.prisma.$executeRaw`
+        UPDATE server_sessions SET last_seen_at = ${new Date(now)},
+          expires_at = ${new Date(this.expiry(stored.createdAt.getTime(), now))}
+        WHERE id = ${id} AND last_seen_at < ${new Date(now)}`;
+      if (renewed === 0) {
         // A concurrent renewal may already have written a newer timestamp.
         const current = await this.prisma.serverSession.findUnique({ where: { id }, select: { expiresAt: true } });
         if (!current || current.expiresAt.getTime() <= now) return null;

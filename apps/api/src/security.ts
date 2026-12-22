@@ -1,3 +1,4 @@
+import { timed } from "./operation-timing.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CanActivate, ExecutionContext, ForbiddenException, Inject, Injectable, SetMetadata, UnauthorizedException } from "@nestjs/common";
@@ -100,6 +101,10 @@ export class AccessGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext) {
     if (metadata<boolean>(IS_PUBLIC, context)) return true;
+    return timed("access", () => this.authorize(context));
+  }
+
+  private async authorize(context: ExecutionContext) {
     const http = context.switchToHttp();
     const request = http.getRequest<AuthenticatedRequest>();
     const id = this.sessions.requestSessionId(request);

@@ -1,3 +1,4 @@
+import { timed } from "./operation-timing.js";
 import { compareRequestEvents } from "./request-history.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, ApprovalDecision, Prisma, RequestStatus } from "@prisma/client";
@@ -42,18 +43,19 @@ export class ManagerApprovalService {
     return request;
   }
 
-  private async lockRequest(tx: Tx, requestId: string, expectedRowVersion?: number) {
-    await tx.$executeRaw`SELECT id FROM requests WHERE id = ${requestId} FOR UPDATE`;
-    const request = await tx.requestRecord.findUniqueOrThrow({ where: { id: requestId } });
-    if (expectedRowVersion !== undefined && request.rowVersion !== expectedRowVersion) throw new ConflictException("Request changed concurrently; reload before reviewing it.");
-    return request;
-  }
-
   private async lockScopedPendingRequest(tx: Tx, userId: string, requestId: string, expectedRowVersion: number) {
-    const request = await this.lockRequest(tx, requestId, expectedRowVersion);
-    await this.branchScopes.assertAllowed(userId, request.branchId);
-    if (request.status !== RequestStatus.pending_approval) throw new ConflictException("Request is no longer pending manager review; reload it before acting.");
-    return request;
+    // Read the version under the same request lock. Check the branch before reporting a conflict.
+    const [row] = await tx.$queryRaw<Array<{
+      id: string; branchId: string; status: RequestStatus; rowVersion: number;
+      requestNumber: string; createdByUserId: string;
+    }>>`
+      SELECT id, branch_id AS branchId, request_number AS requestNumber, created_by_user_id AS createdByUserId,
+             status, row_version AS rowVersion FROM requests WHERE id = ${requestId} FOR UPDATE`;
+    if (!row) throw new NotFoundException("Request was not found.");
+    await this.branchScopes.assertAllowed(userId, row.branchId);
+    if (Number(row.rowVersion) !== expectedRowVersion) throw new ConflictException("Request changed concurrently; reload before reviewing it.");
+    if (row.status !== RequestStatus.pending_approval) throw new ConflictException("Request is no longer pending manager review; reload it before acting.");
+    return { ...row, rowVersion: expectedRowVersion };
   }
 
   private async bumpLockedRequestVersion(tx: Tx, request: { id: string; rowVersion: number }, data: Prisma.RequestRecordUpdateManyMutationInput = {}) {
@@ -217,18 +219,17 @@ export class ManagerApprovalService {
   }
 
   async approve(userId: string, requestId: string, input: DecisionInput, minimal = false) {
-    await this.assertScopedRequest(userId, requestId);
-    return this.prisma.$transaction(async (tx) => {
+    return timed("transaction", () => this.prisma.$transaction(async (tx) => {
       const request = await this.lockScopedPendingRequest(tx, userId, requestId, input.expectedRowVersion);
       await this.validateApprovalLines(tx, requestId);
       const occurredAt = new Date();
       const comment = input.comment?.trim() || null;
       await this.recordManagerDecision(tx, { requestId, actorUserId: userId, decision: ApprovalDecision.approved, reason: comment, fromStatus: RequestStatus.pending_approval, toStatus: RequestStatus.approved, action: "manager_request_approved", occurredAt });
       await this.bumpLockedRequestVersion(tx, request, { fulfillmentKind: input.fulfillmentKind ?? "daily", status: RequestStatus.sent_to_warehouse, approvedAt: occurredAt, warehouseAvailableAt: occurredAt });
-      await this.notifications.approvedAndWarehouseInTransaction(tx, requestId, occurredAt);
+      await this.notifications.approvedAndWarehouseInTransaction(tx, request, occurredAt);
       if (minimal) return { id: request.id, status: RequestStatus.sent_to_warehouse, rowVersion: request.rowVersion + 1 };
       return this.detailInTransaction(tx, requestId);
-    }, { maxWait: 10_000, timeout: 60_000 });
+    }, { maxWait: 10_000, timeout: 60_000 }));
   }
 
   private async reasonDecision(userId: string, requestId: string, input: ReasonDecisionInput, decision: ApprovalDecision, toStatus: RequestStatus, action: string) {
