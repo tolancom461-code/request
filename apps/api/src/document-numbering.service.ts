@@ -7,6 +7,7 @@ import { measuredTransaction } from "./operation-timing.js";
 export const DOCUMENT_NUMBERING = {
   requisition: { prefix: "Req", digits: 4 },
   purchase: { prefix: "Pur", digits: 4 },
+  invoice: { prefix: "Inv", digits: 4 },
 } as const;
 export type NumberingType = keyof typeof DOCUMENT_NUMBERING;
 export const NUMBERING_TIME_ZONE = "Asia/Riyadh";

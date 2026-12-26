@@ -392,6 +392,6 @@ export class AssignmentController {
   @Get("invoice-workspace")
   @Permissions("invoice.workspace")
   invoices() {
-    return { entryEnabled: false };
+    return { entryEnabled: true };
   }
 }

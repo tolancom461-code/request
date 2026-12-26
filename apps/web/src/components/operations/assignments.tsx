@@ -521,12 +521,12 @@ function TaskCard({
     </div>
   );
 }
-export function PurchasingPage(p: Props & { invoices: boolean; work?: Work[] }) {
+export function PurchasingPage(p: Props & { work?: Work[] }) {
   const { t } = useText();
   const [reload, set] = useState(0);
   const queued = p.work?.filter(w => w.scope === p.scope && w.path === taskPath) ?? [];
-  const { value, failed } = useRead<Task[] | { entryEnabled: false }>(
-    root + (p.invoices ? "invoice-workspace" : "my-assignments"),
+  const { value, failed } = useRead<Task[]>(
+    root + "my-assignments",
     p.refresh + reload
   );
   const retry = () => set(n => n + 1);
@@ -541,7 +541,7 @@ export function PurchasingPage(p: Props & { invoices: boolean; work?: Work[] }) 
   return (
     <div className="rom-ops area">
       <div className="card sp-dispatch">
-        {!p.invoices && !p.live && (
+        {!p.live && (
           <div className="notice">
             {t("دون اتصال · مهام محفوظة على هذا الجهاز", "Offline · Saved tasks", "آف لائن · محفوظ کام")}
           </div>
@@ -562,14 +562,6 @@ export function PurchasingPage(p: Props & { invoices: boolean; work?: Work[] }) 
           ))}
         {!value ? (
           <Loading failed={failed} retry={retry} />
-        ) : p.invoices ? (
-          <p>
-            {t(
-              "حساب مدخل البيانات جاهز. إدخال الفواتير غير متاح بعد.",
-              "Invoice entry is not yet available.",
-              "انوائس کا اندراج ابھی دستیاب نہیں۔"
-            )}
-          </p>
         ) : (
           <>
             <button className="btn soft" onClick={retry}>

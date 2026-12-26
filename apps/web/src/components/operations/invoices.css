@@ -1,0 +1,175 @@
+.iv {
+  --teal: #136a58;
+  display: grid;
+  gap: 14px;
+  color: #123c36;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.iv > * {
+  min-width: 0;
+}
+.iv-card,
+.iv-source,
+.iv-rule {
+  background: #fff;
+  padding: 16px;
+  border: 1px solid #d6e6e1;
+  border-radius: 16px;
+  min-width: 0;
+}
+.iv p {
+  margin: 8px 0;
+}
+.iv-flex {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.iv-flex + .iv-flex,
+.iv details,
+.iv label,
+.iv select,
+.iv-find {
+  margin-block: 8px;
+}
+.iv input:not([type="checkbox"]),
+.iv select,
+.iv textarea,
+.iv button,
+.iv-rule button {
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #c5ded6;
+  border-radius: 9px;
+  padding: 8px;
+  max-width: 100%;
+  min-height: 42px;
+  min-width: 0;
+}
+.iv button,
+.iv summary,
+.iv-rule button {
+  cursor: pointer;
+  font-weight: 600;
+}
+.iv button.primary,
+.iv button[aria-pressed="true"] {
+  background: var(--teal);
+  color: white;
+}
+.iv button:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+.iv button:not(:disabled):hover {
+  border-color: #147869;
+  box-shadow: 0 0 0 1px #147869;
+}
+.iv input[type="search"],
+.iv textarea,
+.iv progress,
+.iv-find input {
+  width: 100%;
+}
+.iv input[type="search"] {
+  flex: 1 1 240px;
+}
+.iv textarea {
+  height: 220px;
+  font: 14px monospace;
+}
+.iv button.iv-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 12px;
+  width: 100%;
+  text-align: start;
+  align-items: center;
+  margin-block: 6px;
+}
+.iv-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 0 10px;
+}
+.iv label {
+  display: block;
+  font-size: 0.9em;
+}
+.iv-fields input {
+  display: block;
+  width: 100%;
+}
+.iv fieldset {
+  border: none;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.iv-split {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  align-items: start;
+  gap: 12px;
+}
+.iv-source {
+  position: sticky;
+  top: 80px;
+}
+.iv-scroll {
+  height: 68vh;
+  overflow: auto;
+  background: #eef4f1;
+}
+.iv-scroll img {
+  width: 100%;
+  display: block;
+}
+.iv-scroll iframe {
+  border: none;
+  width: 100%;
+  height: 100%;
+}
+.iv-box {
+  position: absolute;
+  background: #ffdc0040;
+  outline: 2px solid #edaf15;
+  pointer-events: none;
+}
+.iv-line {
+  background: #f3f8f6;
+  padding: 12px;
+  border-radius: 12px;
+  margin-block: 12px;
+}
+.iv-actions {
+  position: sticky;
+  bottom: 0;
+  background: #fff;
+  padding: 10px;
+  border-top: 1px solid #c5ded6;
+}
+.iv-error {
+  color: #a33325;
+  font-weight: bold;
+}
+@media (max-width: 850px) {
+  .iv-split {
+    grid-template-columns: 100%;
+  }
+  .iv-source {
+    position: static;
+  }
+  .iv-scroll {
+    height: 42vh;
+  }
+  .iv button.iv-row {
+    grid-template-columns: auto 1fr;
+  }
+  .iv-card {
+    padding: 10px;
+  }
+}

@@ -1,0 +1,918 @@
+import { useState, useEffect, useRef } from "react";
+import { workspaceFetch } from "../../workspace-store";
+import { Modal, read, useText } from "./core";
+import "./invoices.css";
+const endpoint = "/api/v1/invoices";
+type MapRow = Record<string, any>;
+const get = <T = MapRow,>(part: string) => read<T>(endpoint + part, { cache: "no-store" });
+async function send(path: string, value: unknown) {
+  const { csrfToken } = await read<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" });
+  const file = value instanceof FormData;
+  return read<MapRow>(endpoint + path, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrfToken, ...(file ? {} : { "Content-Type": "application/json" }) },
+    body: file ? value : JSON.stringify(value),
+  });
+}
+function useLabels() {
+  const { t } = useText();
+  const labels: Record<string, string> = {
+    received: t("الوارد", "Inbox", "موصول"),
+    queued: t("جارٍ التحليل", "Reading", "تجزیہ"),
+    failed: t("تعذر التحليل", "Failed", "ناکام"),
+    draft: t("مسودات", "Drafts", "مسودے"),
+    attention: t("تحتاج مراجعة", "Check", "جائزہ"),
+    duplicate: t("اشتباه تكرار", "Duplicates", "نقل"),
+    reviewed: t("تمت المراجعة", "Reviewed", "مکمل"),
+    supplier: t("اسم المورد بالأصل", "Supplier", "سپلائر"),
+    supplierCode: t("رمز المورد", "Supplier code", "کوڈ"),
+    taxNumber: t("الرقم الضريبي", "Tax ID", "ٹیکس نمبر"),
+    reference: t("رقم الفاتورة", "Reference", "نمبر"),
+    date: t("التاريخ", "Date", "تاریخ"),
+    deliveryDate: t("تاريخ التوريد", "Delivery date", "فراہمی"),
+    currency: t("العملة", "Currency", "کرنسی"),
+    payment: t("الدفع", "Payment", "ادائیگی"),
+    name: t("اسم الصنف بالأصل", "Source name", "اصل نام"),
+    code: t("الكود", "Code", "کوڈ"),
+    barcode: t("الباركود", "Barcode", "بارکوڈ"),
+    brand: t("الماركة", "Brand", "برانڈ"),
+    pack: t("العبوة", "Pack", "پیک"),
+    unit: t("الوحدة", "Unit", "اکائی"),
+    quantity: t("الكمية", "Quantity", "مقدار"),
+    factor: t("معامل التحويل", "Factor", "تبدیلی"),
+    price: t("سعر الوحدة", "Unit price", "قیمت"),
+    taxRate: t("الضريبة %", "Tax %", "ٹیکس %"),
+    discount: t("الخصم", "Discount", "رعایت"),
+    net: t("الصافي", "Net", "خالص"),
+    tax: t("الضريبة", "Tax", "ٹیکس"),
+    total: t("الإجمالي", "Total", "کل"),
+    reason: t("سبب الشراء المستقل", "Direct purchase reason", "وجہ"),
+    page: t("الصفحة", "Page", "صفحہ"),
+    conflict: t("تعارض أو عبوة تحتاج تدقيقًا", "Conflict or pack change", "تضاد"),
+    missing: t("تعيين يدوي", "Manual match", "دستی"),
+    memory: t("قاعدة معتمدة", "Approved rule", "منظور شدہ"),
+    similar: t("اقتراح بالاسم أو الكود", "Suggested match", "تجویز"),
+    header: t("بيانات الفاتورة أو المورد", "Header or supplier", "تفصیلات"),
+    supplierConflict: t("تعارض هوية المورد", "Supplier conflict", "سپلائر کا تضاد"),
+    history: t("الإذن التاريخي", "Historical purchase", "سابقہ خریداری"),
+    item: t("مطابقة الصنف", "Match item", "شے کا انتخاب"),
+    amount: t("الكمية أو السعر أو الخصم", "Check quantity, price and discount", "رقم"),
+    lineTotal: t("فرق في حساب السطر", "Line mismatch", "فرق"),
+    confirm: t("تأكيد الربط", "Confirm match", "تصدیق"),
+  };
+  return { t, labels };
+}
+function Lookup({ kind, onPick }: { kind: string; onPick: (v: MapRow) => void }) {
+  const { t } = useText(),
+    [q, set] = useState(""),
+    [rows, list] = useState<MapRow[]>([]),
+    [error, fail] = useState(false);
+  useEffect(() => {
+    let active = true;
+    list([]);
+    fail(false);
+    if (!q.trim()) return;
+    const timer = setTimeout(
+      () =>
+        get<MapRow[]>("/lookup?kind=" + kind + "&q=" + encodeURIComponent(q))
+          .then(v => {
+            if (active) list(v);
+          })
+          .catch(() => {
+            if (active) fail(true);
+          }),
+      300
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [q, kind]);
+  const label =
+    kind === "supplier"
+      ? t("بحث عن مورد", "Find supplier", "سپلائر")
+      : kind === "history"
+        ? t("بحث برقم الإذن", "Find purchase number", "حوالہ")
+        : t("بحث عن صنف روم", "Find item", "شے تلاش کریں");
+  return (
+    <div className="iv-find">
+      <input aria-label={label} placeholder={label} value={q} onChange={e => set(e.target.value)} />
+      {error && <small role="alert">{t("تعذر البحث", "Search failed", "ناکام")}</small>}
+      {rows.map(x => (
+        <div key={x.id || x.number}>
+          <button
+            onClick={() => {
+              onPick(x);
+              set("");
+            }}
+          >
+            {x.supplierName || x.nameAr || x.supplier?.name} · {x.sku || x.number || x.supplierCode}{" "}
+            {x.documentDate?.slice(0, 10)}
+          </button>
+          {x.lines && (
+            <details>
+              <summary>
+                {x.lines.length} {t("بنود", "lines", "اشیاء")}
+              </summary>
+              {x.lines.map((l: MapRow) => (
+                <p key={l.position}>
+                  {l.sourceName} · {l.quantity} {l.sourceUnit} × {l.unitCost}
+                </p>
+              ))}
+            </details>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
+  const { t } = useText(),
+    [index, pick] = useState(0),
+    [url, set] = useState(""),
+    [failed, fail] = useState(false),
+    [zoom, size] = useState(100),
+    [angle, turn] = useState(0);
+  const file = files[index] || files[0],
+    pdf = file.mime === "application/pdf";
+  const first = 1 + files.slice(0, index).reduce((n, f) => n + f.pages, 0),
+    page = line?.page || 1;
+  useEffect(() => {
+    let n = 0;
+    const i = files.findIndex(f => (n += f.pages) >= page);
+    if (i >= 0) pick(i);
+  }, [page, files]);
+  useEffect(() => {
+    let active = true,
+      src = "";
+    set("");
+    fail(false);
+    turn(0);
+    size(100);
+    workspaceFetch(endpoint + "/file/" + file.id, { cache: "no-store" })
+      .then(async r => {
+        if (!r.ok) throw Error();
+        const blob = await r.blob();
+        if (active) {
+          src = URL.createObjectURL(blob);
+          set(src);
+        }
+      })
+      .catch(() => {
+        if (active) fail(true);
+      });
+    return () => {
+      active = false;
+      if (src) URL.revokeObjectURL(src);
+    };
+  }, [file.id]);
+  const box = line?.box;
+  return (
+    <section className="iv-source">
+      <div className="iv-flex">
+        <select aria-label={t("الأصل", "Original", "اصل")} value={index} onChange={e => pick(+e.target.value)}>
+          {files.map((f, i) => (
+            <option key={f.id} value={i}>
+              {f.name} ({f.pages})
+            </option>
+          ))}
+        </select>
+        {!pdf && (
+          <>
+            <button onClick={() => size(Math.max(50, zoom - 25))}>−</button>
+            {zoom}%<button onClick={() => size(Math.min(300, zoom + 25))}>+</button>
+            <button aria-label={t("تدوير", "Rotate", "گھمائیں")} onClick={() => turn(angle + 90)}>
+              ↻
+            </button>
+          </>
+        )}
+        {url && (
+          <a href={url} download={file.name}>
+            {t("حفظ الأصل", "Download", "اصل محفوظ کریں")}
+          </a>
+        )}
+      </div>
+      <div className="iv-scroll">
+        {failed ? (
+          t("تعذر عرض الأصل", "File unavailable", "فائل نہیں ملی")
+        ) : !url ? (
+          "…"
+        ) : pdf ? (
+          <iframe title={file.name} src={url + "#page=" + Math.max(1, page - first + 1)} />
+        ) : (
+          <div style={{ position: "relative", width: zoom + "%", transform: "rotate(" + angle + "deg)" }}>
+            <img alt={file.name} src={url} />
+            {page === first && box && (
+              <div
+                className="iv-box"
+                style={{
+                  left: box[0] * 100 + "%",
+                  top: box[1] * 100 + "%",
+                  width: box[2] * 100 + "%",
+                  height: box[3] * 100 + "%",
+                }}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+export function RuleInbox() {
+  const { t } = useText(),
+    [rows, set] = useState<MapRow[] | null>(null),
+    [error, fail] = useState(false),
+    [busy, lock] = useState(false);
+  async function load(row?: MapRow, status?: string) {
+    lock(true);
+    fail(false);
+    try {
+      if (row) await send("/rules/" + row.id, { status });
+      set(await get<MapRow[]>("/rules"));
+    } catch {
+      fail(true);
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <>
+      <button className="link" disabled={busy} onClick={() => load()}>
+        {t("قواعد الفواتير", "Invoice rules", "انوائس قواعد")}
+      </button>
+      {error && <span role="alert">{t("تعذر التحديث", "Update failed", "ناکام")}</span>}
+      {rows && (
+        <Modal title={t("مراجعة قواعد الموردين", "Review rules", "قواعد")} close={() => set(null)}>
+          {!rows.length && t("لا توجد مقترحات", "No proposals", "کوئی تجویز نہیں")}
+          {rows.map(r => (
+            <section className="iv-rule" key={r.id}>
+              <strong>
+                {r.supplier.supplierName} · {r.invoice.number} · #{r.position}
+              </strong>
+              <p>
+                {[r.source.name, r.source.brand, r.source.pack, r.source.barcode, r.source.code, r.source.unit]
+                  .filter(Boolean)
+                  .join(" · ")}{" "}
+                ← {r.item.nameAr} ({r.item.sku}) × {r.factor} {r.baseUnit.nameAr}
+              </p>
+              {r.effective.slice(0, 10)}{" "}
+              <button className="btn" disabled={busy} onClick={() => load(r, "approved")}>
+                {t("اعتماد القاعدة", "Approve rule", "منظور")}
+              </button>{" "}
+              <button disabled={busy} onClick={() => load(r, "rejected")}>
+                {t("رفض", "Reject", "رد")}
+              </button>
+            </section>
+          ))}
+        </Modal>
+      )}
+    </>
+  );
+}
+
+export function InvoicePage({ live }: { live: boolean }) {
+  const { t, labels } = useLabels(),
+    [term, search] = useState(""),
+    [status, filter] = useState(""),
+    [page, go] = useState(1),
+    [reload, bump] = useState(0),
+    [list, put] = useState<MapRow>(),
+    [doc, open] = useState<MapRow>(),
+    [data, set] = useState<MapRow>(),
+    [dirty, change] = useState(false),
+    [selected, select] = useState(0),
+    [notice, msg] = useState(""),
+    [busy, lock] = useState(false),
+    [json, show] = useState(""),
+    [join, combine] = useState(false);
+  const input = useRef<HTMLInputElement>(null),
+    camera = useRef<HTMLInputElement>(null);
+  const fail = (e: unknown) =>
+    msg(
+      String(e).includes("409")
+        ? t("تغيرت النسخة أو سبق توثيق المرجع، أعد فتح الفاتورة", "Conflict or duplicate, reopen", "دوبارہ کھولیں")
+        : t("تعذر إتمام العملية. راجع الحقول والاتصال.", "Check fields and connection", "تفصیلات اور رابطہ دیکھیں")
+    );
+  const apply = (v: MapRow) => {
+    open(v);
+    set(v.draft);
+    change(false);
+    select(0);
+    show("");
+  };
+  async function run(action: () => Promise<void>) {
+    if (busy) return;
+    lock(true);
+    msg("");
+    try {
+      await action();
+    } catch (e) {
+      fail(e);
+    } finally {
+      lock(false);
+    }
+  }
+  useEffect(() => {
+    if (!live || doc) return;
+    let active = true;
+    const load = () =>
+      get("?term=" + encodeURIComponent(term) + "&status=" + status + "&page=" + page)
+        .then(v => {
+          if (active) put(v);
+        })
+        .catch(e => {
+          if (active) fail(e);
+        });
+    const timer = setTimeout(load, term ? 300 : 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [term, status, page, reload, live, doc]);
+  useEffect(() => {
+    if (!live || !doc || (doc.status !== "queued" && doc.versions[0]?.kind !== "raw_json")) return;
+    let active = true;
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (doc.status !== "queued" && ++tries > 8) {
+        clearInterval(timer);
+        msg(
+          t(
+            "حُفظ JSON. اختر إعادة مطابقة المحفوظ.",
+            "JSON saved. Rematch the saved data.",
+            "JSON محفوظ ہے، دوبارہ ملائیں"
+          )
+        );
+        return;
+      }
+      void get("/" + doc.id)
+        .then(v => {
+          if (active && v.status !== "queued" && v.version !== doc.version) {
+            apply(v);
+            msg(labels[v.status]);
+          }
+        })
+        .catch(fail);
+    }, 4000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [doc, live]);
+  useEffect(() => {
+    if (!dirty) return;
+    const stop = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", stop);
+    return () => window.removeEventListener("beforeunload", stop);
+  }, [dirty]);
+  const inspect = (id: string) => run(async () => apply(await get("/" + id)));
+  const upload = (files: File[]) =>
+    run(async () => {
+      const results: string[] = [];
+      const groups = join ? [files] : files.map(f => [f]);
+      for (const [i, group] of groups.entries()) {
+        msg(t("جارٍ رفع وحفظ", "Saving", "محفوظ") + " " + (i + 1) + " / " + groups.length);
+        const form = new FormData();
+        for (const f of group) form.append("file", f);
+        try {
+          const v = await send("", form);
+          results.push(v.number + (v.duplicate ? " · " + labels.duplicate : ""));
+          if (groups.length === 1) apply(await get("/" + v.id));
+        } catch {
+          results.push(group[0].name + " · " + t("فشل الرفع", "Failed upload", "ناکام"));
+        }
+      }
+      msg(results.join(" | "));
+      go(1);
+      filter("");
+      search("");
+      bump(x => x + 1);
+    });
+  const picker = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (files.length) void upload(files);
+  };
+  const edit = (v: MapRow) => {
+    set(v);
+    change(true);
+  };
+  const line = data?.items[selected];
+  const editLine = (v: MapRow) => {
+    if (data)
+      edit({
+        ...data,
+        items: data.items.map((x: MapRow, i: number) => (i === selected ? { ...x, confirmed: false, ...v } : x)),
+      });
+  };
+  const fields = (keys: string[], item = false) => (
+    <div className="iv-fields">
+      {keys.map(k => (
+        <label key={k}>
+          {labels[k]}
+          <input
+            type={["date", "deliveryDate"].includes(k) ? "date" : "text"}
+            inputMode={
+              ["net", "tax", "price", "discount", "factor", "total", "quantity", "taxRate"].includes(k)
+                ? "decimal"
+                : undefined
+            }
+            value={(item ? line : data)?.[k] ?? ""}
+            onChange={e => {
+              const v = e.target.value || null;
+              const field = { [k]: k === "page" && v ? Number(v) : v };
+              if (item) editLine(field);
+              else
+                edit({
+                  ...data,
+                  ...field,
+                  ...(["supplier", "supplierCode", "taxNumber"].includes(k) ? { supplierId: null } : {}),
+                });
+            }}
+          />
+        </label>
+      ))}
+    </div>
+  );
+  const path = "/" + doc?.id;
+  const action = (name: string) =>
+    run(async () => {
+      if (!doc) return;
+      if (
+        (name === "process" || name === "read" || name === "import") &&
+        dirty &&
+        !confirm(t("ترك التعديلات غير المحفوظة؟", "Discard unsaved edits?", "تبدیلیاں چھوڑیں؟"))
+      )
+        return;
+      await send(path, {
+        version: doc.version,
+        action: name,
+        data:
+          name === "read"
+            ? { provider: list?.settings.provider }
+            : name === "import"
+              ? JSON.parse(json)
+              : ["draft", "review"].includes(name)
+                ? data
+                : undefined,
+      });
+      apply(await get(path));
+      msg(name === "read" ? "" : t("تم الحفظ", "Saved", "محفوظ"));
+    });
+  const readonly = busy || doc?.status === "reviewed" || doc?.status === "queued";
+  const selectedFile = doc?.files?.map((f: MapRow) => f.name).join(" · ");
+  const counts = Object.fromEntries((list?.counts || []).map((x: MapRow) => [x.status, x._count]));
+  const total = status
+    ? counts[status] || 0
+    : (list?.counts || []).reduce((n: number, c: MapRow) => n + c._count, 0);
+  if (!live)
+    return (
+      <p role="alert">
+        {t("اتصل بالإنترنت للوصول إلى الفواتير الخاصة.", "Connect to access invoices", "رابطہ ضروری ہے")}
+      </p>
+    );
+  return (
+    <div className="iv">
+      {busy && <progress aria-label={t("جارٍ التنفيذ", "Working", "انتظار")} />}
+      {notice && <p role="status">{notice}</p>}
+      {!doc ? (
+        <>
+          <section
+            className="iv-card iv-flex"
+            onDragOver={e => e.preventDefault()}
+            onDrop={e => {
+              e.preventDefault();
+              if (!busy && e.dataTransfer.files.length) void upload(Array.from(e.dataTransfer.files));
+            }}
+          >
+            <input
+              hidden
+              type="file"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              multiple
+              ref={input}
+              onChange={picker}
+            />
+            <input hidden type="file" accept="image/*" capture="environment" ref={camera} onChange={picker} />
+            <button className="primary" disabled={busy} onClick={() => input.current?.click()}>
+              {t("رفع فواتير", "Upload", "اپ لوڈ")}
+            </button>
+            <button disabled={busy} onClick={() => camera.current?.click()}>
+              {t("تصوير فاتورة", "Camera", "کیمرہ")}
+            </button>
+            <label>
+              <input type="checkbox" checked={join} onChange={e => combine(e.target.checked)} />{" "}
+              {t("دمج الملفات كصفحات لفاتورة واحدة", "Group files as one invoice", "ایک انوائس")}
+            </label>
+            <small>{t("أو اسحب الملفات هنا", "Drop files here", "فائلیں")} · PDF / JPG / PNG / WebP · 10 MB</small>
+            {list?.admin && (
+              <details>
+                <summary>{t("تهيئة القراءة", "Reader settings", "ترتیبات")}</summary>
+                <p>
+                  {list.settings.provider || "—"} · {list.settings.model || "—"} · {list.settings.storage} ·{" "}
+                  {t("المحاولات", "Attempts", "کوششیں")} {list.settings.attempts}
+                </p>
+                <button
+                  disabled={busy || !list.settings.enabled}
+                  onClick={() =>
+                    run(async () =>
+                      msg((await send("/probe", {})).ok ? t("الاتصال متاح", "Connected", "متصل") : labels.failed)
+                    )
+                  }
+                >
+                  {t("اختبار الاتصال", "Test connection", "جانچ")}
+                </button>
+              </details>
+            )}
+          </section>
+          {list && !list.settings.enabled && (
+            <p>
+              {t(
+                "القراءة الآلية غير مهيأة. يمكنك رفع الأصل وإدخال JSON.",
+                "Reader not configured. Upload and import JSON.",
+                "خودکار مطالعہ دستیاب نہیں"
+              )}
+            </p>
+          )}
+          <section className="iv-card">
+            <div className="iv-flex">
+              {["", "received", "queued", "attention", "draft", "reviewed", "duplicate", "failed"].map(k => (
+                <button
+                  key={k}
+                  aria-pressed={status === k}
+                  onClick={() => {
+                    go(1);
+                    filter(k);
+                  }}
+                >
+                  {labels[k] || t("الأرشيف", "All", "تمام")} {k ? counts[k] || 0 : ""}
+                </button>
+              ))}
+            </div>
+            <div className="iv-flex">
+              <input
+                type="search"
+                placeholder={t("رقم أو مورد أو صنف أو تاريخ", "Number, supplier, item or date", "تلاش")}
+                value={term}
+                onChange={e => {
+                  go(1);
+                  search(e.target.value);
+                }}
+              />
+              <button onClick={() => bump(x => x + 1)}>{t("تحديث", "Refresh", "تازہ کریں")}</button>
+            </div>
+            {!list ? (
+              "…"
+            ) : !list.rows.length ? (
+              <p>{t("لا توجد فواتير هنا", "No invoices", "کوئی انوائس نہیں")}</p>
+            ) : (
+              list.rows.map((x: MapRow) => (
+                <button className="iv-row" key={x.id} disabled={busy} onClick={() => inspect(x.id)}>
+                  <bdi>{x.number}</bdi>
+                  <strong>{x.supplierName || x.files[0].name}</strong>
+                  <span>
+                    {x.reference} · {x.issuedOn?.slice(0, 10)}
+                  </span>
+                  <span>{labels[x.status]}</span>
+                </button>
+              ))
+            )}
+            {total > 15 && (
+              <div className="iv-flex">
+                <button disabled={page === 1} onClick={() => go(page - 1)}>
+                  −
+                </button>
+                {page} / {Math.ceil(total / 15)}
+                <button disabled={page * 15 >= total} onClick={() => go(page + 1)}>
+                  +
+                </button>
+              </div>
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <div className="iv-card iv-flex">
+            <button
+              disabled={busy}
+              onClick={() => {
+                if (!dirty || confirm(t("تجاهل التعديلات غير المحفوظة؟", "Discard edits?", "ترمیم چھوڑیں؟"))) {
+                  open(undefined);
+                  change(false);
+                  msg("");
+                }
+              }}
+            >
+              {t("رجوع للصندوق", "Inbox", "واپس")}
+            </button>
+            <bdi>{doc.number}</bdi>
+            <strong>{labels[doc.status]}</strong> {selectedFile}
+            {doc.jobs[0]?.error && <span>{doc.jobs[0].error}</span>}
+            <button
+              disabled={readonly || !list?.settings.enabled}
+              onClick={() => {
+                if (
+                  confirm(
+                    t(
+                      "إرسال أصل الفاتورة للقراءة المدفوعة عبر " + list?.settings.provider + "؟",
+                      "Send original for paid extraction by " + list?.settings.provider + "?",
+                      list?.settings.provider + " کو معاوضے کے ساتھ اصل فائل بھیجیں؟"
+                    )
+                  )
+                )
+                  void action("read");
+              }}
+            >
+              {t("قراءة بالذكاء الاصطناعي", "AI read", "پڑھیں")}
+            </button>
+            <button
+              disabled={readonly || !doc.versions.some((x: MapRow) => x.kind === "raw_json")}
+              onClick={() => action("process")}
+            >
+              {t("إعادة مطابقة المحفوظ", "Rematch saved JSON", "دوبارہ ملائیں")}
+            </button>
+          </div>
+          <div className="iv-split">
+            <Original files={doc.files} line={line} />
+            <section className="iv-card">
+              <details open={!data && doc.status !== "queued"}>
+                <summary>{t("ملف JSON وسجل النسخ", "JSON and versions", "ریکارڈ")}</summary>
+                <div className="iv-flex">
+                  {doc.versions.map((v: MapRow) => (
+                    <button
+                      disabled={busy}
+                      key={v.version}
+                      title={v.actor.username + " · " + v.createdAt}
+                      onClick={() =>
+                        run(async () => show(JSON.stringify(await get(path + "/version/" + v.version), null, 2)))
+                      }
+                    >
+                      #{v.version} {v.kind}
+                    </button>
+                  ))}
+                </div>
+                <textarea dir="ltr" aria-label="JSON" value={json} onChange={e => show(e.target.value)} />
+                <div className="iv-flex">
+                  <button onClick={() => show(JSON.stringify(doc.template, null, 2))}>
+                    {t("قالب فارغ", "Template", "نمونہ")}
+                  </button>
+                  <input
+                    type="file"
+                    accept=".json"
+                    disabled={readonly}
+                    onChange={e => {
+                      const f = e.target.files?.[0];
+                      if (f && f.size < 800000) void f.text().then(show).catch(fail);
+                      else if (f) {
+                        show("");
+                        msg(t("حجم ملف JSON يتجاوز الحد المسموح", "JSON too large", "فائل بڑی ہے"));
+                      }
+                    }}
+                  />
+                  <button disabled={!json || readonly} onClick={() => action("import")}>
+                    {t("استيراد JSON الأصلي", "Import raw JSON", "درآمد")}
+                  </button>
+                  {json && (
+                    <button
+                      onClick={() => {
+                        const a = document.createElement("a");
+                        a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+                        a.download = doc.number + ".json";
+                        a.click();
+                        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                      }}
+                    >
+                      {t("تنزيل JSON", "Download JSON", "ڈاؤن لوڈ")}
+                    </button>
+                  )}
+                </div>
+              </details>
+              {doc.status === "queued" && <progress />}
+              {data && (
+                <>
+                  <fieldset disabled={readonly}>
+                    {fields([
+                      "supplier",
+                      "supplierCode",
+                      "taxNumber",
+                      "reference",
+                      "date",
+                      "deliveryDate",
+                      "currency",
+                      "payment",
+                      "reason",
+                    ])}
+                    <div className="iv-flex">
+                      <strong>
+                        {data.supplierId
+                          ? "✓ " + (data.romSupplier || data.supplier)
+                          : t("حدد مورد روم", "Select supplier", "سپلائر منتخب کریں")}
+                      </strong>
+                    </div>
+                    <Lookup
+                      kind="supplier"
+                      onPick={x =>
+                        edit({
+                          ...data,
+                          romSupplier: x.supplierName,
+                          supplierId: x.id,
+                          items: data.items.map((l: MapRow) => ({ ...l, confirmed: false, propose: false })),
+                        })
+                      }
+                    />
+                    <details open={!!data.history}>
+                      <summary>
+                        {labels.history} {data.history}
+                      </summary>
+                      <Lookup kind="history" onPick={x => edit({ ...data, history: x.number })} />
+                      {data.history && <button onClick={() => edit({ ...data, history: null })}>×</button>}
+                    </details>
+                  </fieldset>
+                  <h3>
+                    {t("بنود الفاتورة", "Invoice items", "اشیاء")} · {data.items.length}
+                  </h3>
+                  {data.items.map((l: MapRow, i: number) => (
+                    <button
+                      className="iv-row"
+                      aria-pressed={selected === i}
+                      key={i}
+                      disabled={busy}
+                      onClick={() => select(i)}
+                    >
+                      <b>{i + 1}</b>
+                      <span>{l.name || "—"}</span>
+                      <span>
+                        {l.quantity} {l.unit} × {l.price}
+                      </span>
+                      <strong>{!dirty && l.calc.problems.length === 0 ? "✓" : "○"}</strong>
+                    </button>
+                  ))}
+                  <fieldset disabled={readonly}>
+                    {line && (
+                      <div className="iv-line">
+                        {fields(
+                          [
+                            "name",
+                            "code",
+                            "barcode",
+                            "brand",
+                            "pack",
+                            "page",
+                            "quantity",
+                            "unit",
+                            "price",
+                            "discount",
+                            "taxRate",
+                            "net",
+                            "tax",
+                            "total",
+                          ],
+                          true
+                        )}
+                        <select
+                          aria-label={t("نوع السعر", "Price type", "قسم")}
+                          value={String(line.included)}
+                          onChange={e =>
+                            editLine({ included: e.target.value === "null" ? null : e.target.value === "true" })
+                          }
+                        >
+                          <option value="null">{t("نوع السعر", "Price type", "قسم")}</option>
+                          <option value="true">{t("شامل الضريبة", "Inclusive", "بشمول ٹیکس")}</option>
+                          <option value="false">{t("قبل الضريبة", "Exclusive", "بغیر ٹیکس")}</option>
+                        </select>
+                        <h4>
+                          {line.romName || labels.item} · {labels[line.evidence] || line.evidence}{" "}
+                          {line.linked && !dirty ? t("· مرتبط بالمورد", "· linked", "· منسلک") : ""}
+                        </h4>
+                        <div className="iv-flex">
+                          {line.alternatives?.map((x: MapRow) => (
+                            <button
+                              key={x.id}
+                              onClick={() => editLine({ itemId: x.id, romName: x.name, factor: null, base: null })}
+                            >
+                              {x.name} · {x.sku}
+                            </button>
+                          ))}
+                        </div>
+                        <Lookup
+                          kind="item"
+                          onPick={x =>
+                            editLine({
+                              itemId: x.id,
+                              romName: x.nameAr,
+                              factor: null,
+                              base: x.itemUnits.find((u: MapRow) => u.isBaseUnit)?.unit.nameAr,
+                              units: x.itemUnits,
+                            })
+                          }
+                        />
+                        <div className="iv-flex">
+                          {line.units?.map((u: MapRow) => (
+                            <button
+                              key={u.unit.nameAr}
+                              onClick={() => editLine({ unit: u.unit.nameAr, factor: u.conversionFactorToBase })}
+                            >
+                              {u.unit.nameAr} × {u.conversionFactorToBase}
+                            </button>
+                          ))}
+                        </div>
+                        {fields(["factor"], true)}
+                        <p>
+                          {line.base} ·{" "}
+                          {!dirty && line.calc && (
+                            <>
+                              {line.calc.quantity} × {line.calc.price} ·{" "}
+                              <span
+                                title={[data.romSupplier, line.lastDate, line.lastQuantity, line.base].join(" · ")}
+                              >
+                                {t("آخر سعر", "Last price", "آخری قیمت")} {line.last || "—"}{" "}
+                                {line.change != null && line.change + "%"}
+                              </span>
+                            </>
+                          )}
+                        </p>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={!!line.confirmed}
+                            onChange={e => editLine({ confirmed: e.target.checked })}
+                          />
+                          {labels.confirm}
+                        </label>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={!!line.propose}
+                            onChange={e => editLine({ propose: e.target.checked, confirmed: line.confirmed })}
+                          />
+                          {t("اقتراح قاعدة للمستقبل", "Propose rule", "قاعدہ تجویز کریں")}
+                        </label>
+                        {!dirty && (
+                          <p className="iv-error">
+                            {line.calc?.problems.map((k: string) => labels[k]).join(" · ")}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    <div className="iv-flex">
+                      <button
+                        onClick={() => {
+                          edit({
+                            ...data,
+                            items: [...data.items, { ...doc.template.items[0], itemId: null, factor: null }],
+                          });
+                          select(data.items.length);
+                        }}
+                      >
+                        {t("إضافة بند", "Add item", "اضافہ")}
+                      </button>
+                      <button
+                        disabled={data.items.length === 1}
+                        onClick={() => {
+                          edit({ ...data, items: data.items.filter((_: unknown, i: number) => i !== selected) });
+                          select(0);
+                        }}
+                      >
+                        {t("استبعاد البند من المسودة", "Remove draft line", "ہٹائیں")}
+                      </button>
+                    </div>
+                    {fields(["discount", "net", "tax", "total"])}
+                  </fieldset>
+                  {!dirty && (
+                    <>
+                      <p>
+                        {t("المحسوب", "Calculated", "حساب")} · {data.totals.net} + {data.totals.tax} ={" "}
+                        <strong>{data.totals.total}</strong>
+                      </p>
+                      <p>
+                        {t("عدد البنود التي تحتاج مراجعة", "Lines to check", "جائزہ")} ·{" "}
+                        {data.items.filter((l: MapRow) => l.calc.problems.length).length}
+                      </p>
+                      <p className="iv-error">
+                        {data.errors.map((k: string) => labels[k]).join(" · ")} {data.duplicate}
+                      </p>
+                    </>
+                  )}
+                  <div className="iv-flex iv-actions">
+                    {dirty && <small>{t("احفظ لإعادة التدقيق", "Save to validate", "محفوظ کریں")}</small>}
+                    <button disabled={readonly} onClick={() => action("draft")}>
+                      {t("حفظ مسودة", "Save draft", "مسودہ")}
+                    </button>
+                    <button
+                      className="primary"
+                      disabled={readonly || dirty || !data.valid}
+                      onClick={() => action("review")}
+                    >
+                      {t("إتمام المراجعة", "Complete review", "جائزہ مکمل")}
+                    </button>
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

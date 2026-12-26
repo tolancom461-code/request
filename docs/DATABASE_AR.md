@@ -2,7 +2,13 @@
 
 [فهرس التوثيق](README.md) · [البنية التقنية](ARCHITECTURE_AR.md) · [الصلاحيات](ACCESS_AR.md)
 
-يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-22.
+يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-26.
+
+## نسخ فاتورة المشتريات · SP-004
+
+يضيف [ترحيل مساحة الفواتير](../prisma/migrations/20261226170000_invoice_workspace/migration.sql) سبعة جداول. يربط `invoices` الرقم الداخلي Inv وبصمة مجموعة الملفات والمورد والإذن التاريخي الاختياري. يحمي رقم النسخة من الكتابة المتزامنة وتمنع فريدة مفتاح المراجعة اعتماد مرجع المورد مرتين. تحوي `invoice_files` ترتيب الأصول والبصمة والحجم والموقع. تحفظ `invoice_parts` أجزاء حتى 512 كيبيبايت عند استخدام القاعدة. تُفحص بصمة المحتوى عند القراءة.
+
+يتتبع `invoice_jobs` حالة القراءة والمحاولات والاستهلاك. يحفظ `invoice_revisions` الفاعل والتوقيت لكل نسخة. تسبق `raw_json` المطابقة في معاملة مستقلة ثم `processed_json` ثم نسخ `draft` والتثبيت `reviewed_json`. تُستبدل بنود البحث الحالية في `invoice_lines` ضمن معاملة حفظ النسخة المعالجة. يحفظ `invoice_rules` اقتراح الموظف ومصدره والمورد والصنف ووحدة الأساس والمعامل والسريان والقرار. لا تعدّل هذه العمليات قيود الشراء أو الملخصات. راجع [خدمة الحفظ](../apps/api/src/invoice.service.ts).
 
 ## كيف أتتبّع عملية؟
 
@@ -100,7 +106,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-40 جدولًا · 331 عمودًا · 73 علاقة · 7 مجموعات قيم · 19 ترحيلًا في المشروع
+47 جدولًا · 393 عمودًا · 89 علاقة · 7 مجموعات قيم · 20 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -123,6 +129,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261226110000_quantity_summaries](../prisma/migrations/20261226110000_quantity_summaries/migration.sql)
 - [20261226130000_purchase_assignments](../prisma/migrations/20261226130000_purchase_assignments/migration.sql)
 - [20261226150000_purchase_task_events](../prisma/migrations/20261226150000_purchase_task_events/migration.sql)
+- [20261226170000_invoice_workspace](../prisma/migrations/20261226170000_invoice_workspace/migration.sql)
 
 ### القيم المتاحة
 
@@ -829,4 +836,138 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - `document` ← `historical_documents` · `@relation(fields: [documentId], references: [id], onDelete: Restrict)`
 - `item` ← `historical_entities` · `@relation("HistoricalItem", fields: [itemId], references: [id], onDelete: Restrict)`
 - `unit` ← `historical_entities` · `@relation("HistoricalUnit", fields: [unitId], references: [id], onDelete: Restrict)`
+
+### invoices · Invoice
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `number` | `number` | `String` | `@unique @db.VarChar(40)` |
+| `fingerprint` | `fingerprint` | `String` | `@unique @db.Char(64)` |
+| `status` | `status` | `String` | `@db.VarChar(24)` |
+| `version` | `version` | `Int` | `@default(1)` |
+| `creator_id` | `creatorId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String?` | `@db.Char(36)` |
+| `reference` | `reference` | `String?` | `@db.VarChar(150)` |
+| `supplier_name` | `supplierName` | `String?` | `@db.VarChar(250)` |
+| `issued_on` | `issuedOn` | `DateTime?` | `@db.Date` |
+| `review_key` | `reviewKey` | `String?` | `@unique @db.Char(64)` |
+| `historical_id` | `historicalId` | `String?` | `@unique @db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
+
+`@@index([status,createdAt,id])` · `@@index([supplierId,reference])` · `@@index([issuedOn])` · `@@index([creatorId])`
+
+- `creator` ← `users` · `@relation(fields:[creatorId],references:[id],onDelete:Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
+- `historical` ← `historical_documents` · `@relation(fields:[historicalId],references:[id],onDelete:Restrict)`
+
+### invoice_files · InvoiceFile
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `position` | `position` | `Int` | — |
+| `name` | `name` | `String` | `@db.VarChar(255)` |
+| `mime` | `mime` | `String` | `@db.VarChar(40)` |
+| `size` | `size` | `Int` | — |
+| `pages` | `pages` | `Int` | — |
+| `digest` | `digest` | `String` | `@db.Char(64)` |
+| `object_key` | `objectKey` | `String?` | `@db.VarChar(255)` |
+
+`@@unique([invoiceId,position])` · `@@index([digest])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
+
+### invoice_parts · InvoicePart
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `file_id` | `fileId` | `String` | `@db.Char(36)` |
+| `position` | `position` | `Int` | — |
+| `bytes` | `bytes` | `Bytes` | `@db.MediumBlob` |
+
+`@@id([fileId,position])`
+
+- `file` ← `invoice_files` · `@relation(fields:[fileId],references:[id],onDelete:Restrict)`
+
+### invoice_revisions · InvoiceRevision
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `version` | `version` | `Int` | — |
+| `kind` | `kind` | `String` | `@db.VarChar(24)` |
+| `actor_id` | `actorId` | `String` | `@db.Char(36)` |
+| `payload` | `payload` | `Json` | — |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@id([invoiceId,version])` · `@@index([actorId])` · `@@index([invoiceId,kind,version])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
+- `actor` ← `users` · `@relation(fields:[actorId],references:[id],onDelete:Restrict)`
+
+### invoice_lines · InvoiceLine
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `position` | `position` | `Int` | — |
+| `item_id` | `itemId` | `String?` | `@db.Char(36)` |
+| `source_name` | `sourceName` | `String` | `@db.VarChar(500)` |
+| `detail` | `detail` | `Json` | — |
+
+`@@id([invoiceId,position])` · `@@index([itemId,invoiceId])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
+- `item` ← `items` · `@relation(fields:[itemId],references:[id],onDelete:Restrict)`
+
+### invoice_jobs · InvoiceJob
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `actor_id` | `actorId` | `String` | `@db.Char(36)` |
+| `model` | `readerModel` | `String` | `@db.VarChar(100)` |
+| `state` | `state` | `String` | `@db.VarChar(20)` |
+| `attempt` | `attempt` | `Int` | `@default(0)` |
+| `due` | `due` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `version` | `version` | `Int` | — |
+| `error` | `error` | `String?` | `@db.VarChar(60)` |
+| `usage` | `usage` | `Json?` | — |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@unique([invoiceId,version])` · `@@index([state,due])` · `@@index([actorId])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
+- `actor` ← `users` · `@relation(fields:[actorId],references:[id],onDelete:Restrict)`
+
+### invoice_rules · InvoiceRule
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `version` | `version` | `Int` | — |
+| `position` | `position` | `Int` | — |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `base_unit_id` | `baseUnitId` | `String` | `@db.Char(36)` |
+| `match_key` | `matchKey` | `String` | `@db.Char(64)` |
+| `source` | `source` | `Json` | — |
+| `factor` | `factor` | `Decimal` | `@db.Decimal(18,6)` |
+| `effective` | `effective` | `DateTime` | `@db.Date` |
+| `status` | `status` | `String` | `@default("pending") @db.VarChar(20)` |
+| `decided_by` | `decidedBy` | `String?` | `@db.Char(36)` |
+| `decided_at` | `decidedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+`@@unique([invoiceId,version,position])` · `@@index([supplierId,matchKey,status,effective],map:"invoice_rules_lookup_idx")` · `@@index([status])` · `@@index([itemId])` · `@@index([baseUnitId])` · `@@index([decidedBy])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
+- `item` ← `items` · `@relation(fields:[itemId],references:[id],onDelete:Restrict)`
+- `baseUnit` ← `units` · `@relation(fields:[baseUnitId],references:[id],onDelete:Restrict)`
+- `reviewer` ← `users` · `@relation(fields:[decidedBy],references:[id],onDelete:Restrict)`
 <!-- schema:end -->

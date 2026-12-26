@@ -1,0 +1,334 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  ServiceUnavailableException,
+  NotFoundException,
+} from "@nestjs/common";
+import { Prisma } from "@prisma/client";
+
+import { PrismaService } from "./prisma.service.js";
+import { DocumentNumberingService } from "./document-numbering.service.js";
+import { InvoiceSource, invoiceSettings, type Upload } from "./invoice-source.js";
+import {
+  digest,
+  norm,
+  ruleKey,
+  processInvoice,
+  draftSchema,
+  rawSchema,
+  type Raw,
+  type Draft,
+} from "./invoice-engine.js";
+import { AccessService } from "./security.js";
+
+const json = (x: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(x));
+const collision = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
+export const validHistory = {
+  kind: "purchase",
+  sourceStatus: { in: ["أمر شراء", "مقفل"] },
+  number: { notIn: ["P04576", "P04577"] },
+};
+type Tx = Prisma.TransactionClient;
+async function lock(tx: Tx, id: string, version: number, status: string) {
+  const changed = await tx.invoice.updateMany({
+    where: { id, version, status: { notIn: ["reviewed", "queued"] } },
+    data: { version: { increment: 1 }, status },
+  });
+  if (!changed.count) throw new ConflictException("Stale or closed invoice");
+}
+@Injectable()
+export class InvoiceService {
+  constructor(
+    @Inject(PrismaService) readonly db: PrismaService,
+    @Inject(DocumentNumberingService) private numbers: DocumentNumberingService,
+    @Inject(InvoiceSource) readonly source: InvoiceSource,
+    @Inject(AccessService) private access: AccessService
+  ) {}
+  async create(files: Upload[], creatorId: string) {
+    const fingerprint = digest(files.map(f => f.digest).join("."));
+    const existing = () =>
+      this.db.invoice.findUnique({ where: { fingerprint }, select: { id: true, number: true } });
+    const found = await existing();
+    if (found) return { ...found, duplicate: true };
+    const saved: Awaited<ReturnType<InvoiceSource["store"]>>[] = [];
+    try {
+      for (const f of files) saved.push(await this.source.store(f));
+      return await this.numbers.transaction(async tx => {
+        const number = await this.numbers.next(tx, "invoice");
+        return tx.invoice.create({
+          data: {
+            number,
+            creatorId,
+            fingerprint,
+            status: "received",
+            files: { create: saved },
+            versions: { create: { version: 1, actorId: creatorId, kind: "received", payload: { fingerprint } } },
+          },
+          select: { number: true, id: true },
+        });
+      });
+    } catch (e) {
+      const other = await existing();
+      if (other && !collision(e)) return { ...other, duplicate: true };
+      for (const f of saved) if ("objectKey" in f) await this.source.undo(f.objectKey);
+      if (other) return { ...other, duplicate: true };
+      throw e;
+    }
+  }
+  async save(
+    id: string,
+    v: number,
+    actorId: string,
+    input: Raw | Draft,
+    action: "import" | "process" | "draft" | "review",
+    job?: { id: string; attempt: number; usage: Prisma.InputJsonObject }
+  ) {
+    // Commit the source before matching. A catalog failure must never require a second paid read.
+    if (action === "import") {
+      await this.db.$transaction(async tx => {
+        if (job) {
+          const done = await tx.invoiceJob.updateMany({
+            where: { id: job.id, state: "running", attempt: job.attempt },
+            data: { state: "done", usage: job.usage, error: null },
+          });
+          if (!done.count) throw new ConflictException();
+          if (
+            !(
+              await tx.invoice.updateMany({
+                where: { id, version: v, status: "queued" },
+                data: { version: v + 1, status: "attention" },
+              })
+            ).count
+          )
+            throw new ConflictException();
+        } else await lock(tx, id, v, "attention");
+        const files = await tx.invoiceFile.findMany({ where: { invoiceId: id }, select: { pages: true } });
+        const max = files.reduce((s, f) => s + f.pages, 0);
+        if (input.items.some(l => l.page && l.page > max)) throw new BadRequestException();
+        await tx.invoiceRevision.create({
+          data: { invoiceId: id, version: v + 1, actorId, kind: "raw_json", payload: json(input) },
+        });
+      });
+      v++;
+    }
+    const manual = action === "draft" || action === "review";
+    const review = action === "review";
+    return this.db
+      .$transaction(
+        async tx => {
+          const version = v + 1;
+          await lock(tx, id, v, "draft");
+          const rev = async (kind: string, payload: unknown) =>
+            tx.invoiceRevision.create({ data: { invoiceId: id, version, kind, actorId, payload: json(payload) } });
+          if (manual) {
+            const last = await tx.invoiceRevision.findFirst({
+              where: { invoiceId: id, kind: { in: ["raw_json", "processed_json", "draft"] } },
+              orderBy: { version: "desc" },
+              select: { kind: true },
+            });
+            if (!last || last.kind === "raw_json") throw new ConflictException("Process JSON first");
+            const files = await tx.invoiceFile.findMany({ where: { invoiceId: id }, select: { pages: true } });
+            const max = files.reduce((s, f) => s + f.pages, 0);
+            if (input.items.some(l => l.page && l.page > max)) throw new BadRequestException();
+          }
+          const d = await processInvoice(tx, input, manual);
+          const historical = d.history
+            ? await tx.historicalDocument.findFirst({
+                where: { ...validHistory, AND: { number: d.history } },
+                select: { id: true },
+              })
+            : null;
+          if (
+            d.history &&
+            (!historical || (await tx.invoice.count({ where: { historicalId: historical.id, id: { not: id } } })))
+          ) {
+            d.errors.push("history");
+            d.valid = false;
+          }
+          const key =
+            d.supplierId && d.reference?.trim() ? digest(JSON.stringify([d.supplierId, norm(d.reference)])) : null;
+          const current = await tx.invoice.findUniqueOrThrow({ where: { id }, select: { createdAt: true } });
+          const duplicate = key
+            ? await tx.invoice.findFirst({
+                where: {
+                  id: { not: id },
+                  OR: [
+                    { reviewKey: key },
+                    {
+                      supplierId: d.supplierId,
+                      reference: d.reference,
+                      OR: [
+                        { createdAt: { lt: current.createdAt } },
+                        { createdAt: current.createdAt, id: { lt: id } },
+                      ],
+                    },
+                  ],
+                },
+                select: { number: true, reviewKey: true },
+              })
+            : null;
+          if (duplicate) {
+            d.errors.push("duplicate");
+            d.valid = false;
+          }
+          if (review && !d.valid) throw new BadRequestException("Review required");
+          const status = review ? "reviewed" : duplicate ? "duplicate" : d.valid ? "draft" : "attention";
+          await tx.invoice.update({
+            where: { id },
+            data: {
+              status,
+              version,
+              reference: d.reference,
+              supplierId: d.supplierId,
+              supplierName: d.supplier,
+              issuedOn: d.date ? new Date(d.date) : null,
+              reviewKey: review ? key : null,
+              historicalId: review ? historical?.id : null,
+            },
+          });
+          await rev(review ? "reviewed_json" : manual ? "draft" : "processed_json", {
+            ...d,
+            duplicate: duplicate?.number ?? null,
+          });
+          await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
+          await tx.invoiceLine.createMany({
+            data: d.items.map((l, i) => ({
+              invoiceId: id,
+              position: i + 1,
+              itemId: l.itemId,
+              sourceName: l.name ?? "",
+              detail: json(l),
+            })),
+          });
+          if (review)
+            for (const [i, l] of d.items.entries())
+              if (l.propose) {
+                await tx.invoiceRule.create({
+                  data: {
+                    invoiceId: id,
+                    version,
+                    position: i + 1,
+                    supplierId: d.supplierId!,
+                    itemId: l.itemId!,
+                    baseUnitId: l.baseId!,
+                    factor: l.factor!,
+                    matchKey: ruleKey(l),
+                    source: json({
+                      name: l.name,
+                      barcode: l.barcode,
+                      pack: l.pack,
+                      brand: l.brand,
+                      code: l.code,
+                      unit: l.unit,
+                    }),
+                    effective: new Date(d.date!),
+                  },
+                });
+              }
+          return { id, version, status };
+        },
+        { timeout: 30000 }
+      )
+      .catch(e => {
+        if (collision(e)) throw new ConflictException("Duplicate review");
+        throw e;
+      });
+  }
+  async edit(
+    id: string,
+    v: number,
+    user: string,
+    action: "import" | "process" | "draft" | "review" | "read",
+    body: unknown
+  ) {
+    if (action === "read") {
+      const config = invoiceSettings();
+      if (!config.enabled) throw new ServiceUnavailableException("Reader disabled");
+      if (!body || typeof body !== "object" || !("provider" in body) || body.provider !== config.provider)
+        throw new ConflictException("Confirm current invoice provider");
+      await this.db.$transaction(async tx => {
+        await lock(tx, id, v, "queued");
+        await tx.invoiceJob.create({
+          data: { actorId: user, invoiceId: id, state: "queued", version: v + 1, readerModel: config.model! },
+        });
+        await tx.invoiceRevision.create({
+          data: { invoiceId: id, version: v + 1, actorId: user, kind: "queued", payload: { model: config.model } },
+        });
+      });
+      void this.tick();
+      return { id };
+    }
+    if (action === "process") {
+      const r = await this.db.invoiceRevision.findFirst({
+        where: { invoiceId: id, kind: "raw_json" },
+        orderBy: { version: "desc" },
+      });
+      if (!r) throw new NotFoundException();
+      return this.save(id, v, user, rawSchema.parse(r.payload), action);
+    }
+    return this.save(id, v, user, action === "import" ? rawSchema.parse(body) : draftSchema.parse(body), action);
+  }
+  private timer?: NodeJS.Timeout;
+  private busy = false;
+  onModuleInit() {
+    if (process.env.NODE_ENV !== "test" && invoiceSettings().enabled)
+      this.timer = setInterval(() => void this.tick(), 12000).unref();
+  }
+  onModuleDestroy() {
+    clearInterval(this.timer);
+  }
+  async tick() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const now = new Date();
+      const job = await this.db.invoiceJob.findFirst({
+        where: { state: { in: ["queued", "running"] }, due: { lte: now } },
+        orderBy: { due: "asc" },
+      });
+      if (!job) return;
+      const attempt = job.attempt + 1;
+      const claim = await this.db.invoiceJob.updateMany({
+        where: { id: job.id, attempt: job.attempt, state: job.state, due: { lte: now } },
+        data: { state: "running", attempt, due: new Date(Date.now() + 240000) },
+      });
+      if (!claim.count) return;
+      const { actorId, invoiceId, version } = job;
+      try {
+        if (job.state === "running") throw Error("unknown");
+        if (!(await this.access.forUser(actorId)).permissions.includes("invoice.workspace")) throw Error("access");
+        const files = await this.db.invoiceFile.findMany({ where: { invoiceId }, orderBy: { position: "asc" } });
+        const { raw, usage } = await this.source.extract(files, job.readerModel);
+        await this.save(invoiceId, version, actorId, raw, "import", { id: job.id, attempt, usage });
+      } catch (e) {
+        const error =
+          e instanceof Error &&
+          ["unknown", "access", "temporary", "config", "provider", "invalid"].includes(e.message)
+            ? e.message
+            : "failed";
+        const retry = error === "temporary" && attempt < invoiceSettings().attempts;
+        await this.db.$transaction(async tx => {
+          const result = await tx.invoiceJob.updateMany({
+            where: { id: job.id, attempt, state: "running" },
+            data: { state: retry ? "queued" : "failed", due: new Date(Date.now() + 30000 * attempt), error },
+          });
+          if (result.count && !retry) {
+            await tx.invoice.update({
+              where: { id: invoiceId, version },
+              data: { version: version + 1, status: "failed" },
+            });
+            await tx.invoiceRevision.create({
+              data: { invoiceId, actorId, version: version + 1, kind: "failed", payload: { error } },
+            });
+          }
+        });
+      }
+    } catch {
+      console.warn("Invoice worker unavailable");
+    } finally {
+      this.busy = false;
+    }
+  }
+}

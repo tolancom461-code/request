@@ -142,7 +142,7 @@ it("SP-003 shows conflicts separately and prevents moving or increasing a confir
   expect((screen.getByRole("button",{name:/Agent A.*تم الشراء/}) as HTMLButtonElement).disabled).toBe(true);
 });
 it("SP-003 shows offline marks as pending and displays conflicts after transfer",async()=>{
- const props={...p,invoices:false,permissions:["purchase.tasks","purchase.confirm"],live:false};
+ const props={...p,permissions:["purchase.tasks","purchase.confirm"],live:false};
  const view=render(<PurchasingPage {...props}/>);
  fireEvent.click(await screen.findByText("تم الشراء"));
  await waitFor(()=>expect(queueTask).toHaveBeenCalledWith("demo",expect.objectContaining({id:"task"}),"purchased","",expect.any(String)));
@@ -154,7 +154,7 @@ it("SP-003 shows offline marks as pending and displays conflicts after transfer"
  await screen.findByText(/لم يُحتسب التأشير/);
 });
 it("SP-003 requires a note for an exception",async()=>{
- render(<PurchasingPage {...p} invoices={false} permissions={["purchase.confirm","purchase.tasks"]}/>);
+ render(<PurchasingPage {...p} permissions={["purchase.confirm","purchase.tasks"]}/>);
  fireEvent.click(await screen.findByText("حالة أخرى"));
  const save=screen.getByText("حفظ") as HTMLButtonElement;
  expect(save.disabled).toBe(true);

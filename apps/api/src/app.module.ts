@@ -25,6 +25,9 @@ import { RequisitionController } from "./requisition.controller.js";
 import { RequisitionService } from "./requisition.service.js";
 import { ManagerApprovalController } from "./manager-approval.controller.js";
 import { ManagerApprovalService } from "./manager-approval.service.js";
+import { InvoiceController } from "./invoice.controller.js";
+import { InvoiceService } from "./invoice.service.js";
+import { InvoiceSource } from "./invoice-source.js";
 import { AssignmentController, AssignmentService } from "./assignments.js";
 import { OperationsService } from "./operations.service.js";
 import { OperationsController } from "./operations.controller.js";
@@ -166,7 +169,7 @@ class FoundationController {
 }
 
 @Module({
-  controllers: [AssignmentController, OperationsController, AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, PurchaseController, PurchaseHistoryController, NotificationController],
+  controllers: [InvoiceController, AssignmentController, OperationsController, AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, PurchaseController, PurchaseHistoryController, NotificationController],
   providers: [
     { provide: PrismaService, useFactory: PrismaService.create },
     SessionService,
@@ -184,7 +187,7 @@ class FoundationController {
     ItemSetupService,
     RequisitionService,
     ManagerApprovalService,
-    AssignmentService,
+    InvoiceSource, InvoiceService, AssignmentService,
     OperationsService,
     PurchaseService,
     NotificationService,

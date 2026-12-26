@@ -42,6 +42,10 @@ enum ApprovalDecision {
 }
 
 model User {
+  invoices Invoice[]
+  invoiceRevisions InvoiceRevision[]
+  invoiceJobs InvoiceJob[]
+  invoiceRules InvoiceRule[]
   purchaseAssignments PurchaseAssignment[]
   warehouseRuns WarehouseRun[]
   id                String             @id @default(uuid()) @db.Char(36)
@@ -153,6 +157,8 @@ model UserBranchScope {
 }
 
 model Supplier {
+  invoices Invoice[]
+  invoiceRules InvoiceRule[]
   warehouseSheets WarehouseSheet[]
   id           String       @id @default(uuid()) @db.Char(36)
   supplierCode String       @unique @map("supplier_code") @db.VarChar(80)
@@ -174,6 +180,7 @@ model Supplier {
 }
 
 model Unit {
+  invoiceRules InvoiceRule[]
   id       String       @id @default(uuid()) @db.Char(36)
   code     String       @unique @db.VarChar(40)
   nameAr   String       @map("name_ar") @db.VarChar(100)
@@ -200,6 +207,8 @@ model Category {
 }
 
 model Item {
+  invoiceLines InvoiceLine[]
+  invoiceRules InvoiceRule[]
   id             String       @id @default(uuid()) @db.Char(36)
   sku            String       @unique @db.VarChar(80)
   barcode        String?      @unique @db.VarChar(120)
@@ -726,6 +735,7 @@ model HistoricalImportRow {
 }
 
 model HistoricalDocument {
+  invoice Invoice?
   quantitySummaries ReportQuantitySummary[]
   id           String   @id @default(uuid()) @db.Char(36)
   kind         String   @db.VarChar(20)
@@ -818,4 +828,137 @@ model HistoricalDocumentLine {
   @@index([unitId])
   @@index([sourceCode, documentId], map: "hist_lines_source_code_doc_idx")
   @@map("historical_document_lines")
+}
+
+model Invoice {
+  id String @id @default(uuid()) @db.Char(36)
+  number String @unique @db.VarChar(40)
+  fingerprint String @unique @db.Char(64)
+  status String @db.VarChar(24)
+  version Int @default(1)
+  creatorId String @map("creator_id") @db.Char(36)
+  creator User @relation(fields:[creatorId],references:[id],onDelete:Restrict)
+  supplierId String? @map("supplier_id") @db.Char(36)
+  supplier Supplier? @relation(fields:[supplierId],references:[id],onDelete:Restrict)
+  reference String? @db.VarChar(150)
+  supplierName String? @map("supplier_name") @db.VarChar(250)
+  issuedOn DateTime? @map("issued_on") @db.Date
+  reviewKey String? @unique @map("review_key") @db.Char(64)
+  historicalId String? @unique @map("historical_id") @db.Char(36)
+  historical HistoricalDocument? @relation(fields:[historicalId],references:[id],onDelete:Restrict)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  files InvoiceFile[]
+  versions InvoiceRevision[]
+  lines InvoiceLine[]
+  jobs InvoiceJob[]
+  rules InvoiceRule[]
+  @@index([status,createdAt,id])
+  @@index([supplierId,reference])
+  @@index([issuedOn])
+  @@index([creatorId])
+  @@map("invoices")
+}
+
+model InvoiceFile {
+  id String @id @default(uuid()) @db.Char(36)
+  invoiceId String @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
+  position Int
+  name String @db.VarChar(255)
+  mime String @db.VarChar(40)
+  size Int
+  pages Int
+  digest String @db.Char(64)
+  objectKey String? @map("object_key") @db.VarChar(255)
+  parts InvoicePart[]
+  @@unique([invoiceId,position])
+  @@index([digest])
+  @@map("invoice_files")
+}
+
+model InvoicePart {
+  fileId String @map("file_id") @db.Char(36)
+  file InvoiceFile @relation(fields:[fileId],references:[id],onDelete:Restrict)
+  position Int
+  bytes Bytes @db.MediumBlob
+  @@id([fileId,position])
+  @@map("invoice_parts")
+}
+
+model InvoiceRevision {
+  invoiceId String @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
+  version Int
+  kind String @db.VarChar(24)
+  actorId String @map("actor_id") @db.Char(36)
+  actor User @relation(fields:[actorId],references:[id],onDelete:Restrict)
+  payload Json
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  @@id([invoiceId,version])
+  @@index([actorId])
+  @@index([invoiceId,kind,version])
+  @@map("invoice_revisions")
+}
+
+model InvoiceLine {
+  invoiceId String @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
+  position Int
+  itemId String? @map("item_id") @db.Char(36)
+  item Item? @relation(fields:[itemId],references:[id],onDelete:Restrict)
+  sourceName String @map("source_name") @db.VarChar(500)
+  detail Json
+  @@id([invoiceId,position])
+  @@index([itemId,invoiceId])
+  @@map("invoice_lines")
+}
+
+model InvoiceJob {
+  id String @id @default(uuid()) @db.Char(36)
+  invoiceId String @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
+  actorId String @map("actor_id") @db.Char(36)
+  actor User @relation(fields:[actorId],references:[id],onDelete:Restrict)
+  readerModel String @map("model") @db.VarChar(100)
+  state String @db.VarChar(20)
+  attempt Int @default(0)
+  due DateTime @default(now()) @db.DateTime(3)
+  version Int
+  error String? @db.VarChar(60)
+  usage Json?
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  @@unique([invoiceId,version])
+  @@index([state,due])
+  @@index([actorId])
+  @@map("invoice_jobs")
+}
+
+model InvoiceRule {
+  id String @id @default(uuid()) @db.Char(36)
+  invoiceId String @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
+  version Int
+  position Int
+  supplierId String @map("supplier_id") @db.Char(36)
+  supplier Supplier @relation(fields:[supplierId],references:[id],onDelete:Restrict)
+  itemId String @map("item_id") @db.Char(36)
+  item Item @relation(fields:[itemId],references:[id],onDelete:Restrict)
+  baseUnitId String @map("base_unit_id") @db.Char(36)
+  baseUnit Unit @relation(fields:[baseUnitId],references:[id],onDelete:Restrict)
+  matchKey String @map("match_key") @db.Char(64)
+  source Json
+  factor Decimal @db.Decimal(18,6)
+  effective DateTime @db.Date
+  status String @default("pending") @db.VarChar(20)
+  decidedBy String? @map("decided_by") @db.Char(36)
+  reviewer User? @relation(fields:[decidedBy],references:[id],onDelete:Restrict)
+  decidedAt DateTime? @map("decided_at") @db.DateTime(3)
+  @@unique([invoiceId,version,position])
+  @@index([supplierId,matchKey,status,effective],map:"invoice_rules_lookup_idx")
+  @@index([status])
+  @@index([itemId])
+  @@index([baseUnitId])
+  @@index([decidedBy])
+  @@map("invoice_rules")
 }

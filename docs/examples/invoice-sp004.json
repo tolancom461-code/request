@@ -1,0 +1,34 @@
+{
+  "supplier": "مورد تجريبي",
+  "taxNumber": null,
+  "supplierCode": null,
+  "reference": "DEMO-SP004-001",
+  "date": "2026-12-01",
+  "deliveryDate": null,
+  "currency": "SAR",
+  "payment": null,
+  "discount": "0.00",
+  "net": "360.00",
+  "tax": "0.00",
+  "total": "360.00",
+  "items": [
+    {
+      "name": "حليب تجريبي",
+      "code": "00042",
+      "barcode": null,
+      "brand": null,
+      "pack": "24 حبة",
+      "unit": "كرتون",
+      "quantity": "3",
+      "price": "120.00",
+      "discount": "0.00",
+      "taxRate": "0",
+      "included": false,
+      "tax": "0.00",
+      "net": "360.00",
+      "total": "360.00",
+      "page": 1,
+      "box": null
+    }
+  ]
+}

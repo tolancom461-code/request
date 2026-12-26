@@ -1,3 +1,4 @@
+import { RuleInbox } from "./invoices";
 import { Dispatch } from "./assignments";
 import { useState, useEffect, useRef } from "react";
 import {
@@ -588,6 +589,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
               ? t("العودة للطلبات المفتوحة", "Open requests", "کھلی درخواستیں")
               : t("سجل القوائم الصادرة", "Issued lists", "جاری فہرستیں")}
           </button>
+          {p.live && p.permissions.includes("purchase.assign") && <RuleInbox/>}
           <button className="link" onClick={() => logs(true)}>
             {t("سجل التعديلات", "Adjustments", "تبدیلیاں")}
           </button>
