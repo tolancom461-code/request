@@ -59,6 +59,53 @@ it("allows rematching persisted raw input when the matching step has not finishe
   expect(screen.queryByText("إتمام المراجعة")).toBeNull();
   unmount();
 });
+it("shows V3 review controls, blocks review and invalidates stale confirmations on edit", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = {
+    id: "demo-v3",
+    number: "Inv-v3",
+    files: [{ id: "file", name: "demo.png", mime: "image/png", pages: 1 }],
+    versions: [],
+    jobs: [],
+    status: "attention",
+    draft: {
+      schemaVersion: 3,
+      pages: [{ page: 1, printedPageNumber: null, printedTotalPages: null }],
+      currencyTotals: [{ currency: "USD", total: "5" }],
+      items: [
+        {
+          name: "Demo",
+          price: "0",
+          confirmed: true,
+          additionalBarcodes: [],
+          calc: { problems: ["freeReview"], free: true },
+          alternatives: [],
+        },
+      ],
+      totals: { total: null },
+      errors: ["currency", "pageUnknown"],
+      valid: false,
+    },
+  };
+  vi.mocked(workspaceFetch).mockImplementation(async path =>
+    Response.json(path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc)
+  );
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("Inv-v3"));
+  await screen.findByText(/أُوقف حساب الإجمالي/);
+  expect((screen.getByText("إتمام المراجعة") as HTMLButtonElement).disabled).toBe(true);
+  const free = screen.getByLabelText("أكّد الكمية المجانية") as HTMLInputElement;
+  const pages = screen.getByLabelText(/راجعت الأصل/) as HTMLInputElement;
+  fireEvent.click(pages);
+  fireEvent.change(screen.getByLabelText("رقم الصفحة المطبوع"), { target: { value: "1" } });
+  expect(pages.checked).toBe(false);
+  fireEvent.click(free);
+  expect((screen.getByLabelText("تأكيد الربط") as HTMLInputElement).checked).toBe(true);
+  expect(free.checked).toBe(true);
+  fireEvent.change(screen.getByLabelText("الكمية"), { target: { value: "2" } });
+  expect(free.checked).toBe(false);
+  expect((screen.getByLabelText("تأكيد الربط") as HTMLInputElement).checked).toBe(false);
+});
 it("names DeepSeek in the confirmation and never posts when cancelled", async () => {
   await i18n.changeLanguage("ar");
   const doc = {

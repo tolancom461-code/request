@@ -17,6 +17,53 @@ async function send(path: string, value: unknown) {
 function useLabels() {
   const { t } = useText();
   const labels: Record<string, string> = {
+    pageMismatch: t(
+      "ترتيب الصفحات أو عددها أو رقم الفاتورة غير متطابق",
+      "Check page order, count and reference",
+      "صفحات یا نمبر میں فرق"
+    ),
+    pageUnknown: t("تأكد من اكتمال الصفحات", "Verify all pages", "تمام صفحات کی تصدیق کریں"),
+    returnLine: t("مرتجع يحتاج مراجعة مستقلة", "Review return separately", "واپسی کا الگ جائزہ"),
+    priceBasis: t("سعر الوحدة بالنسبة لخصم البند", "Unit price basis", "رعایت اور قیمت"),
+    freeReview: t("أكّد الكمية المجانية", "Confirm free units", "مفت مقدار کی تصدیق"),
+    freeConflict: t("تعارض في البند المجاني", "Free line mismatch", "مفت شے میں فرق"),
+    deliveryMismatch: t(
+      "الكمية المستلمة تختلف عن المفوتر مع المجاني",
+      "Delivered quantity differs from billed plus free units",
+      "وصول شدہ مقدار میں فرق"
+    ),
+    weightMismatch: t("الوزن الصافي يتجاوز الإجمالي", "Net weight exceeds gross", "خالص وزن زیادہ ہے"),
+    discountBasis: t("أساس خصم الفاتورة", "Invoice discount basis", "رعایت کی بنیاد"),
+    lineTotalsBasis: t("مبالغ البنود المطبوعة", "Printed line amounts", "درج رقوم"),
+    subtotalBeforeDiscount: t("المجموع قبل الخصم", "Subtotal before discount", "رعایت سے پہلے"),
+    lineDiscountTotal: t("مجموع خصومات البنود", "Sum of line discounts", "کل اشیاء کی رعایت"),
+    invoiceDiscountPercent: t("خصم الفاتورة %", "Invoice discount %", "بل کی رعایت %"),
+    deliveryCharge: t("راجع النقل وضريبته", "Check freight and tax", "ترسیل اور ٹیکس دیکھیں"),
+    paymentMismatch: t(
+      "المدفوع والمتبقي لا يطابقان الإجمالي",
+      "Payment and balance mismatch",
+      "ادائیگی اور بقایا میں فرق"
+    ),
+    currencyTotals: t("الإجمالي لكل عملة", "Totals by currency", "فی کرنسی کل"),
+    exchangeRate: t("سعر الصرف المطبوع", "Printed exchange rate", "شرح تبادلہ"),
+    deliveryNet: t("النقل قبل الضريبة", "Freight excluding tax", "کرایہ بغیر ٹیکس"),
+    deliveryTax: t("ضريبة النقل", "Freight tax", "کرایہ ٹیکس"),
+    rounding: t("فرق التقريب", "Rounding", "گولائی کا فرق"),
+    paid: t("المدفوع", "Paid", "ادا شدہ"),
+    balanceDue: t("المتبقي", "Balance due", "بقایا"),
+    orderedQuantity: t("الكمية المطلوبة", "Ordered", "مطلوبہ مقدار"),
+    deliveredQuantity: t("المستلم شامل المجاني", "Delivered including free units", "مفت سمیت وصولی"),
+    freeQuantity: t("المجاني الإضافي", "Extra free units", "اضافی مفت مقدار"),
+    listPrice: t("سعر القائمة", "List price", "فہرست قیمت"),
+    discountPercent: t("خصم البند %", "Line discount %", "رعایت %"),
+    freeLabel: t("عبارة المجانية المطبوعة", "Printed free label", "مفت کا متن"),
+    lineType: t("نوع البند", "Line type", "قسم"),
+    grossWeight: t("الوزن الإجمالي", "Gross weight", "کل وزن"),
+    netWeight: t("الوزن الصافي", "Net weight", "خالص وزن"),
+    weightUnit: t("وحدة الوزن", "Weight unit", "وزن کی اکائی"),
+    printedPageNumber: t("رقم الصفحة المطبوع", "Printed page", "صفحہ نمبر"),
+    printedTotalPages: t("عدد الصفحات المطبوع", "Printed page count", "کل صفحات"),
+    invoiceNumber: t("رقم الفاتورة على الصفحة", "Page invoice number", "صفحے پر بل نمبر"),
     received: t("الوارد", "Inbox", "موصول"),
     queued: t("جارٍ التحليل", "Reading", "تجزیہ"),
     failed: t("تعذر التحليل", "Failed", "ناکام"),
@@ -403,14 +450,28 @@ export function InvoicePage({ live }: { live: boolean }) {
     if (data)
       edit({
         ...data,
-        items: data.items.map((x: MapRow, i: number) => (i === selected ? { ...x, confirmed: false, ...v } : x)),
+        items: data.items.map((x: MapRow, i: number) =>
+          i === selected
+            ? {
+                ...x,
+                ...(Object.keys(v).every(k => ["propose", "confirmed", "freeConfirmed"].includes(k))
+                  ? {}
+                  : { confirmed: false, freeConfirmed: false }),
+                ...v,
+              }
+            : x
+        ),
       });
   };
   const fields = (keys: string[], item = false) => (
     <div className="iv-fields">
       {keys.map(k => (
         <label key={k}>
-          {labels[k]}
+          {data?.schemaVersion === 3 && k === "discount"
+            ? item
+              ? t("مبلغ خصم البند", "Line discount amount", "شے کی رعایت")
+              : t("مبلغ خصم الفاتورة", "Invoice discount amount", "بل کی رعایت")
+            : labels[k]}
           <input
             type={["date", "deliveryDate"].includes(k) ? "date" : "text"}
             inputMode={
@@ -435,6 +496,34 @@ export function InvoicePage({ live }: { live: boolean }) {
       ))}
     </div>
   );
+  const choiceField = (key: string, options: Record<string, string>, item = false) => (
+    <label>
+      {labels[key]}
+      <select
+        value={(item ? line : data)?.[key] ?? ""}
+        onChange={e => {
+          const patch = { [key]: e.target.value || null };
+          if (item) editLine(patch);
+          else edit({ ...data, ...patch });
+        }}
+      >
+        <option value="">—</option>
+        {Object.entries(options).map(([value, label]) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const issue = (k: string) =>
+    k === "currency"
+      ? t(
+          "راجع العملة. لا يجمع روم العملات أو يحولها.",
+          "Review currency. No conversion or aggregation.",
+          "کرنسی دیکھیں، خودکار تبدیلی نہیں"
+        )
+      : (labels[k] ?? k);
   const path = "/" + doc?.id;
   const action = (name: string) =>
     run(async () => {
@@ -703,6 +792,65 @@ export function InvoicePage({ live }: { live: boolean }) {
                       "payment",
                       "reason",
                     ])}
+                    {data.schemaVersion === 3 && (
+                      <details
+                        open={data.errors?.some((k: string) => k === "pageUnknown" || k === "pageMismatch")}
+                      >
+                        <summary>
+                          {t("مراجعة الصفحات", "Check pages", "صفحات کا جائزہ")} · {data.pages.length}
+                        </summary>
+                        {data.pages.map((p: MapRow, i: number) => (
+                          <div key={i}>
+                            <b>
+                              {labels.page} {p.page}
+                            </b>
+                            <div className="iv-fields">
+                              {["printedPageNumber", "printedTotalPages", "invoiceNumber"].map(k => (
+                                <label key={k}>
+                                  {labels[k]}
+                                  <input
+                                    type={k === "invoiceNumber" ? "text" : "number"}
+                                    min={1}
+                                    value={p[k] ?? ""}
+                                    onChange={e => {
+                                      const value = e.target.value;
+                                      edit({
+                                        ...data,
+                                        pagesConfirmed: false,
+                                        pages: data.pages.map((row: MapRow, index: number) =>
+                                          index !== i
+                                            ? row
+                                            : {
+                                                ...row,
+                                                [k]: !value ? null : k === "invoiceNumber" ? value : Number(value),
+                                              }
+                                        ),
+                                      });
+                                    }}
+                                  />
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                        {data.pages.some(
+                          (p: MapRow) => p.printedPageNumber == null || p.printedTotalPages == null
+                        ) && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={!!data.pagesConfirmed}
+                              onChange={e => edit({ ...data, pagesConfirmed: e.target.checked })}
+                            />
+                            {t(
+                              "راجعت الأصل وتأكدت من اكتمال الصفحات وترتيبها",
+                              "Verified page completeness and order",
+                              "تمام صفحات اور ترتیب کی تصدیق کی"
+                            )}
+                          </label>
+                        )}
+                      </details>
+                    )}
                     <div className="iv-flex">
                       <strong>
                         {data.supplierId
@@ -770,6 +918,111 @@ export function InvoicePage({ live }: { live: boolean }) {
                           ],
                           true
                         )}
+                        {data.schemaVersion === 3 && (
+                          <>
+                            <details
+                              key={selected}
+                              open={line.calc?.problems?.some((k: string) =>
+                                [
+                                  "priceBasis",
+                                  "freeConflict",
+                                  "deliveryMismatch",
+                                  "weightMismatch",
+                                  "returnLine",
+                                  "currency",
+                                ].includes(k)
+                              )}
+                            >
+                              <summary>
+                                {t(
+                                  "الكميات والخصم وتفاصيل البند",
+                                  "Quantities, discounts and details",
+                                  "مقدار، رعایت اور تفصیلات"
+                                )}
+                              </summary>
+                              <div className="iv-fields">
+                                {choiceField(
+                                  "lineType",
+                                  {
+                                    purchase: t("شراء", "Purchase", "خرید"),
+                                    free: t("مجاني", "Free", "مفت"),
+                                    return: t("مرتجع", "Return", "واپسی"),
+                                  },
+                                  true
+                                )}
+                                {choiceField(
+                                  "priceBasis",
+                                  {
+                                    beforeDiscount: t("قبل خصم البند", "Before line discount", "رعایت سے پہلے"),
+                                    afterDiscount: t("بعد خصم البند", "After line discount", "رعایت کے بعد"),
+                                  },
+                                  true
+                                )}
+                              </div>
+                              {fields(
+                                [
+                                  "currency",
+                                  "orderedQuantity",
+                                  "deliveredQuantity",
+                                  "freeQuantity",
+                                  "freeLabel",
+                                  "listPrice",
+                                  "discountPercent",
+                                  "grossWeight",
+                                  "netWeight",
+                                  "weightUnit",
+                                ],
+                                true
+                              )}
+                              <div className="iv-fields">
+                                <label>
+                                  {t(
+                                    "باركودات إضافية مفصولة بفواصل",
+                                    "Additional barcodes, comma separated",
+                                    "مزید بارکوڈ، کوما سے الگ"
+                                  )}
+                                  <input
+                                    value={line.additionalBarcodes.join(",")}
+                                    onChange={e =>
+                                      editLine({
+                                        additionalBarcodes: e.target.value
+                                          ? e.target.value.split(/[,،]/).map(v => v.trim())
+                                          : [],
+                                      })
+                                    }
+                                  />
+                                </label>
+                              </div>
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={!!line.continuedLine}
+                                  onChange={e => editLine({ continuedLine: e.target.checked })}
+                                />
+                                {t(
+                                  "تكملة من الصفحة السابقة",
+                                  "Continued from previous page",
+                                  "گزشتہ صفحے کا تسلسل"
+                                )}
+                              </label>
+                            </details>
+                            {(line.calc?.free ||
+                              line.lineType === "free" ||
+                              line.freeLabel ||
+                              Number(line.freeQuantity) > 0 ||
+                              line.price === "0" ||
+                              Number(line.discountPercent) === 100) && (
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={!!line.freeConfirmed}
+                                  onChange={e => editLine({ freeConfirmed: e.target.checked })}
+                                />
+                                {labels.freeReview}
+                              </label>
+                            )}
+                          </>
+                        )}
                         <select
                           aria-label={t("نوع السعر", "Price type", "قسم")}
                           value={String(line.included)}
@@ -820,7 +1073,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                         {fields(["factor"], true)}
                         <p>
                           {line.base} ·{" "}
-                          {!dirty && line.calc && (
+                          {!dirty && line.calc?.price != null && (
                             <>
                               {line.calc.quantity} × {line.calc.price} ·{" "}
                               <span
@@ -848,11 +1101,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                           />
                           {t("اقتراح قاعدة للمستقبل", "Propose rule", "قاعدہ تجویز کریں")}
                         </label>
-                        {!dirty && (
-                          <p className="iv-error">
-                            {line.calc?.problems.map((k: string) => labels[k]).join(" · ")}
-                          </p>
-                        )}
+                        {!dirty && <p className="iv-error">{line.calc?.problems.map(issue).join(" · ")}</p>}
                       </div>
                     )}
                     <div className="iv-flex">
@@ -877,20 +1126,119 @@ export function InvoicePage({ live }: { live: boolean }) {
                         {t("استبعاد البند من المسودة", "Remove draft line", "ہٹائیں")}
                       </button>
                     </div>
+                    {data.schemaVersion === 3 && (
+                      <details
+                        open={data.errors?.some(
+                          (k: string) => !["header", "pageUnknown", "pageMismatch"].includes(k)
+                        )}
+                      >
+                        <summary>
+                          {t(
+                            "خصومات الفاتورة والنقل والدفع والعملات",
+                            "Discounts, freight, payments and currencies",
+                            "رعایت، ترسیل، ادائیگی اور کرنسی"
+                          )}
+                        </summary>
+                        <div className="iv-fields">
+                          {choiceField("discountBasis", {
+                            net: t("قبل الضريبة", "Net", "بغیر ٹیکس"),
+                            gross: t("شامل الضريبة", "Gross", "بشمول ٹیکس"),
+                          })}
+                          {choiceField("lineTotalsBasis", {
+                            beforeInvoiceDiscount: t(
+                              "قبل خصم الفاتورة",
+                              "Before invoice discount",
+                              "بل کی رعایت سے پہلے"
+                            ),
+                            afterInvoiceDiscount: t(
+                              "بعد خصم الفاتورة",
+                              "After invoice discount",
+                              "بل کی رعایت کے بعد"
+                            ),
+                          })}
+                        </div>
+                        {fields([
+                          "subtotalBeforeDiscount",
+                          "lineDiscountTotal",
+                          "invoiceDiscountPercent",
+                          "deliveryNet",
+                          "deliveryTax",
+                          "rounding",
+                          "paid",
+                          "balanceDue",
+                          "exchangeRate",
+                        ])}
+                        <b>{labels.currencyTotals}</b>
+                        {data.currencyTotals.map((v: MapRow, i: number) => (
+                          <div key={i} className="iv-fields">
+                            {["currency", "total"].map(k => (
+                              <label key={k}>
+                                {labels[k]}
+                                <input
+                                  value={v[k] ?? ""}
+                                  onChange={e =>
+                                    edit({
+                                      ...data,
+                                      currencyTotals: data.currencyTotals.map((r: MapRow, index: number) =>
+                                        index !== i ? r : { ...r, [k]: e.target.value || null }
+                                      ),
+                                    })
+                                  }
+                                />
+                              </label>
+                            ))}
+                            <button
+                              onClick={() =>
+                                edit({
+                                  ...data,
+                                  currencyTotals: data.currencyTotals.filter(
+                                    (_: unknown, index: number) => index !== i
+                                  ),
+                                })
+                              }
+                            >
+                              {t("استبعاد من المسودة", "Remove from draft", "مسودے سے ہٹائیں")}
+                            </button>
+                          </div>
+                        ))}
+                        <button
+                          disabled={data.currencyTotals.length >= 30}
+                          onClick={() =>
+                            edit({
+                              ...data,
+                              currencyTotals: [...data.currencyTotals, { currency: "", total: null }],
+                            })
+                          }
+                        >
+                          {t("إضافة عملة", "Add currency", "کرنسی شامل کریں")}
+                        </button>
+                      </details>
+                    )}
                     {fields(["discount", "net", "tax", "total"])}
                   </fieldset>
                   {!dirty && (
                     <>
                       <p>
-                        {t("المحسوب", "Calculated", "حساب")} · {data.totals.net} + {data.totals.tax} ={" "}
-                        <strong>{data.totals.total}</strong>
+                        {data.totals.total === null ? (
+                          t(
+                            "أُوقف حساب الإجمالي لحين مراجعة العملات أو المرتجعات",
+                            "Totals withheld pending currency or return review",
+                            "کرنسی یا واپسی کا جائزہ لیں"
+                          )
+                        ) : (
+                          <>
+                            {t("المحسوب", "Calculated", "حساب")} · {data.totals.net} + {data.totals.tax}{" "}
+                            {Number(data.rounding) ? " + (" + data.rounding + ")" : ""} ={" "}
+                            <strong>{data.totals.total}</strong>
+                          </>
+                        )}
                       </p>
                       <p>
                         {t("عدد البنود التي تحتاج مراجعة", "Lines to check", "جائزہ")} ·{" "}
                         {data.items.filter((l: MapRow) => l.calc.problems.length).length}
                       </p>
                       <p className="iv-error">
-                        {data.errors.map((k: string) => labels[k]).join(" · ")} {data.duplicate}
+                        {data.errors.map(issue).join(" · ")} {data.duplicate}
                       </p>
                     </>
                   )}

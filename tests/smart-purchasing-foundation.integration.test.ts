@@ -743,16 +743,64 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     const third = await PDFDocument.create();
     third.addPage();
     const single = (await upload(Buffer.from(await third.save()))).json();
-    const pageOne = { ...raw, reference: tag + "-ds", items: [{ ...raw.items[0], page: 1 }] };
-    reader.mockReset()
-      .mockResolvedValueOnce(Response.json({ page_count: 1, pages: [{ index: 0, text: "fixture", finish_reason: "stop" }] }))
-      .mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(pageOne) } }] }));
+    const template = engine.emptyV3();
+    const pageOne = {
+      ...template,
+      supplier: raw.supplier,
+      supplierCode: raw.supplierCode,
+      reference: tag + "-ds",
+      date: raw.date,
+      currency: "SAR",
+      invoiceDiscount: "0",
+      netAfterDiscount: "360",
+      tax: "0",
+      grandTotal: "360",
+      pages: [{ ...template.pages[0], printedPageNumber: 1, printedTotalPages: 1 }],
+      items: [{ ...template.items[0], ...raw.items[0], page: 1 }],
+    };
+    vi.stubEnv("ROM_INVOICE_PDF_MODE", "vision");
+    reader
+      .mockReset()
+      .mockResolvedValueOnce(
+        Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(pageOne) } }] })
+      );
     const route = "/invoices/" + single.id;
     await call(entry, route, { action: "read", version: 1, data: { provider: "DeepSeek" } });
-    await vi.waitFor(async () => expect((await db.invoice.findUniqueOrThrow({ where: { id: single.id } })).version).toBe(4), { timeout: 7000 });
-    expect(reader.mock.calls.map(c => c[0])).toEqual(["https://api.deepseek.com/v1/tools/ocr", "https://api.deepseek.com/chat/completions"]);
+    await vi.waitFor(
+      async () => expect((await db.invoice.findUniqueOrThrow({ where: { id: single.id } })).version).toBe(4),
+      { timeout: 7000 }
+    );
+    expect(reader.mock.calls.map(c => c[0])).toEqual(["https://api.deepseek.com/chat/completions"]);
+    const visual = JSON.parse(String(reader.mock.calls[0][1]?.body)).messages[1].content[1];
+    expect(visual.image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     expect(await call(entry, route + "/version/3")).toEqual(pageOne);
-    expect((await call(entry, route)).draft.items[0]).toMatchObject({ itemId: milk.itemId, factor: "24" });
+    const extracted = await call(entry, route);
+    expect(extracted.draft.items[0]).toMatchObject({ itemId: milk.itemId, factor: "24", evidence: "memory" });
+    expect(String(reader.mock.calls[0][1]?.body)).not.toContain(milk.itemId);
+    expect(String(reader.mock.calls[0][1]?.body)).not.toContain(supplierId);
+    await call(entry, route, { action: "draft", version: 4, data }, 400);
+    await call(
+      entry,
+      route,
+      { action: "import", version: 4, data: { ...raw, items: [{ ...raw.items[0], page: 1 }] } },
+      400
+    );
+    await call(
+      entry,
+      route,
+      { action: "import", version: 4, data: { ...pageOne, pages: engine.emptyV3(2).pages } },
+      400
+    );
+    // No further calls for local rematching, manual correction or final review.
+    await call(entry, route, { action: "process", version: 4 });
+    const localDraft = (await call(entry, route)).draft;
+    localDraft.items[0].confirmed = true;
+    await call(entry, route, { action: "draft", version: 5, data: localDraft });
+    const saved = (await call(entry, route)).draft;
+    expect(saved.items[0].calc).toMatchObject({ quantity: "72", price: "5" });
+    await call(entry, route, { action: "review", version: 6, data: saved });
+    expect((await call(entry, route)).status).toBe("reviewed");
+    expect(reader).toHaveBeenCalledTimes(1);
     expect(await db.purchaseReceipt.count()).toBe(before);
   } finally {
     reader.mockRestore();

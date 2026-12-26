@@ -18,7 +18,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { Permissions, type AuthenticatedRequest as Request } from "./security.js";
 import { invoiceSettings, uploads } from "./invoice-source.js";
-import { emptyRaw } from "./invoice-engine.js";
+import { emptyV3 } from "./invoice-engine.js";
 import { InvoiceService, validHistory } from "./invoice.service.js";
 
 const id = z.string().uuid();
@@ -226,7 +226,11 @@ export class InvoiceController {
             where: { invoiceId_version: { invoiceId: doc.id, version: current.version } },
           })
         : null;
-    return { ...doc, draft: revision?.payload ?? null, template: emptyRaw() };
+    return {
+      ...doc,
+      draft: revision?.payload ?? null,
+      template: emptyV3(doc.files.reduce((n, f) => n + f.pages, 0)),
+    };
   }
   @Get(":id/version/:v")
   @Header("Cache-Control", "private, no-store")

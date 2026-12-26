@@ -42,29 +42,103 @@ const header = z.object({
   tax: dec,
   total: dec,
 });
-export const rawSchema = header.extend({ items: z.array(row).min(1).max(200) }).strict();
-const uid = z.string().uuid().nullable();
-export const draftSchema = header.extend({
-  supplierId: uid,
-  reason: text,
-  history: text,
-  items: z
-    .array(
-      row
-        .extend({
-          itemId: uid,
-          factor: dec,
-          propose: z.boolean().optional(),
-          confirmed: z.boolean().optional(),
-        })
-        .strip()
-    )
-    .min(1)
-    .max(200),
+const legacyRaw = header.extend({ items: z.array(row).min(1).max(200) }).strict();
+const signed = z
+  .string()
+  .regex(/^-?\d{1,12}(\.\d{1,6})?$/)
+  .nullable();
+const pageInfo = z
+  .object({
+    page: z.number().int().min(1).max(30),
+    printedPageNumber: z.number().int().positive().max(9999).nullable(),
+    printedTotalPages: z.number().int().positive().max(9999).nullable(),
+    invoiceNumber: text,
+  })
+  .strict();
+const currencyTotal = z.object({ currency: z.string().regex(/^[A-Z]{3}$/), total: signed }).strict();
+const variant = z.object({
+  schemaVersion: z.literal(3),
+  pages: z.array(pageInfo).min(1).max(30),
+  currencyTotals: z.array(currencyTotal).max(30),
+  exchangeRate: dec,
+  subtotalBeforeDiscount: signed,
+  lineDiscountTotal: dec,
+  invoiceDiscountPercent: dec,
+  discountBasis: z.enum(["net", "gross"]).nullable(),
+  lineTotalsBasis: z.enum(["beforeInvoiceDiscount", "afterInvoiceDiscount"]).nullable(),
+  deliveryNet: signed,
+  deliveryTax: signed,
+  rounding: signed,
+  paid: signed,
+  balanceDue: signed,
 });
-type Row = z.infer<typeof row>;
+const lineExtra = z.object({
+  currency: text,
+  continuedLine: z.boolean().nullable(),
+  orderedQuantity: signed,
+  deliveredQuantity: signed,
+  freeQuantity: dec,
+  listPrice: signed,
+  priceBasis: z.enum(["beforeDiscount", "afterDiscount"]).nullable(),
+  discountPercent: dec,
+  freeLabel: text,
+  lineType: z.enum(["purchase", "free", "return"]).nullable(),
+  grossWeight: dec,
+  netWeight: dec,
+  weightUnit: text,
+  additionalBarcodes: z.array(z.string().min(1).max(250)).max(30),
+});
+const amounts = { net: signed, tax: signed, total: signed };
+const signedRow = row.extend({ ...amounts, price: signed, quantity: signed });
+const v3Row = signedRow.extend(lineExtra.shape).strict();
+export const rawV3 = header
+  .omit({ discount: true, net: true, total: true })
+  .extend({
+    ...variant.shape,
+    invoiceDiscount: dec,
+    netAfterDiscount: signed,
+    tax: signed,
+    grandTotal: signed,
+    items: z.array(v3Row).min(1).max(200),
+  })
+  .strict();
+export const rawSchema = z.union([rawV3, legacyRaw]);
+const uid = z.string().uuid().nullable();
+const manualRow = signedRow
+  .extend({
+    ...lineExtra.partial().shape,
+    itemId: uid,
+    factor: dec,
+    propose: z.boolean().optional(),
+    confirmed: z.boolean().optional(),
+    freeConfirmed: z.boolean().optional(),
+  })
+  .strip();
+export const draftSchema = header
+  .extend({
+    ...amounts,
+    ...variant.partial().shape,
+    supplierId: uid,
+    reason: text,
+    history: text,
+    pagesConfirmed: z.boolean().optional(),
+    items: z.array(manualRow).min(1).max(200),
+  })
+  .superRefine((v, ctx) => {
+    if (
+      v.schemaVersion === 3 &&
+      (!variant.safeParse(v).success || v.items.some(l => !lineExtra.safeParse(l).success))
+    )
+      ctx.addIssue({ code: "custom", message: "Missing V3 fields" });
+  });
+type Row = z.infer<typeof signedRow> & Partial<z.infer<typeof lineExtra>>;
 export type Raw = z.infer<typeof rawSchema>;
 export type Draft = z.infer<typeof draftSchema>;
+export function normalizeInvoice(value: Raw | Draft) {
+  if (!("invoiceDiscount" in value)) return value;
+  const { invoiceDiscount, netAfterDiscount, grandTotal, ...other } = value;
+  return { ...other, discount: invoiceDiscount, net: netAfterDiscount, total: grandTotal };
+}
 export const norm = (v: string | null) =>
   v
     ?.normalize("NFKC")
@@ -74,91 +148,200 @@ export const norm = (v: string | null) =>
     .trim() || "";
 export const ruleKey = (l: Row) =>
   digest(JSON.stringify([l.name, l.code, l.barcode, l.brand, l.pack, l.unit].map(norm)));
-export function emptyRaw(): Raw {
-  return rawSchema.parse({
+export function emptyRaw(): z.infer<typeof legacyRaw> {
+  return legacyRaw.parse({
     ...Object.fromEntries(Object.keys(header.shape).map(k => [k, null])),
     items: [Object.fromEntries(Object.keys(row.shape).map(k => [k, null]))],
   });
 }
-export function outputSchema() {
-  const format = (fields: string[], line = false): Record<string, unknown> => ({
-    type: "object",
-    additionalProperties: false,
-    required: fields,
-    properties: Object.fromEntries(
-      fields.map(k => [
-        k,
-        k === "items"
-          ? { type: "array", items: format(Object.keys(row.shape), true) }
-          : line && k === "box"
-            ? { type: ["array", "null"], items: { type: "number" } }
-            : { type: [k === "included" ? "boolean" : k === "page" ? "integer" : "string", "null"] },
-      ])
-    ),
+export function emptyV3(count = 1): z.infer<typeof rawV3> {
+  const blank = (shape: z.ZodRawShape) =>
+    Object.fromEntries(Object.entries(shape).map(([k, t]) => [k, t instanceof z.ZodArray ? [] : null]));
+  return rawV3.parse({
+    ...blank(rawV3.shape),
+    schemaVersion: 3,
+    pages: Array.from({ length: count }, (_, i) => ({ ...blank(pageInfo.shape), page: i + 1 })),
+    items: [blank(v3Row.shape)],
   });
-  return format(Object.keys(rawSchema.shape));
+}
+// Use the same field list for the extraction contract and strict server validation.
+export function outputSchema(version: 2 | 3 = 3) {
+  function describe(s: z.ZodTypeAny): Record<string, unknown> {
+    if (s instanceof z.ZodObject) {
+      const shape: z.ZodRawShape = s.shape;
+      return {
+        type: "object",
+        additionalProperties: false,
+        required: Object.keys(shape),
+        properties: Object.fromEntries(Object.entries(shape).map(([key, v]) => [key, describe(v)])),
+      };
+    }
+    if (s instanceof z.ZodNullable) return { anyOf: [describe(s.unwrap()), { type: "null" }] };
+    if (s instanceof z.ZodArray) return { type: "array", items: describe(s.element) };
+    if (s instanceof z.ZodLiteral) return { type: "integer", enum: [s.value] };
+    if (s instanceof z.ZodEnum) return { type: "string", enum: s.options };
+    if (s instanceof z.ZodNumber) return { type: s.isInt ? "integer" : "number" };
+    return { type: s instanceof z.ZodBoolean ? "boolean" : "string" };
+  }
+  return describe(version === 3 ? rawV3 : legacyRaw);
+}
+export function checkPages(d: Draft, count: number) {
+  if (d.schemaVersion !== 3) return [];
+  const pages = d.pages ?? [];
+  if (
+    pages.length !== count ||
+    pages.some(
+      (p, i) =>
+        p.page !== i + 1 ||
+        (p.printedPageNumber != null && p.printedPageNumber !== p.page) ||
+        (p.printedTotalPages != null && p.printedTotalPages !== count) ||
+        (p.invoiceNumber && norm(p.invoiceNumber) !== norm(d.reference))
+    )
+  )
+    return ["pageMismatch"];
+  if (d.items.some(l => !l.page || l.page > count || (l.continuedLine && l.page === 1))) return ["pageMismatch"];
+  return !d.pagesConfirmed && pages.some(p => p.printedPageNumber == null || p.printedTotalPages == null)
+    ? ["pageUnknown"]
+    : [];
 }
 
-export function calculate(d: Draft) {
-  const errors: string[] = [];
+export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
+  const errors = checkPages(d, pageCount);
   if (!d.supplierId || !d.reference?.trim() || !d.date || !d.supplier?.trim()) errors.push("header");
-  if (d.currency !== "SAR") errors.push("currency");
-  if (d.discount == null) errors.push("discount");
-  const amounts = d.items.map(l =>
-    new D(l.quantity || 0)
-      .mul(l.price || 0)
-      .minus(l.discount || 0)
-      .toDP(2)
-  );
-  const sum = amounts.reduce((a, b) => a.add(b), new D(0)),
-    discount = new D(d.discount || 0);
-  if (discount.gt(sum)) errors.push("discount");
-  let share = new D(0),
-    net = new D(0),
-    tax = new D(0),
-    cumulative = new D(0);
-  const lines = d.items.map((l, i) => {
-    const problems: string[] = [];
-    if (!l.name?.trim() || !l.itemId) problems.push("item");
-    if (!l.unit?.trim() || !Number(l.factor)) problems.push("unit");
-    if (!Number(l.quantity) || l.price === null || l.discount === null || amounts[i].lt(0))
-      problems.push("amount");
-    if (l.taxRate == null || Number(l.taxRate) > 100 || l.included === null) problems.push("tax");
-    cumulative = cumulative.add(amounts[i]);
-    const target = sum.gt(0) ? discount.mul(cumulative).div(sum).toDP(2) : new D(0);
-    const value = amounts[i].minus(target.minus(share));
-    share = target;
-    const rate = new D(l.taxRate || 0).div(100);
-    const n = l.included ? value.div(rate.add(1)).toDP(2) : value;
-    const t = l.included ? value.minus(n) : n.mul(rate).toDP(2);
-    const total = n.add(t);
-    net = net.add(n);
-    tax = tax.add(t);
+  const foreign =
+    d.currency !== "SAR" ||
+    d.items.some(l => l.currency != null && l.currency !== "SAR") ||
+    !!d.currencyTotals?.some(v => v.currency !== "SAR");
+  if (foreign) errors.push("currency");
+  const val = (n?: string | null) => new D(n ?? 0);
+  const zero = val("0");
+  const bad = (key: string) => errors.push(key);
+  const discountFor = (
+    base: Prisma.Decimal,
+    amount: string | null,
+    pct: string | null | undefined,
+    flag: () => void
+  ) => {
+    const calculated = base.mul(val(pct)).div(100).toDP(2);
     if (
-      [
-        ["net", n],
-        ["tax", t],
-        ["total", total],
-      ].some(([k, v]) => {
-        const a = l[k as "net" | "tax" | "total"];
-        return a !== null && !(v as Prisma.Decimal).eq(a);
-      })
+      (amount == null && pct == null) ||
+      val(pct).gt(100) ||
+      (pct != null && amount != null && !calculated.eq(amount))
     )
-      problems.push("lineTotal");
-    const qty = new D(l.quantity || 0).mul(l.factor || 0);
+      flag();
+    return amount != null ? val(amount) : calculated;
+  };
+  const v3 = d.schemaVersion === 3;
+  const rows = d.items.map(l => {
+    const problems: string[] = [];
+    const q = val(l.quantity),
+      price = val(l.price),
+      raw = q.mul(price).toDP(2);
+    const returned =
+      l.lineType === "return" ||
+      q.lt(0) ||
+      price.lt(0) ||
+      [l.net, l.total, l.tax, l.deliveredQuantity, l.orderedQuantity, l.listPrice].some(x => val(x).lt(0));
+    if (returned) problems.push("returnLine");
+    if (!l.name?.trim() || !l.itemId) problems.push("item");
+    if (!l.unit?.trim() || !val(l.factor).gt(0)) problems.push("unit");
+    if (!q.gt(0) || l.price === null) problems.push("amount");
+    if (l.taxRate == null || val(l.taxRate).gt(100) || l.included === null) problems.push("tax");
+    if (l.currency != null && l.currency !== d.currency) problems.push("currency");
+    const after = l.priceBasis === "afterDiscount";
+    const hasDiscount = val(l.discount).gt(0) || val(l.discountPercent).gt(0);
+    if (v3 && hasDiscount && !l.priceBasis) problems.push("priceBasis");
+    const list = l.listPrice != null ? q.mul(l.listPrice).toDP(2) : null;
+    if (after && list == null && l.discountPercent != null && hasDiscount) problems.push("priceBasis");
+    const before = after ? (list ?? raw.add(val(l.discount))) : raw;
+    const discount = discountFor(before, l.discount, l.discountPercent, () => problems.push("discount"));
+    const amount = after ? raw : before.minus(discount);
+    if (amount.lt(0) || (after && !before.minus(discount).eq(raw))) problems.push("amount");
+    const free = !returned && q.gt(0) && l.price !== null && amount.eq(0);
+    const bonus = val(l.freeQuantity);
+    if (v3) {
+      if ((free || bonus.gt(0)) && !l.freeConfirmed) problems.push("freeReview");
+      if (((l.lineType === "free" || l.freeLabel?.trim()) && !free && !bonus.gt(0)) || (free && bonus.gt(0)))
+        problems.push("freeConflict");
+      if (l.deliveredQuantity != null && !q.add(bonus).eq(l.deliveredQuantity)) problems.push("deliveryMismatch");
+      if (l.netWeight != null && l.grossWeight != null && val(l.netWeight).gt(l.grossWeight))
+        problems.push("weightMismatch");
+    }
+    const rate = val(l.taxRate).div(100);
+    const split = (value: Prisma.Decimal, incl: boolean) => {
+      const n = incl ? value.div(rate.add(1)).toDP(2) : value;
+      const t = incl ? value.minus(n) : n.mul(rate).toDP(2);
+      return { net: n, tax: t, total: n.add(t) };
+    };
+    const initial = split(amount, !!l.included);
+    const basis = d.discountBasis === "gross" ? initial.total : d.discountBasis === "net" ? initial.net : amount;
+    return { amount, before, discount, basis, split, initial, returned, free, problems, bonus };
+  });
+  const sum = (field: "before" | "discount" | "basis") => rows.reduce((a, r) => a.add(r[field]), zero);
+  const blocked = foreign || rows.some(r => r.returned);
+  const base = blocked ? zero : sum("basis");
+  if (!blocked) {
+    if (d.subtotalBeforeDiscount != null && !sum("before").eq(d.subtotalBeforeDiscount))
+      bad("subtotalBeforeDiscount");
+    if (d.lineDiscountTotal != null && !sum("discount").eq(d.lineDiscountTotal)) bad("lineDiscountTotal");
+  }
+  const discount = blocked ? zero : discountFor(base, d.discount, d.invoiceDiscountPercent, () => bad("discount"));
+  if (discount.gt(base)) bad("discount");
+  if (v3 && discount.gt(0) && !d.discountBasis) bad("discountBasis");
+  if (
+    v3 &&
+    discount.gt(0) &&
+    !d.lineTotalsBasis &&
+    d.items.some(l => [l.net, l.tax, l.total].some(x => x != null))
+  )
+    bad("lineTotalsBasis");
+
+  let share = zero,
+    cumulative = zero,
+    net = val(d.deliveryNet),
+    tax = val(d.deliveryTax);
+  if (net.lt(0) || tax.lt(0) || (d.deliveryNet == null) !== (d.deliveryTax == null)) bad("deliveryCharge");
+  const lines = rows.map((r, i) => {
+    const l = d.items[i];
+    if (!blocked) cumulative = cumulative.add(r.basis);
+    const target = base.gt(0) ? discount.mul(cumulative).div(base).toDP(2) : zero;
+    const allocated = target.minus(share);
+    share = target;
+    const actual = allocated.isZero()
+      ? r.initial
+      : r.split(r.basis.minus(allocated), d.discountBasis ? d.discountBasis === "gross" : !!l.included);
+    if (!blocked) {
+      net = net.add(actual.net);
+      tax = tax.add(actual.tax);
+    }
+    const printed = d.lineTotalsBasis === "beforeInvoiceDiscount" ? r.initial : actual;
+    if ((["net", "tax", "total"] as const).some(k => l[k] != null && !printed[k].eq(l[k]!)))
+      r.problems.push("lineTotal");
+    const qty = val(l.quantity).add(r.bonus).mul(val(l.factor));
     return {
-      problems,
+      problems: r.problems,
       quantity: qty.toFixed(),
-      price: qty.gt(0) ? n.div(qty).toDP(6).toFixed() : null,
-      net: n.toFixed(2),
-      tax: t.toFixed(2),
-      total: total.toFixed(2),
+      free: r.free,
+      returned: r.returned,
+      invoiceShare: blocked ? null : allocated.toFixed(2),
+      price: qty.gt(0) && !blocked ? actual.net.div(qty).toDP(6).toFixed() : null,
+      net: actual.net.toFixed(2),
+      tax: actual.tax.toFixed(2),
+      total: actual.total.toFixed(2),
     };
   });
-  const totals = { net: net.toFixed(2), tax: tax.toFixed(2), total: net.add(tax).toFixed(2) };
-  for (const k of ["net", "tax", "total"] as const)
-    if (d[k] === null || !new D(totals[k]).eq(d[k]!)) errors.push(k);
-  return { errors, lines, totals };
+  const total = net.add(tax).add(val(d.rounding));
+  if (!blocked) {
+    if (d.paid != null && d.balanceDue != null && !val(d.paid).add(d.balanceDue).eq(total)) bad("paymentMismatch");
+    if (d.currencyTotals?.some(v => v.total == null || !total.eq(v.total))) bad("currencyTotals");
+    if (d.net == null || !net.eq(d.net)) bad("net");
+    if (d.tax == null || !tax.eq(d.tax)) bad("tax");
+    if (d.total == null || !total.eq(d.total)) bad("total");
+  }
+  const totals = blocked
+    ? { net: null, tax: null, total: null, invoiceDiscount: null }
+    : { net: net.toFixed(2), tax: tax.toFixed(2), total: total.toFixed(2), invoiceDiscount: discount.toFixed(2) };
+  return { errors: [...new Set(errors)], lines, totals };
 }
 type CatalogItem = {
   id: string;
@@ -242,7 +425,13 @@ export function matchRow(
   };
 }
 
-export async function processInvoice(tx: Prisma.TransactionClient, input: Raw | Draft, manual: boolean) {
+export async function processInvoice(
+  tx: Prisma.TransactionClient,
+  source: Raw | Draft,
+  manual: boolean,
+  pageCount: number
+) {
+  const input = normalizeInvoice(source);
   const typed = input as Draft;
   const suppliers = await tx.supplier.findMany({
     where: { status: "active", deletedAt: null },
@@ -308,6 +497,13 @@ export async function processInvoice(tx: Prisma.TransactionClient, input: Raw | 
       eligible.filter(r => +r.effective === +eligible[0].effective)
     );
     m.alternatives.sort((a, b) => Number(linked.has(b.id)) - Number(linked.has(a.id)));
+    const extra = (l as Row).additionalBarcodes ?? [];
+    const codes = [l.barcode, ...extra].filter(Boolean);
+    if (new Set(codes).size > 1) {
+      m.itemId = null;
+      m.factor = null;
+      m.evidence = "conflict";
+    }
     const choice = manual ? typed.items[i] : m;
     const item = catalog.find(v => v.id === choice.itemId);
     const base = item?.itemUnits.find(u => u.isBaseUnit);
@@ -330,7 +526,7 @@ export async function processInvoice(tx: Prisma.TransactionClient, input: Raw | 
     reason: typed.reason || null,
     history: typed.history || null,
   };
-  const result = calculate(draft);
+  const result = calculate(draft, pageCount);
   if (
     supplier &&
     ((supplier.taxNumber && input.taxNumber && supplier.taxNumber !== input.taxNumber) ||
@@ -358,7 +554,8 @@ export async function processInvoice(tx: Prisma.TransactionClient, input: Raw | 
   const items = matches.map((m, i) => {
     const p = prices.find(x => x.itemId === m.itemId && x.baseUnitId === m.baseId);
     const c = result.lines[i];
-    if (m.propose && m.barcode && catalog.some(x => x.id !== m.itemId && x.barcode === m.barcode))
+    const codes = new Set([m.barcode, ...((m as Row).additionalBarcodes ?? [])].filter(Boolean));
+    if (m.propose && (codes.size > 1 || catalog.some(x => x.id !== m.itemId && x.barcode && codes.has(x.barcode))))
       c.problems.push("conflict");
     if (m.itemId && !m.confirmed) c.problems.push("confirm");
     const item = catalog.find(v => v.id === m.itemId);
@@ -368,7 +565,7 @@ export async function processInvoice(tx: Prisma.TransactionClient, input: Raw | 
       ) ?? [];
     if (knownUnit.length === 1 && m.factor && !knownUnit[0].conversionFactorToBase.eq(m.factor) && !m.pack)
       c.problems.push("factor");
-    const last = input.currency === "SAR" ? (p?.lastCost?.toFixed() ?? null) : null;
+    const last = result.totals.total !== null && !c.free ? (p?.lastCost?.toFixed() ?? null) : null;
     return {
       ...m,
       linked: !!m.itemId && linked.has(m.itemId),

@@ -99,6 +99,7 @@
   display: block;
   font-size: 0.9em;
 }
+.iv-fields select,
 .iv-fields input {
   display: block;
   width: 100%;

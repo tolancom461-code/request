@@ -107,6 +107,18 @@ export class InvoiceService {
         const files = await tx.invoiceFile.findMany({ where: { invoiceId: id }, select: { pages: true } });
         const max = files.reduce((s, f) => s + f.pages, 0);
         if (input.items.some(l => l.page && l.page > max)) throw new BadRequestException();
+        if ("schemaVersion" in input && input.schemaVersion === 3) {
+          if (input.pages?.length !== max || input.pages.some((p, i) => p.page !== i + 1))
+            throw new BadRequestException("Invalid page sequence");
+        } else {
+          const previous = await tx.invoiceRevision.findFirst({
+            where: { invoiceId: id, kind: "raw_json" },
+            orderBy: { version: "desc" },
+            select: { payload: true },
+          });
+          if ((previous?.payload as Prisma.JsonObject)?.schemaVersion === 3)
+            throw new BadRequestException("Invoice version mismatch");
+        }
         await tx.invoiceRevision.create({
           data: { invoiceId: id, version: v + 1, actorId, kind: "raw_json", payload: json(input) },
         });
@@ -126,14 +138,16 @@ export class InvoiceService {
             const last = await tx.invoiceRevision.findFirst({
               where: { invoiceId: id, kind: { in: ["raw_json", "processed_json", "draft"] } },
               orderBy: { version: "desc" },
-              select: { kind: true },
+              select: { kind: true, payload: true },
             });
             if (!last || last.kind === "raw_json") throw new ConflictException("Process JSON first");
-            const files = await tx.invoiceFile.findMany({ where: { invoiceId: id }, select: { pages: true } });
-            const max = files.reduce((s, f) => s + f.pages, 0);
-            if (input.items.some(l => l.page && l.page > max)) throw new BadRequestException();
+            if ((last.payload as Prisma.JsonObject)?.schemaVersion !== (input as Draft).schemaVersion)
+              throw new BadRequestException("Invoice version mismatch");
           }
-          const d = await processInvoice(tx, input, manual);
+          const files = await tx.invoiceFile.findMany({ where: { invoiceId: id }, select: { pages: true } });
+          const count = files.reduce((s, f) => s + f.pages, 0);
+          if (input.items.some(l => l.page && l.page > count)) throw new BadRequestException();
+          const d = await processInvoice(tx, input, manual, count);
           const historical = d.history
             ? await tx.historicalDocument.findFirst({
                 where: { ...validHistory, AND: { number: d.history } },
