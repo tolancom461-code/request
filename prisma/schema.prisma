@@ -42,6 +42,7 @@ enum ApprovalDecision {
 }
 
 model User {
+  purchaseAssignments PurchaseAssignment[]
   warehouseRuns WarehouseRun[]
   id                String             @id @default(uuid()) @db.Char(36)
   username          String             @unique @db.VarChar(100)
@@ -318,7 +319,44 @@ model BranchItem {
 }
 
 
+model PurchaseTaskEvent {
+  id String @id @db.Char(36)
+  assignmentId String @map("assignment_id") @db.Char(36)
+  assignmentVersion Int @map("assignment_version")
+  status String @db.VarChar(16)
+  note String? @db.VarChar(500)
+  deviceId String @map("device_id") @db.Char(36)
+  sequence Int @map("device_sequence")
+  actedAt DateTime @map("acted_at") @db.DateTime(3)
+  offsetMinutes Int @map("offset_minutes")
+  receivedAt DateTime @default(now()) @map("received_at") @db.DateTime(3)
+  conflict Boolean @default(false)
+  assignment PurchaseAssignment @relation(fields:[assignmentId],references:[id],onDelete:Restrict)
+  @@index([assignmentId,assignmentVersion])
+  @@map("purchase_task_events")
+}
+
+model PurchaseAssignment {
+  events PurchaseTaskEvent[]
+  id String @id @default(uuid()) @db.Char(36)
+  sheetId String @map("sheet_id") @db.Char(36)
+  lineKey String @map("line_key") @db.VarChar(64)
+  requestItemId String @map("request_item_id") @db.Char(36)
+  agentId String @map("agent_id") @db.Char(36)
+  quantity Decimal @db.Decimal(24,6)
+  version Int @default(1)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  sheet WarehouseSheet @relation(fields:[sheetId],references:[id],onDelete:Restrict)
+  requestItem RequestItem @relation(fields:[requestItemId],references:[id],onDelete:Restrict)
+  agent User @relation(fields:[agentId],references:[id],onDelete:Restrict)
+  @@unique([sheetId,lineKey,agentId])
+  @@index([agentId])
+  @@index([requestItemId])
+  @@map("purchase_assignments")
+}
+
 model WarehouseRun {
+  assignmentRevision Int @default(0) @map("assignment_revision")
   id String @id @default(uuid()) @db.Char(36)
   kind String @db.VarChar(12)
   revision Int @default(1)
@@ -335,6 +373,7 @@ model WarehouseRun {
 }
 
 model WarehouseSheet {
+  purchaseAssignments PurchaseAssignment[]
   quantitySummaries ReportQuantitySummary[]
   id String @id @default(uuid()) @db.Char(36)
   runId String @map("run_id") @db.Char(36)
@@ -380,6 +419,7 @@ model RequestRecord {
 }
 
 model RequestItem {
+  purchaseAssignments PurchaseAssignment[]
   id                            String            @id @default(uuid()) @db.Char(36)
   requestId                     String            @map("request_id") @db.Char(36)
   branchItemIdSnapshot          String            @map("branch_item_id_snapshot") @db.Char(36)

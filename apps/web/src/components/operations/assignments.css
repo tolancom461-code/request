@@ -1,0 +1,101 @@
+.rom-ops .sp-dispatch {
+  padding: 12px;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.sp-dispatch section {
+  min-width: 0;
+}
+.sp-dispatch .sp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid #dde8e5;
+  padding: 12px 0;
+}
+.sp-dispatch small {
+  display: block;
+  color: #47645d;
+}
+.sp-dispatch .sp-pick,
+.sp-dispatch form {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sp-dispatch input,
+.sp-dispatch select {
+  border: 1px solid #82a49c;
+  border-radius: 8px;
+  padding: 9px;
+  max-width: 100%;
+  background: white;
+  color: #123e35;
+}
+.sp-dispatch summary {
+  cursor: pointer;
+  font-weight: bold;
+}
+.sp-dispatch form h3,
+.sp-dispatch form p {
+  width: 100%;
+}
+.sp-dispatch .sp-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid #deebe6;
+  padding: 16px 0;
+}
+.sp-task .sp-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.sp-task .sp-actions strong,
+.sp-task .sp-actions small {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.sp-task .btn,
+.sp-task .link {
+  min-height: 44px;
+}
+.sp-task label,
+.sp-task input {
+  max-width: 100%;
+  min-width: 0;
+}
+.sp-progress {
+  display: grid;
+  gap: 8px;
+  background: #f1f8f5;
+  padding: 14px;
+  border-radius: 12px;
+}
+.sp-progress progress {
+  width: 100%;
+  accent-color: #12725d;
+}
+@media (max-width: 680px) {
+  .sp-dispatch .sp-task {
+    grid-template-columns: 1fr auto;
+  }
+  .sp-task .sp-actions {
+    grid-column: 1/-1;
+  }
+  .sp-task .sp-actions button {
+    flex: 1;
+  }
+  .sp-dispatch .sp-row {
+    grid-template-columns: 1fr;
+  }
+  .sp-dispatch .sp-pick > * {
+    width: 100%;
+  }
+}

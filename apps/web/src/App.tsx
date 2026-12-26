@@ -76,6 +76,7 @@ const ItemsPage = lazy(async () => ({ default: (await import("./components/items
 const RequisitionPage = lazy(async () => ({ default: (await import("./components/requisition")).RequisitionPage }));
 const InboxPage = lazy(async () => ({ default: (await import("./components/operations/inbox")).InboxPage }));
 const InspectionPage = lazy(async () => ({ default: (await import("./components/operations/inspection")).InspectionPage }));
+const PurchasingPage = lazy(async () => ({ default: (await import("./components/operations/assignments")).PurchasingPage }));
 const WarehousePage = lazy(async () => ({ default: (await import("./components/operations/warehouse")).WarehousePage }));
 const ManagerApprovalPage = lazy(async () => ({ default: (await import("./components/manager-approval")).ManagerApprovalPage }));
 
@@ -93,6 +94,8 @@ const workspaceIcons = {
   dashboard: DashboardOutlinedIcon,
   requisitions: ShoppingCartOutlinedIcon,
   manager: AssignmentTurnedInOutlinedIcon,
+  tasks: AssignmentTurnedInOutlinedIcon,
+  invoices: AssessmentOutlinedIcon,
   inspect: WarehouseOutlinedIcon,
   warehouse: WarehouseOutlinedIcon,
   reports: AssessmentOutlinedIcon,
@@ -390,6 +393,8 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
     const navigate = (next: string) => { window.location.hash = next; };
     const ops = { user: user.id, scope: user.workspaceScope ?? "", permissions, refresh: workspace.revision, live: workspace.live, pending: workspace.rows.map(row => row.resource) };
     switch (activeRoute.view) {
+      case "tasks":
+      case "invoices": return <PurchasingPage {...ops} work={workspace.rows} key={ops.scope + path} invoices={activeRoute.view === "invoices"} />;
       case "inspect": return <InspectionPage {...ops} key={ops.scope} />;
       case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;
       case "manager": return path === "#/manager/requisitions" ? <InboxPage {...ops} key={ops.scope} /> : <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;

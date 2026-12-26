@@ -4,7 +4,7 @@ export const reportTabs = ["dashboard", "quantities", "requests", "branches", "i
 export type ReportTab = typeof reportTabs[number];
 export const reportTabPath = (tab: ReportTab) => tab === "dashboard" ? "#/reports" : `#/reports/${tab}`;
 
-type WorkspaceView = "dashboard" | "photos" | "requisitions" | "manager" | "inspect" | "warehouse" | "reports" | "items" | "audit" | "admin";
+type WorkspaceView = "tasks" | "invoices" | "dashboard" | "photos" | "requisitions" | "manager" | "inspect" | "warehouse" | "reports" | "items" | "audit" | "admin";
 type WorkspaceRoute = {
   path: string;
   key: string;
@@ -25,6 +25,8 @@ export const workspaceRoutes: readonly WorkspaceRoute[] = [
   { path: "#/manager/requisitions", key: "managerInbox", permissions: ["request.review"], view: "manager", matches: path => managerDetail.test(path) },
   { path: "#/warehouse/inspection", key: "stockInspection", permissions: ["warehouse.inspect"], view: "inspect" },
   { path: "#/warehouse/requests", key: "warehouseQueue", permissions: ["warehouse.process", "purchase.prepare"], view: "warehouse", matches: path => warehouseDetail.test(path) },
+  { path: "#/purchases/tasks", key: "myAssignments", permissions: ["purchase.tasks"], view: "tasks" },
+  { path: "#/purchases/invoices", key: "invoiceWorkspace", permissions: ["invoice.workspace"], view: "invoices" },
   { path: "#/reports", key: "reports", permissions: ["reports.view"], view: "reports", matches: path => reportPaths.has(path) },
   { path: "#/item-photos", key: "photoWorkspace", permissions: ["item.photos.manage"], view: "photos" },
   { path: "#/admin/items", key: "items", permissions: ["admin.manage"], view: "items", administration: true },

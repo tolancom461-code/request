@@ -18,7 +18,7 @@ if (!url || !/^\/REQUEST_verify_[a-f0-9]{8}$/.test(new URL(url).pathname) ||
 const db = new PrismaClient({ datasources: { db: { url: secureMysqlUrl(url) } } });
 const tag = randomUUID().slice(0, 8);
 const roles = ["system_admin", "branch_employee", "branch_manager", "warehouse_worker",
-  "warehouse_manager", "restaurant_assistant"] as const;
+  "warehouse_manager", "restaurant_assistant", "purchase_agent", "data_entry"] as const;
 type Role = typeof roles[number];
 type Session = { id: string; headers: Record<string,string>; permissions: string[]; ip: string };
 const sessions = {} as Record<Role, Session>;
@@ -81,7 +81,7 @@ beforeAll(async () => {
   for (const [index, code] of roles.entries()) {
     const role = await db.role.findUniqueOrThrow({where:{code}});
     const user = await db.user.create({data:{username:`SP-${tag}-${index}`, passwordHash,
-      roles:{create:{roleId:role.id}}, ...(code === admin ? {} : {branchScopes:{create:{branchId}}})}});
+      roles:{create:{roleId:role.id}}, ...([admin,"purchase_agent","data_entry"].includes(code) ? {} : {branchScopes:{create:{branchId}}})}});
     const ip = "127.0.0." + (index+2);
     const login = await app.inject({method:"POST",url:prefix+"/auth/login",remoteAddress:ip,payload:{username:user.username,password}});
     expect(login.statusCode).toBe(201);
@@ -98,8 +98,9 @@ afterAll(async () => {
 });
 
 // Keep the expected access matrix independent of route metadata and seed grants.
-it("SP-01 checks every primary workspace against a live controller for six roles", async () => {
+it("SP-01 checks every primary workspace against a live controller for eight roles", async () => {
   const endpoints: Record<string,string> = {
+    "#/purchases/tasks":"/operations/my-assignments", "#/purchases/invoices":"/operations/invoice-workspace",
     "#dashboard":"/reports/dashboard", "#/requisitions":"/requisitions",
     "#/manager/requisitions":"/operations/inbox", "#/warehouse/inspection":"/operations/inspection",
     "#/warehouse/requests":"/operations/warehouse", "#/reports":"/reports/filters",
@@ -115,6 +116,7 @@ it("SP-01 checks every primary workspace against a live controller for six roles
     branch_manager:["#dashboard","#/manager/requisitions","#/reports"],
     warehouse_worker:["#/warehouse/inspection"],
     warehouse_manager:["#dashboard","#/warehouse/requests","#/reports"],
+    purchase_agent:["#/purchases/tasks"],data_entry:["#/purchases/invoices"],
     restaurant_assistant:["#/item-photos"],
   };
   for (const role of roles) {
@@ -239,6 +241,17 @@ it("SP-02/03 simulates return, approval, stock count, pack edit and two supplier
     return rows;
   });
   expect(issued).toHaveLength(3);
+  const agentRole=await db.role.findUniqueOrThrow({where:{code:"purchase_agent"}});
+  const agent=await db.user.create({data:{username:"batch-"+tag,passwordHash:"disabled",roles:{create:{roleId:agentRole.id}}}});
+  const parts=sheets.flatMap(sheet=>(sheet.snapshot as Array<Record<string,string>>).map(row=>({
+    sheetId:sheet.id,lineKey:row.sheetLineId,quantity:row.quantity,
+  })));
+  const command={operationId:randomUUID(),runId:check.operationId,revision:0,agentId:agent.id,parts};
+  await call(warehouse,"/operations/assignments",command);
+  expect(await db.purchaseAssignment.count({where:{agentId:agent.id}})).toBe(3);
+  expect(await call("purchase_agent","/operations/my-assignments")).toEqual([]);
+  const balances=await call(warehouse,"/operations/assignments?runId="+check.operationId);
+  expect(balances.sheets.flatMap((s:{lines:{free:string}[]})=>s.lines.map(l=>l.free))).toEqual(["0","0","0"]);
   expect(new Set(issued.map(r=>r.sheetLineId)).size).toBe(3);
   expect(issued.every(r=>r.sheetLineId && r.requestId===requestId && r.branchId===branchId && r.factor==="1")).toBe(true);
   const split=issued.filter(r=>r.requestItemId===line.id);
@@ -304,7 +317,98 @@ it("SP-03 bypasses inspection for a monthly order and never assumes an unknown b
   expect(sheets[0]?.snapshot).toEqual([expect.objectContaining({
     requestId:pending.id,branchId,itemId:milk.itemId,quantity:"45",sheetLineId:expect.any(String),
   })]);
+  const dispatch=await call(warehouse,"/operations/assignments?runId="+ready.id);
+  expect(dispatch.sheets[0].lines[0]).toMatchObject({free:"45",lineKey:(sheets[0].snapshot as {sheetLineId:string}[])[0].sheetLineId});
   expect(await db.purchaseReceipt.count({where:{itemId:milk.itemId}})).toBe(0);
+});
+
+it("SP-002 splits a frozen line, handles retries, transfers and concurrent managers",async()=>{
+  const path="/operations/assignments",mine="/operations/my-assignments",rep="purchase_agent";
+  const run=await db.warehouseRun.create({data:{kind:"monthly",state:{},issuedAt:new Date(),createdByUserId:sessions[warehouse].id}});
+  const supplier=await db.supplier.findUniqueOrThrow({where:{id:supplierId}});
+  const requestNumber="TEST-"+randomUUID();
+  await db.requestRecord.create({data:{warehouseRunId:run.id,requestNumber,branchId,createdByUserId:sessions[employee].id,
+    fulfillmentKind:"monthly",status:"completed",approvedAt:new Date(),
+    items:{create:{branchItemIdSnapshot:milk.branchItemId,itemIdSnapshot:milk.itemId,itemUnitIdSnapshot:milk.unitId,
+      supplierIdSnapshot:supplierId,supplierCodeSnapshot:supplier.supplierCode,supplierNameSnapshot:supplier.supplierName,
+      requestedQuantity:45,baseQuantitySnapshot:45,conversionFactorSnapshot:1}}}});
+  const legacy={name:"حليب",sku:"milk"+tag,request:requestNumber,branch:"SP1",unit:"حبة",quantity:"45",supplier:supplier.supplierName,cost:"4"};
+  const sheet=await db.warehouseSheet.create({data:{runId:run.id,supplierId,number:"SP-"+tag,snapshot:[legacy,{...legacy,unit:"?"}]}});
+  const runId=sheet.runId, get=path+"?runId="+runId;
+  const role=await db.role.findUniqueOrThrow({where:{code:rep}});
+  const password=randomUUID();
+  const second=await db.user.create({data:{username:"second-"+tag,passwordHash:await argon2.hash(password),roles:{create:{roleId:role.id}}}});
+  const login=await app.inject({method:"POST",url:prefix+"/auth/login",remoteAddress:"127.0.0.23",payload:{username:second.username,password}});
+  expect(login.statusCode).toBe(201);
+  const secondTasks=async()=> (await app.inject({method:"GET",url:prefix+mine,remoteAddress:"127.0.0.23",
+    headers:{cookie:String(login.headers["set-cookie"]).split(";")[0]}})).json();
+  const board=await call(warehouse,get);
+  expect(board.agents.length).toBeGreaterThanOrEqual(2);
+  expect(board.sheets[0].blocked).toBe(1);
+  const line=board.sheets[0].lines[0];
+  expect(line.lineKey).toBe("legacy-0");
+  const part={sheetId:sheet.id,lineKey:line.lineKey,quantity:"20.123456"};
+  const a={operationId:randomUUID(),runId,agentId:sessions[rep].id,revision:0,parts:[part]};
+  for(const r of [employee,manager,worker,assistant,rep,"data_entry"] as const){
+    await call(r,get,undefined,403);await call(r,path,a,403);
+  }
+  await call(warehouse,path,{...a,parts:[part,part]},400);
+  await call(warehouse,path,{...a,agentId:sessions[worker].id},400);
+  await call(warehouse,path,{...a,parts:[part,{...part,lineKey:randomUUID()}]},409);
+  expect((await call(warehouse,path,a)).revision).toBe(1);
+  expect((await call(warehouse,path,a)).replay).toBe(true);
+  await call(warehouse,path,{...a,agentId:second.id},409);
+  const tasks=await call(rep,mine);
+  expect(tasks).toHaveLength(1);
+  expect(Object.keys(tasks[0]).sort()).toEqual(["id","version","number","supplier","supplierId","runId","event","name","sku","unit","quantity"].sort());
+  expect(tasks[0].quantity).toBe(part.quantity);
+  expect(await secondTasks()).toEqual([]);
+  const split={...a,operationId:randomUUID(),agentId:second.id,revision:1};
+  await call(admin,path,{...split,parts:[{...part,quantity:"24.876545"}]},409);
+  await call(admin,path,split);
+  const transfer={...split,revision:2,operationId:randomUUID(),fromAgentId:a.agentId};
+  await call(warehouse,path,transfer,400);
+  await call(warehouse,path,{...transfer,reason:"swap",parts:[{...part,quantity:"21"}]},409);
+  const race=await Promise.all([warehouse,admin].map(r=>app.inject({method:"POST",url:prefix+path,
+    headers:sessions[r as Role].headers,remoteAddress:sessions[r as Role].ip,payload:{...transfer,operationId:randomUUID(),reason:"swap"}})));
+  expect(race.map(x=>x.statusCode).sort()).toEqual([201,409]);
+  expect(await call(rep,mine)).toEqual([]);
+  const after=await call(warehouse,get);
+  expect(after.history).toHaveLength(3);
+  expect(await secondTasks()).toEqual([expect.objectContaining({quantity:"40.246912",version:2})]);
+  expect(after.sheets[0].lines[0]).toMatchObject({free:"4.753088",shares:[{quantity:"40.246912",version:2}]});
+  const eventPath="/operations/task-events";
+  const mark={operationId:randomUUID(),runId,assignmentId:tasks[0].id,assignmentVersion:1,deviceId:randomUUID(),
+    sequence:1,offsetMinutes:180,actedAt:"2026-10-01T05:20:00.000Z",status:"purchased"};
+  for(const role of [employee,manager,warehouse,worker,"data_entry",assistant] as const) await call(role,eventPath,mark,403);
+  await call(rep,eventPath,mark,409);
+  await call(rep,eventPath,mark,409);
+  expect((await call(warehouse,get)).events).toMatchObject([{conflict:true,status:"purchased"}]);
+  const task=(await secondTasks())[0];
+  expect(task.event).toBeNull();
+  await call(rep,eventPath,{...mark,assignmentId:task.id,operationId:randomUUID()},403);
+  const send=(payload:object)=>app.inject({method:"POST",url:prefix+eventPath,remoteAddress:"127.0.0.23",
+    headers:{cookie:String(login.headers["set-cookie"]).split(";")[0],origin:"http://localhost:5173","x-csrf-token":login.json().csrfToken},payload});
+  const exception={...mark,operationId:randomUUID(),assignmentId:task.id,assignmentVersion:2,sequence:2,status:"deferred"};
+  expect((await send(exception)).statusCode).toBe(400);
+  expect((await send({...exception,note:"later"})).statusCode).toBe(201);
+  const buy={...mark,operationId:randomUUID(),assignmentId:task.id,assignmentVersion:3,sequence:3};
+  expect((await send({...buy,quantity:4})).statusCode).toBe(400);
+  const first=await send(buy), retry=await send(buy);
+  expect(first.statusCode).toBe(201);
+  expect(retry.json()).toEqual(first.json());
+  expect(first.json().receivedAt).not.toBe(buy.actedAt);
+  expect((await send({...buy,sequence:5})).statusCode).toBe(409);
+  expect((await secondTasks())[0].event.status).toBe("purchased");
+  expect(await db.purchaseTaskEvent.count({where:{assignmentId:task.id}})).toBe(2);
+  const done=await call(admin,get);
+  expect(done.trips[0].visits[0]).toMatchObject({count:1,first:buy.actedAt});
+  await call(warehouse,path,{...a,fromAgentId:second.id,revision:done.revision,reason:"late",operationId:randomUUID()},409);
+  expect((await db.warehouseSheet.findUniqueOrThrow({where:{id:sheet.id}})).snapshot).toEqual(sheet.snapshot);
+  await db.userBranchScope.deleteMany({where:{userId:sessions[warehouse].id,branchId}});
+  try{ await call(warehouse,get,undefined,403); }finally{
+    await db.userBranchScope.create({data:{userId:sessions[warehouse].id,branchId}});
+  }
 });
 
 it("keeps grouped warehouse notices and the returned batch inside each account's branch scope", async () => {

@@ -26,6 +26,18 @@
 
 هذه مفاتيح داخل JSON. لا تفرض القاعدة مفاتيح خارجية على محتوى JSON. تقبل القراءة غيابها في السجلات السابقة. يضمن [ترحيل SP-001](../prisma/migrations/20261221120000_smart_purchasing_foundation/migration.sql) وجود صلاحية الصور ومنحها لمدير النظام. كانت الصلاحية موجودة في قاعدة التشغيل، فأُضيف رابط واحد في `role_permissions` وسُجل الترحيل في `_prisma_migrations` دون تغيير هيكل الجداول أو إعادة كتابة المستندات. أثبت [الفحص بعد النشر](TESTS_AR.md) حفظ نسختي تقديم مستقلتين ومعرّف لكل حصة في القوائم الثلاث. تُستمد حالة الإصدار من `warehouse_runs.issued_at`، وقد يبقى الطلب بحالة `sent_to_warehouse` بعد صدور القوائم.
 
+## حصص المندوبين · SP-002
+
+يضيف [ترحيل الإسناد](../prisma/migrations/20261226130000_purchase_assignments/migration.sql) رقم نسخة مستقلًا `warehouse_runs.assignment_revision` يبدأ بصفر. يجمع `purchase_assignments` القائمة وبند الطلب والمندوب بعلاقات مقيّدة الحذف. يضمن المفتاح الفريد (القائمة، مفتاح السطر، المندوب) حصة واحدة. تفهرس قاعدة البيانات المندوب وبند الطلب. يقيس `quantity` الحصة بوحدة الإصدار، وتزداد `version` عند التغيير. يبقى سجل الصفر بعد النقل الكامل.
+
+تستعمل [الخدمة](../apps/api/src/assignments.ts) معرّف سطر الإصدار. عند غيابه تتحقق من رقم الطلب داخل الدورة وتطابق بند واحد فعّال بمعرّف الصنف أو رمزه ووحدة الأساس الحالية باسمها، وتستخدم موضع السطر الثابت بدءًا من الصفر داخل القائمة. تُستبعد الروابط الملتبسة دون تعديل اللقطة. يحفظ `audit_logs` معرّف العملية وبصمتها والمستخدم والدورة والنسخة وسبب النقل وأرصدة الطرفين قبل التغيير وبعده. لا يكتب الإسناد في ملخصات الكميات أو الأسعار.
+
+## تأشيرات المندوب · SP-003
+
+يضيف [ترحيل التأشيرات](../prisma/migrations/20261226150000_purchase_task_events/migration.sql) جدول `purchase_task_events` وصلاحية `purchase.confirm` للمندوب ومدير النظام. معرّف الحدث هو معرّف العملية الفريد. تربط الحصة المندوب والقائمة والمورد والدفعة دون تكرار الهوية. تحفظ الحصة الصفرية بعد النقل حتى يُعرف المنفذ الأصلي. يفهرس الجدول الحصة ونسختها قبل الحدث. لا تعيد المحاولة المطابقة كتابة الحدث.
+
+يحفظ السجل نوع التأشير والملاحظة وهوية الجهاز والتسلسل وتوقيت الإجراء وإزاحة المنطقة بالدقائق ووقت الاستلام ومؤشر التعارض. يعتمد العرض الحدث المقبول المطابق للنسخة السابقة مباشرة. يبقى تاريخ الأحداث السابقة والتعارضات ظاهرًا في سجل الدفعة. لا يضيف التأشير إيصالًا أو تكلفة أو حركة مخزون.
+
 ## فهارس القراءة · DB-002
 
 يضيف [الترحيل](../prisma/migrations/20261222120000_tidb_read_indexes/migration.sql) أربعة فهارس عادية. تقرأها القاعدة بالترتيب المناسب للاستعلام، وتُحدّثها عند كتابة المفاتيح. تقبل تكرار القيم ولا تغيّر شروط الحفظ أو تحدد هوية الصنف أو تنشئ أسعارًا جديدة.
@@ -88,7 +100,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-38 جدولًا · 311 عمودًا · 69 علاقة · 7 مجموعات قيم · 17 ترحيلًا في المشروع
+40 جدولًا · 331 عمودًا · 73 علاقة · 7 مجموعات قيم · 19 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -109,6 +121,8 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261222120000_tidb_read_indexes](../prisma/migrations/20261222120000_tidb_read_indexes/migration.sql)
 - [20261222160000_purchase_price_summaries](../prisma/migrations/20261222160000_purchase_price_summaries/migration.sql)
 - [20261226110000_quantity_summaries](../prisma/migrations/20261226110000_quantity_summaries/migration.sql)
+- [20261226130000_purchase_assignments](../prisma/migrations/20261226130000_purchase_assignments/migration.sql)
+- [20261226150000_purchase_task_events](../prisma/migrations/20261226150000_purchase_task_events/migration.sql)
 
 ### القيم المتاحة
 
@@ -354,10 +368,50 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - `branch` ← `branches` · `@relation(fields: [branchId], references: [id], onDelete: Restrict)`
 - `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Restrict)`
 
+### purchase_task_events · PurchaseTaskEvent
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @db.Char(36)` |
+| `assignment_id` | `assignmentId` | `String` | `@db.Char(36)` |
+| `assignment_version` | `assignmentVersion` | `Int` | — |
+| `status` | `status` | `String` | `@db.VarChar(16)` |
+| `note` | `note` | `String?` | `@db.VarChar(500)` |
+| `device_id` | `deviceId` | `String` | `@db.Char(36)` |
+| `device_sequence` | `sequence` | `Int` | — |
+| `acted_at` | `actedAt` | `DateTime` | `@db.DateTime(3)` |
+| `offset_minutes` | `offsetMinutes` | `Int` | — |
+| `received_at` | `receivedAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `conflict` | `conflict` | `Boolean` | `@default(false)` |
+
+`@@index([assignmentId,assignmentVersion])`
+
+- `assignment` ← `purchase_assignments` · `@relation(fields:[assignmentId],references:[id],onDelete:Restrict)`
+
+### purchase_assignments · PurchaseAssignment
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `sheet_id` | `sheetId` | `String` | `@db.Char(36)` |
+| `line_key` | `lineKey` | `String` | `@db.VarChar(64)` |
+| `request_item_id` | `requestItemId` | `String` | `@db.Char(36)` |
+| `agent_id` | `agentId` | `String` | `@db.Char(36)` |
+| `quantity` | `quantity` | `Decimal` | `@db.Decimal(24,6)` |
+| `version` | `version` | `Int` | `@default(1)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
+
+`@@unique([sheetId,lineKey,agentId])` · `@@index([agentId])` · `@@index([requestItemId])`
+
+- `sheet` ← `warehouse_sheets` · `@relation(fields:[sheetId],references:[id],onDelete:Restrict)`
+- `requestItem` ← `request_items` · `@relation(fields:[requestItemId],references:[id],onDelete:Restrict)`
+- `agent` ← `users` · `@relation(fields:[agentId],references:[id],onDelete:Restrict)`
+
 ### warehouse_runs · WarehouseRun
 
 | العمود | الحقل | النوع | الخصائص |
 | --- | --- | --- | --- |
+| `assignment_revision` | `assignmentRevision` | `Int` | `@default(0)` |
 | `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
 | `kind` | `kind` | `String` | `@db.VarChar(12)` |
 | `revision` | `revision` | `Int` | `@default(1)` |

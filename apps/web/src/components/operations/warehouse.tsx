@@ -1,3 +1,4 @@
+import { Dispatch } from "./assignments";
 import { useState, useEffect, useRef } from "react";
 import {
   Banner,
@@ -127,6 +128,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
     [confirm, ask] = useState(false),
     [saving, block] = useState(false);
   const [log, logs] = useState(false);
+  const [dispatch, selectRun] = useState("");
   const path = root + "warehouse";
   const endpoint = path + "?view=" + (p.detail ? "all" : archive ? "issued" : "open");
   // A successful issue changes the view before its first response arrives.
@@ -291,7 +293,11 @@ export function WarehousePage(p: Props & { detail?: string }) {
     return (
       <>
         {x.issuedAt ? (
-          <Pill s={2}>{labels.issued}</Pill>
+          <>
+            <Pill s={2}>{labels.issued}</Pill>
+            {x.id && x.sheets.length > 0 && p.permissions.includes("purchase.assign") &&
+              <button className="link" disabled={!p.live} onClick={() => selectRun(x.id!)}>{t("إسناد الدفعة","Assign batch","بیچ تفویض کریں")}</button>}
+          </>
         ) : !ready(x) ? (
           <Pill s={1}>{labels.pending}</Pill>
         ) : completed ? (
@@ -587,6 +593,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
           </button>
         </div>
       </div>
+      {dispatch && <Dispatch runId={dispatch} live={p.live} close={() => selectRun("")} />}
       {log && <Adjustments close={() => logs(false)} />}
       {sheet && <Sheet list={sheet} close={() => open(undefined)} print={print} />}
       {compared && b ? (

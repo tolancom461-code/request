@@ -13,6 +13,10 @@ const permissions = [
   ["request.approve", "Approve branch-scoped pending requests"],
   ["request.return", "Return branch-scoped pending requests"],
   ["request.reject", "Reject branch-scoped pending requests"],
+  ["purchase.assign", "Assign issued purchase sheets"],
+  ["purchase.confirm", "Mark own purchase tasks"],
+  ["purchase.tasks", "Read own purchase assignments"],
+  ["invoice.workspace", "Access invoice workspace"],
   ["warehouse.inspect", "Inspect daily stock"],
   ["warehouse.process", "Process warehouse requests"],
   ["purchase.prepare", "Prepare purchase plans"],
@@ -28,8 +32,10 @@ const rolePermissions: Record<string, string[]> = {
   restaurant_assistant: ["item.photos.manage"],
   branch_employee: ["profile.read", "branch.read", "request.submit"],
   branch_manager: ["profile.read", "branch.read", "request.manager.review", "request.review", "request.approve", "request.return", "request.reject", "reports.view", "reports.export"],
+  purchase_agent: ["profile.read", "purchase.tasks", "purchase.confirm"],
+  data_entry: ["profile.read", "invoice.workspace"],
   warehouse_worker: ["profile.read", "warehouse.inspect"],
-  warehouse_manager: ["profile.read", "branch.read", "warehouse.process", "purchase.prepare", "purchase.issue", "purchase.record", "reports.view", "reports.export"],
+  warehouse_manager: ["purchase.assign", "profile.read", "branch.read", "warehouse.process", "purchase.prepare", "purchase.issue", "purchase.record", "reports.view", "reports.export"],
 };
 
 const roles = [
@@ -37,6 +43,8 @@ const roles = [
   ["system_admin", "System Admin"],
   ["branch_employee", "Branch Employee"],
   ["branch_manager", "Restaurant / Branch Manager"],
+  ["purchase_agent", "مندوب المشتريات"],
+  ["data_entry", "مدخل البيانات"],
   ["warehouse_worker", "عامل المستودع"],
   ["warehouse_manager", "Warehouse Manager"],
 ] as const;

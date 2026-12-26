@@ -31,7 +31,15 @@ export function wireBody(path: string, body: unknown, headers: Headers) {
   return form;
 }
 
+export const taskPath="/api/v1/operations/task-events";
+export const myTasks="/api/v1/operations/my-assignments";
 export function resourceFor(path: string, method: string, body: Record<string, unknown>) {
+  if (method==="POST" && path===taskPath && isId(body.operationId) && isId(body.assignmentId) &&
+    isId(body.deviceId) && isId(body.runId) && Number.isInteger(body.assignmentVersion) && Number(body.assignmentVersion)>0 &&
+    Number.isInteger(body.sequence) && Number(body.sequence)>0 && Number.isInteger(body.offsetMinutes) &&
+    typeof body.actedAt==="string" && Number.isFinite(Date.parse(body.actedAt)) &&
+    (body.status==="purchased" || (["pending","unavailable","deferred"].includes(String(body.status)) &&
+    typeof body.note==="string" && body.note.trim() && body.note.length<=500))) return "task:"+body.assignmentId;
   if (method === "POST" && path === "/api/v1/operations/inspection" && isId(body.operationId) && body.kind === "daily" && Array.isArray(body.counts) && body.counts.length) return "inspection:"+body.operationId;
   const upload = imagePath.exec(path);
   if (upload && method === "POST" && (!upload[1] || isId(upload[1])) && isId(upload[2]) && isId(body.operationId) &&

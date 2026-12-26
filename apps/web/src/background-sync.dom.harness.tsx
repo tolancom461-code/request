@@ -56,6 +56,17 @@ afterEach(async () => {
 });
 
 describe("one-shot background sync", () => {
+  it("applies the same task receipt after closing the agent page",async()=>{
+    const key=crypto.randomUUID(),taskKey=pageKey(scope,"/api/v1/operations/my-assignments");
+    const body={operationId:key,assignmentId:id,assignmentVersion:1,runId:crypto.randomUUID(),deviceId:crypto.randomUUID(),
+      sequence:1,actedAt:new Date().toISOString(),offsetMinutes:180,status:"purchased"};
+    await pages.put({time:Date.now(),json:JSON.stringify([{id,version:1}])},taskKey);
+    await pending.add({key,scope,method:"POST",path:"/api/v1/operations/task-events",resource:"task:"+id,label:"QA",created:1,body});
+    session();respond({operationId:key,assignmentId:id,version:2,receivedAt:new Date().toISOString()});
+    await replay(closed);
+    expect(await pending.get(key)).toBeUndefined();
+    expect(JSON.parse((await pages.get(taskKey))!.json)).toMatchObject([{version:2,event:{status:"purchased"}}]);
+  });
   it("removes only trial carts and drafts for all users, even without browser locks", async () => {
     Reflect.deleteProperty(navigator, "locks");
     const old = "rom.cart.v1:" + actor + ":" + branchId;

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { offlineWindow } from "./branch-cache";
 import { cacheable, current, GRANT, rememberWorkspace, resourceFor, revokeWorkspace, storedGrant,
-  Queued, SYNCED, syncWork, withQueue, workspaceFetch } from "./workspace-store";
+  queueTask, Queued, SYNCED, syncWork, withQueue, workspaceFetch } from "./workspace-store";
 import { pageKey, pages, pending } from "./offline-db";
 
 describe("Shared offline workspace", () => {
@@ -47,6 +47,37 @@ describe("Shared offline workspace", () => {
     const send = vi.fn();
     await expect(withQueue(root + "admin/users/" + id, "PATCH", { offlineBefore: {} }, "user", send)).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("persists the agent action across a session change and requires a matching receipt",async()=>{
+    const scope="f".repeat(64),user={id,username:"agent",workspaceScope:scope,permissions:["purchase.confirm","purchase.tasks"]};
+    const task={id,version:1,runId:crypto.randomUUID()},path=root+"operations/my-assignments",key=pageKey(scope,path);
+    const run=()=>syncWork(scope,new AbortController().signal);
+    const network=vi.fn();
+    vi.stubGlobal("fetch",network);
+    current.scope=scope;current.connected=false;rememberWorkspace(user);
+    await pages.put({time:Date.now(),json:JSON.stringify([task])},key);
+    try{
+      expect(await (await workspaceFetch(path)).json()).toEqual([task]);
+      await queueTask(scope,task,"purchased","","Milk");
+      await expect(queueTask(scope,task,"purchased","","Milk")).rejects.toThrow();
+      const first=(await pending.where("scope").equals(scope).toArray())[0];
+      expect(first.body.sequence).toBe(1);
+      revokeWorkspace();current.scope="another";rememberWorkspace({...user,id:"other",workspaceScope:"another"});
+      await expect(workspaceFetch(path)).rejects.toThrow();
+      await run();expect(network).not.toHaveBeenCalled();
+      current.scope=scope;current.connected=true;rememberWorkspace(user);
+      network.mockResolvedValueOnce(Response.json({csrfToken:"token"})).mockResolvedValueOnce(Response.json({success:true}));
+      await expect(run()).rejects.toThrow("Unconfirmed task");
+      expect(await pending.get(first.key)).toBeDefined();
+      network.mockResolvedValueOnce(Response.json({csrfToken:"token2"})).mockResolvedValueOnce(Response.json({
+        operationId:first.key,assignmentId:id,version:2,receivedAt:new Date().toISOString()}));
+      await run();
+      expect(network.mock.calls[1][1].body).toEqual(network.mock.calls[3][1].body);
+      expect(await pending.get(first.key)).toBeUndefined();
+      current.connected=false;
+      expect(await (await workspaceFetch(path)).json()).toMatchObject([{version:2,event:{status:"purchased"}}]);
+    }finally{await pending.where("scope").equals(scope).delete();await pages.bulkDelete([key,"task-device:"+scope]);}
   });
 
   it("keeps a monthly decision offline and retires the cached order only after acknowledgement", async () => {

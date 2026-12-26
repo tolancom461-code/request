@@ -4,6 +4,7 @@ export const SYSTEM_ROLES = [
   "branch_manager",
   "warehouse_manager",
   "warehouse_worker",
+  "purchase_agent", "data_entry",
   "restaurant_assistant",
 ] as const;
 

@@ -1,5 +1,6 @@
 import { CART_PREFIX } from "./cart-storage";
 import Dexie from "dexie";
+import { taskPath, myTasks } from "./sync-contract";
 import type { Snapshot } from "./branch-cache";
 import type { RequestDetail } from "./components/cart-sync";
 import type { Work } from "./workspace-store";
@@ -23,6 +24,24 @@ export const draftKey = (scope: string) => CART_PREFIX + scope;
 const requestPage = /^\/api\/v1\/(?:requisitions|requisition\/offline|operations|manager\/requests|warehouse\/requests|reports\/requests)(?:[/?]|$)/;
 export function pageKey(scope: string, path: string) {
   return (requestPage.test(path) ? CART_PREFIX : "") + scope + ":" + path;
+}
+
+// Apply the acknowledgement in the transaction which retires the outbox row.
+export async function acknowledgeTask(work:Work,response:unknown) {
+  if(work.path!==taskPath)return;
+  const ack=response as {operationId:string;assignmentId:string;version:number;receivedAt:string};
+  const b=work.body;
+  if(!ack || ack.operationId!==b.operationId || ack.assignmentId!==b.assignmentId ||
+    ack.version!==Number(b.assignmentVersion)+1 || !Number.isFinite(Date.parse(ack.receivedAt)))throw new Error("Unconfirmed task");
+  const key=pageKey(work.scope,myTasks),page=await pages.get(key);
+  if(!page)return;
+  const rows=JSON.parse(page.json);
+  const row=Array.isArray(rows)&&rows.find(t=>t.id===b.assignmentId&&t.version===b.assignmentVersion);
+  if(row){
+    row.version=ack.version;
+    row.event={status:b.status,note:b.note??null,actedAt:b.actedAt,offsetMinutes:b.offsetMinutes,receivedAt:ack.receivedAt};
+    await pages.put({...page,json:JSON.stringify(rows)},key);
+  }
 }
 
 // The tab and the service worker must retire the same stale snapshots.

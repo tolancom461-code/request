@@ -1,16 +1,17 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import i18n from "../../i18n";
-import { SYNCED, workspaceFetch } from "../../workspace-store";
+import { SYNCED, workspaceFetch, queueTask } from "../../workspace-store";
 import { WORKFLOW_CHANGED } from "../../session-events";
 import { InboxPage } from "./inbox";
 import { InspectionPage } from "./inspection";
+import { Dispatch, PurchasingPage } from "./assignments";
 import { WarehousePage } from "./warehouse";
 import { Comparison, Price } from "./comparison";
 import type { Batch, Item, Props, Order, Prices } from "./core";
 vi.mock("../../workspace-store", async orig => ({
   ...(await orig<typeof import("../../workspace-store")>()),
-  workspaceFetch: vi.fn(),
+  workspaceFetch: vi.fn(), queueTask:vi.fn(),
   withQueue: (_path: string, _method: string, _body: unknown, _label: string, send: () => Promise<unknown>) =>
     send(),
 }));
@@ -82,6 +83,14 @@ beforeEach(async () => {
       posts.push(JSON.parse(String(init.body)));
       return Response.json({ runId: "run" });
     }
+    if (path.includes("/my-assignments")) return Response.json([{id:"task",version:1,runId:"run",supplierId:"supplier",number:"PO-1",supplier:"المورد الأول",name:"حليب",sku:"milk",unit:"حبة",quantity:"9"}]);
+    if (path.includes("/assignments?")) return Response.json({
+      agents:[{id:"a",username:"Agent A"}],revision:2,history:[],
+      sheets:["s1","s2"].map(id=>({id,number:id,blocked:0,lines:[{
+        lineKey:"line",name:"حليب",unit:"حبة",sku:"milk",quantity:"12",free:"3",supplier:"المورد",branch:"فرع",request:"req",
+        shares:[{agent:{id:"b",username:"Agent B"},quantity:"9"}]
+      }]}))
+    });
     if (path.includes("/csrf")) return Response.json({ csrfToken: "test" });
     if (path.includes("/prices")) return Response.json(prices);
     if (path.includes("/inbox"))
@@ -99,6 +108,60 @@ beforeEach(async () => {
       batches: [path.includes("inspection") ? { ...batch, id: null, revision: 0 } : batch],
     });
   });
+});
+it("SP-002 assigns only the remaining quantities across both sheets to the only agent",async()=>{
+  render(<Dispatch runId="run" live close={()=>{}}/>);
+  fireEvent.click(await screen.findByText(/إسناد المتبقي لكل/));
+  await waitFor(()=>expect(posts).toHaveLength(1));
+  expect(posts[0]).toMatchObject({agentId:"a",revision:2,parts:["s1","s2"].map(sheetId=>({sheetId,lineKey:"line",quantity:"3"}))});
+});
+it("SP-002 requires a reason and rejects a transfer above the source share",async()=>{
+  render(<Dispatch runId="run" live close={()=>{}}/>);
+  fireEvent.click((await screen.findAllByText(/Agent B.*نقل/))[0]);
+  const save=screen.getByRole("button",{name:/نقل Agent A/}) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("سبب النقل"),{target:{value:"shift"}});
+  const input=screen.getByLabelText("الكمية");
+  fireEvent.change(input,{target:{value:"9.000001"}});
+  expect(save.disabled).toBe(true);
+  fireEvent.change(input,{target:{value:"2.5"}});
+  fireEvent.click(save);
+  await waitFor(()=>expect(posts[0]).toMatchObject({agentId:"a",fromAgentId:"b",reason:"shift",parts:[{quantity:"2.5"}]}));
+});
+it("SP-003 shows conflicts separately and prevents moving or increasing a confirmed share",async()=>{
+  const event={status:"purchased",agent:"Agent A",name:"حليب",number:"PO1",actedAt:"2026-12-01T05:00:00Z",receivedAt:"2026-12-01T07:00:00Z"};
+  vi.mocked(workspaceFetch).mockResolvedValueOnce(Response.json({
+   agents:[{id:"a",username:"Agent A"}],revision:3,history:[],trips:[],events:[{...event,conflict:true}],
+   sheets:[{id:"s",number:"PO1",blocked:0,lines:[{lineKey:"l",name:"حليب",unit:"حبة",quantity:"12",free:"3",
+     shares:[{agent:{id:"a",username:"Agent A"},quantity:"9",event}]}]}]
+  }));
+  render(<Dispatch runId="run" live close={()=>{}}/>);
+  await screen.findByText(/تعارضات تأشير لم تُحتسب/);
+  expect(screen.getByText("1 / 1")).toBeTruthy();
+  expect((screen.getByText(/إسناد المتبقي لكل/) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button",{name:/Agent A.*تم الشراء/}) as HTMLButtonElement).disabled).toBe(true);
+});
+it("SP-003 shows offline marks as pending and displays conflicts after transfer",async()=>{
+ const props={...p,invoices:false,permissions:["purchase.tasks","purchase.confirm"],live:false};
+ const view=render(<PurchasingPage {...props}/>);
+ fireEvent.click(await screen.findByText("تم الشراء"));
+ await waitFor(()=>expect(queueTask).toHaveBeenCalledWith("demo",expect.objectContaining({id:"task"}),"purchased","",expect.any(String)));
+ const work={scope:"demo",resource:"task:task",key:"a",method:"POST",path:"/api/v1/operations/task-events",body:{assignmentId:"task",status:"purchased"},label:"QA",created:1};
+ view.rerender(<PurchasingPage {...props} work={[work]}/>);
+ await screen.findByText(/بانتظار المزامنة/);
+ expect(screen.queryByRole("button",{name:"تم الشراء"})).toBeNull();
+ view.rerender(<PurchasingPage {...props} work={[{...work,problem:409}]}/>);
+ await screen.findByText(/لم يُحتسب التأشير/);
+});
+it("SP-003 requires a note for an exception",async()=>{
+ render(<PurchasingPage {...p} invoices={false} permissions={["purchase.confirm","purchase.tasks"]}/>);
+ fireEvent.click(await screen.findByText("حالة أخرى"));
+ const save=screen.getByText("حفظ") as HTMLButtonElement;
+ expect(save.disabled).toBe(true);
+ fireEvent.change(screen.getByLabelText("الحالة"),{target:{value:"unavailable"}});
+ fireEvent.change(screen.getByLabelText("ملاحظة"),{target:{value:"نفد"}});
+ fireEvent.click(save);
+ await waitFor(()=>expect(queueTask).toHaveBeenCalledWith("demo",expect.anything(),"unavailable","نفد",expect.any(String)));
 });
 it("keeps item prices separate when opening one order with two different purchase units", async () => {
   const pack = { ...unit, id: "carton", nameAr: "كرتون", code: "CTN", base: false, factor: "300" };

@@ -18,13 +18,13 @@ const phase6Translations = {
 
 const phase7Translations = {
   ar: {
-    preparing: "قيد التحضير", ready: "جاهز", dispatched: "تم الإرسال", completed: "مكتمل", stockInspection: "فحص المخزون", warehouseAdjusted: "عدّل المستودع الطلب", permission_warehouse_inspect: "فحص مخزون الطلبات", operationsDaily: "يومية", operationsMonthly: "شهرية", operationsKind: "نوع الطلب", warehouseQueue: "طابور المستودع", warehouseAvailableAt: "متاح للمستودع منذ",
+    preparing: "قيد التحضير", ready: "جاهز", dispatched: "تم الإرسال", completed: "مكتمل", myAssignments: "تكليفاتي", invoiceWorkspace: "إدخال الفواتير", permission_purchase_assign: "إسناد قوائم المشتريات", permission_purchase_confirm: "تأكيد شراء الحصص المسندة", permission_purchase_tasks: "تكليفاتي", permission_invoice_workspace: "إدخال الفواتير", stockInspection: "فحص المخزون", warehouseAdjusted: "عدّل المستودع الطلب", permission_warehouse_inspect: "فحص مخزون الطلبات", operationsDaily: "يومية", operationsMonthly: "شهرية", operationsKind: "نوع الطلب", warehouseQueue: "طابور المستودع", warehouseAvailableAt: "متاح للمستودع منذ",
   },
   en: {
-    preparing: "Preparing", ready: "Ready", dispatched: "Dispatched", completed: "Completed", stockInspection: "Stock inspection", warehouseAdjusted: "Warehouse updated a request", permission_warehouse_inspect: "Inspect warehouse stock", operationsDaily: "Daily", operationsMonthly: "Monthly", operationsKind: "Request type", warehouseQueue: "Warehouse queue", warehouseAvailableAt: "Available to warehouse since",
+    preparing: "Preparing", ready: "Ready", dispatched: "Dispatched", completed: "Completed", myAssignments: "My assignments", invoiceWorkspace: "Invoice entry", permission_purchase_assign: "Assign purchase sheets", permission_purchase_confirm: "Confirm own purchase tasks", permission_purchase_tasks: "My assignments", permission_invoice_workspace: "Invoice entry", stockInspection: "Stock inspection", warehouseAdjusted: "Warehouse updated a request", permission_warehouse_inspect: "Inspect warehouse stock", operationsDaily: "Daily", operationsMonthly: "Monthly", operationsKind: "Request type", warehouseQueue: "Warehouse queue", warehouseAvailableAt: "Available to warehouse since",
   },
   ur: {
-    preparing: "تیاری میں", ready: "تیار", dispatched: "روانہ کر دیا گیا", completed: "مکمل", stockInspection: "اسٹاک کی جانچ", warehouseAdjusted: "گودام نے درخواست تبدیل کی", permission_warehouse_inspect: "گودام اسٹاک کی جانچ", operationsDaily: "روزانہ", operationsMonthly: "ماہانہ", operationsKind: "درخواست کی قسم", warehouseQueue: "گودام قطار", warehouseAvailableAt: "گودام کے لیے دستیاب از",
+    preparing: "تیاری میں", ready: "تیار", dispatched: "روانہ کر دیا گیا", completed: "مکمل", myAssignments: "میرے کام", invoiceWorkspace: "انوائس کا اندراج", permission_purchase_assign: "خریداری کی فہرستیں تفویض کریں", permission_purchase_confirm: "خریداری کی تصدیق", permission_purchase_tasks: "میرے کام", permission_invoice_workspace: "انوائس کا اندراج", stockInspection: "اسٹاک کی جانچ", warehouseAdjusted: "گودام نے درخواست تبدیل کی", permission_warehouse_inspect: "گودام اسٹاک کی جانچ", operationsDaily: "روزانہ", operationsMonthly: "ماہانہ", operationsKind: "درخواست کی قسم", warehouseQueue: "گودام قطار", warehouseAvailableAt: "گودام کے لیے دستیاب از",
   },
 } as const;
 

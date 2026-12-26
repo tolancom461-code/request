@@ -1,7 +1,7 @@
 import { binding, carts, removeTrialReplicas, syncLock, type Binding, type Replica } from "./background-store";
 import { CART_GENERATION, CART_PREFIX } from "./cart-storage";
 import { acknowledge, sendHead, type Reply, type Send } from "./components/cart-commands";
-import { forgetRequestPages, pages, pending } from "./offline-db";
+import { acknowledgeTask, forgetRequestPages, pages, pending } from "./offline-db";
 import { cartSize, imagePath, imageTimeoutMs, isId, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 import type { Work } from "./workspace-store";
 
@@ -53,8 +53,9 @@ async function syncWorkspace(owner: Binding, token: string, work: Work) {
     if (!work.resource || !work.body || work.resource !== resourceFor(work.path, work.method, work.body)) {
       throw Object.assign(new Error("Unsupported operation"), { status: 400 });
     }
-    await write(owner, token, work.path, work.method, work.body);
+    const response=await write(owner, token, work.path, work.method, work.body);
     await pending.db.transaction("rw", pending, pages, async () => {
+      await acknowledgeTask(work,response);
       await forgetRequestPages(owner.scope, work.path);
       await pending.delete(work.key);
     });

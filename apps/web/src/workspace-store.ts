@@ -1,8 +1,8 @@
 import { scheduleSync } from "./background-client";
 import { workspaceRequest } from "./operation-metrics";
-import { imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
+import { taskPath, myTasks, imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 export { resourceFor } from "./sync-contract";
-import { forgetRequestPages, pageKey, pages, pending, requestStorageOnce } from "./offline-db";
+import { acknowledgeTask, forgetRequestPages, pageKey, pages, pending, requestStorageOnce } from "./offline-db";
 import { offlineWindow } from "./branch-cache";
 import { endSession } from "./session-events";
 import i18n from "./i18n";
@@ -101,6 +101,7 @@ export function scopedHeaders(scope: string, init?: HeadersInit) {
 
 const readable = /^\/api\/v1\/(operations|item-photos\/branches|manager\/requests|warehouse\/requests|notifications|reports|requisitions?|admin\/(branches|suppliers|units|categories|history|document-numbering|audit-logs|users|permissions|roles|items|item-setup))(\/|\?|$)/;
 export function cacheable(path: string) {
+  if (/^\/api\/v1\/operations\/(assignments|task-events|invoice-workspace)(\?|$)/.test(path)) return false;
   return readable.test(path) && !path.includes("..") && !/\/(export|image|download)(\?|\/|$)/.test(path);
 }
 
@@ -125,7 +126,7 @@ export async function workspaceFetch(path: string, init: RequestInit = {}): Prom
     if (response && response.status < 500) {
       if (response.ok && response.headers.get("content-type")?.includes("application/json")) {
         const copy = response.clone();
-        void copy.text().then(json => {
+        const storing=copy.text().then(json => {
           if (scope !== current.scope || /"(passwordHash|password|csrfToken|accessToken)"\s*:/i.test(json)) return;
           if (/X-Amz-Signature=/i.test(json)) {
             json = JSON.stringify(JSON.parse(json), (_, value) =>
@@ -133,6 +134,7 @@ export async function workspaceFetch(path: string, init: RequestInit = {}): Prom
           }
           return pages.put({ time: Date.now(), json }, key);
         }).catch(storageFailed);
+        if(path===myTasks)await storing;
       } else if ([403,404].includes(response.status)) {
         void pages.delete(key).catch(storageFailed);
         if (response.status === 403 && (await response.clone().json().catch(() => null))?.code === "WORKSPACE_CHANGED") endSession();
@@ -186,6 +188,27 @@ export async function withQueue<T>(path: string, method: string, payload: unknow
   throw new Queued(i18n.t("cartLocal"));
 }
 
+export async function queueTask(scope:string,task:{id:string;version:number;runId:string},status:string,note:string,label:string){
+  const now=new Date(),key=crypto.randomUUID();
+  if(!scope||scope!==current.scope||storedGrant()?.user.workspaceScope!==scope)throw new Error(i18n.t("sessionExpired"));
+  await pending.db.transaction("rw",pending,pages,async()=>{
+    const counter="task-device:"+scope;
+    const prev=await pages.get(counter);
+    const device=prev?JSON.parse(prev.json):{deviceId:crypto.randomUUID(),sequence:0};
+    device.sequence++;
+    const body={operationId:key,assignmentId:task.id,assignmentVersion:task.version,runId:task.runId,
+      deviceId:device.deviceId,sequence:device.sequence,actedAt:now.toISOString(),offsetMinutes:-now.getTimezoneOffset(),
+      status,...(status==="purchased"?{}:{note:note.trim()})};
+    const resource=resourceFor(taskPath,"POST",body);
+    if(!resource||current.scope!==scope||storedGrant()?.user.workspaceScope!==scope)throw new Error("Invalid task");
+    await pages.put({json:JSON.stringify(device),time:+now},counter);
+    await pending.add({key,scope,body,resource,path:taskPath,method:"POST",label,created:+now});
+  });
+  requestStorageOnce();
+  scheduleSync();
+  changed();
+}
+
 export async function syncWork(scope: string, signal: AbortSignal) {
   const active = () => !signal.aborted && current.connected && current.scope === scope && storedGrant()?.user.workspaceScope === scope;
   const rows = await listWork(scope);
@@ -218,9 +241,14 @@ export async function syncWork(scope: string, signal: AbortSignal) {
       changed();
     } else {
       if (!response.headers.get("content-type")?.includes("application/json")) throw new Error("Unconfirmed response");
-      if (!photoConfirmed(work.path, await response.json())) throw new Error("Unconfirmed image");
-      await forgetRequestPages(scope, work.path).catch(storageFailed);
-      await discardWork(work.key);
+      const result=await response.json();
+      if (!photoConfirmed(work.path, result)) throw new Error("Unconfirmed image");
+      await pending.db.transaction("rw",pending,pages,async()=>{
+        await acknowledgeTask(work,result);
+        await forgetRequestPages(scope,work.path);
+        await pending.delete(work.key);
+      });
+      changed();
       window.dispatchEvent(new CustomEvent<SyncedWork>(SYNCED, { detail: {
         scope, path: work.path,
         version: typeof work.body.expectedRowVersion === "number" ? work.body.expectedRowVersion : undefined,
