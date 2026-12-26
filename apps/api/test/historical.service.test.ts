@@ -62,7 +62,15 @@ function fixture(inputs: HistoricalNormalizedData[], kind = "purchase") {
       }, {})).map(([status, count]) => ({ status, _count: count }))),
     },
     historicalDocument: {
-      findMany: vi.fn(async ({ where }: any) => state.docs.filter(doc => matches(doc, where))),
+      findMany: vi.fn(async ({ where, select }: any) => state.docs.filter(doc => matches(doc, where)).map(doc =>
+        select?.lines ? {
+          ...doc,
+          branch: state.entities.find(e => e.id === doc.branchId),
+          supplier: state.entities.find(e => e.id === doc.supplierId),
+          lines: state.lines.filter(l => l.documentId === doc.id).map(l => ({
+            ...l, quantity: l.quantity == null ? null : new Prisma.Decimal(l.quantity),
+          })),
+        } : doc)),
       createMany: vi.fn(async ({ data }: any) => { state.docs.push(...data); return { count: data.length }; }),
     },
     historicalEntity: {
@@ -80,7 +88,8 @@ function fixture(inputs: HistoricalNormalizedData[], kind = "purchase") {
         state.lines.push(...data); return { count: data.length };
       }),
     },
-    auditLog: { createMany: vi.fn(async ({ data }: any) => { state.audits.push(...data); return { count: data.length }; }) },
+    reportQuantitySummary: { createMany: vi.fn(async ({ data }: any) => ({ count: data.length })) },
+    auditLog: { findMany: vi.fn(async () => []), createMany: vi.fn(async ({ data }: any) => { state.audits.push(...data); return { count: data.length }; }) },
   };
   const prisma = {
     ...tx,
@@ -173,6 +182,9 @@ describe("historical import document integrity", () => {
     await f.service.commit("user", "batch");
     expect(f.state().priceRevision).toBe(1);
     const branches = new Map(f.state().entities.filter(entity => entity.kind === "branch").map(entity => [entity.name, entity.id]));
+    expect(f.tx.reportQuantitySummary.createMany).toHaveBeenCalledWith({ data: expect.arrayContaining([
+      expect.objectContaining({ kind: "transfer", quantity: "12.123456", sourceBranch: "فرع أ", branchId: null }),
+    ]) });
     const warehouses = new Map(f.state().entities.filter(entity => entity.kind === "warehouse").map(entity => [entity.name, entity.id]));
     expect(f.state().docs[0]).toMatchObject({ branchId: branches.get("فرع أ"), warehouseId: warehouses.get("المستودع أ"), supplierId: null });
     expect(f.state().docs[1]).toMatchObject({ branchId: branches.get("فرع ب"), warehouseId: warehouses.get("المستودع ب"), supplierId: null });

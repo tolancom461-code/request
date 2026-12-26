@@ -1,6 +1,6 @@
 import { adminNavigation } from "./components/admin-navigation";
 
-export const reportTabs = ["dashboard", "requests", "branches", "items", "suppliers", "status-lifecycle", "approvals", "warehouse"] as const;
+export const reportTabs = ["dashboard", "quantities", "requests", "branches", "items", "suppliers", "status-lifecycle", "approvals", "warehouse"] as const;
 export type ReportTab = typeof reportTabs[number];
 export const reportTabPath = (tab: ReportTab) => tab === "dashboard" ? "#/reports" : `#/reports/${tab}`;
 

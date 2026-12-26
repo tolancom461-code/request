@@ -678,7 +678,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
                 last?.date ? date(last.date) : "—",
                 <Price
                   offer={last}
-                  factor={+a.factor}
+                  factor={a.factor}
                   unit={name(i.units.find(x => x.id === a.unitId) ?? l.unit)}
                 />,
                 last?.name ?? "—",

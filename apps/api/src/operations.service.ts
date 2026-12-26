@@ -6,6 +6,7 @@ import { BranchScopeService, type BranchScope } from "./security.js";
 import { NotificationService } from "./notification.service.js";
 import { DocumentNumberingService } from "./document-numbering.service.js";
 import { PurchaseService } from "./purchase.service.js";
+import { writeQuantities } from "./quantity-summaries.js";
 import { measuredTransaction, timed } from "./operation-timing.js";
 import { activeItemUnits, inboxBranches, orderFields, orderHeader, withLines, type OrderRow as Row } from "./operations-data.js";
 import { StorageService } from "./storage.service.js";
@@ -261,10 +262,11 @@ export class OperationsService {
             },
             lineStatus: "active",
           },
-          select: { itemSnapshot: { select: { id: true, sku: true, barcode: true, nameAr: true } } },
+          select: { conversionFactorSnapshot: true, itemSnapshot: { select: { id: true, sku: true, barcode: true, nameAr: true } } },
         });
         const items = new Map(lines.map(l => [l.itemSnapshot.id, l.itemSnapshot]));
-        return timed("pricing", () => this.purchase.operationsPrices(tx, [...items.values()]));
+        return timed("pricing", () => this.purchase.operationsPrices(tx, [...items.values()], undefined,
+          lines.map(l => ({ itemId: l.itemSnapshot.id, factor: l.conversionFactorSnapshot }))));
       },
       { timeout: 60000 }
     ));
@@ -448,6 +450,7 @@ export class OperationsService {
         });
         if (!saved.count) throw conflict();
       }
+      if (issued.length) await writeQuantities(tx, "issued", issued.map(s => s.id));
       await this.notices.operationsChanges(tx, rows.flatMap(request => {
         const reason = notices.get(request.id);
         return reason ? [{ request, reason }] : [];

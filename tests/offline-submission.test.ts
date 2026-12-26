@@ -8,6 +8,8 @@ describe("Branch submission replay", () => {
       submittedAt: status === "draft" ? null : new Date() };
     const receipts = new Map();
     const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      reportQuantitySummary: { deleteMany: vi.fn() },
       $queryRaw: vi.fn(async (_sql, key, id, actor) => {
         if (actor !== "actor" || id !== request.id) return [];
         const receipt = receipts.get(key);
@@ -39,6 +41,8 @@ describe("Branch submission replay", () => {
     await expect(send(5)).rejects.toThrow("Cart operation mismatch");
     expect(tx.requestRecord.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.requestStatusHistory.createMany).toHaveBeenCalledTimes(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(tx.reportQuantitySummary.deleteMany).toHaveBeenCalledTimes(status === "returned" ? 1 : 0);
     expect(notifications.pendingApprovalInTransaction).toHaveBeenCalledTimes(1);
   });
 

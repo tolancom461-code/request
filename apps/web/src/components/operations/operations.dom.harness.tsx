@@ -6,6 +6,7 @@ import { WORKFLOW_CHANGED } from "../../session-events";
 import { InboxPage } from "./inbox";
 import { InspectionPage } from "./inspection";
 import { WarehousePage } from "./warehouse";
+import { Comparison, Price } from "./comparison";
 import type { Batch, Item, Props, Order, Prices } from "./core";
 vi.mock("../../workspace-store", async orig => ({
   ...(await orig<typeof import("../../workspace-store")>()),
@@ -99,6 +100,59 @@ beforeEach(async () => {
     });
   });
 });
+it("keeps item prices separate when opening one order with two different purchase units", async () => {
+  const pack = { ...unit, id: "carton", nameAr: "كرتون", code: "CTN", base: false, factor: "300" };
+  const tea = { ...item, id: "tea", nameAr: "شاي", sku: "456" };
+  const mixed = { ...order, lines: [
+    { ...order.lines[0], quantity: "1", unit: pack, unitId: pack.id, factor: pack.factor },
+    { ...order.lines[0], id: "line2", itemId: tea.id },
+  ] };
+  const second = { ...batch.groups[0], itemId: tea.id, parts: [{ ...batch.groups[0].parts[0], lineId: "line2" }] };
+  vi.mocked(workspaceFetch).mockImplementation(async path => path.includes("/prices")
+    ? Response.json({
+      milk: [{ ...prices.milk[0], last: "0.333333", lastByFactor: { "300": "100" } }],
+      tea: [{ ...prices.milk[0], last: "7.25" }],
+    })
+    : Response.json({
+      items: { milk: { ...item, units: [unit, pack] }, tea },
+      batches: [{ ...batch, orders: [mixed], groups: [batch.groups[0], second] }],
+    }));
+  render(<WarehousePage {...p} />);
+  fireEvent.click(await screen.findByText(order.number));
+  expect((await screen.findByText("100.00")).closest("tr")?.textContent).toContain("حليب");
+  expect(screen.getByText("7.25").closest("tr")?.textContent).toContain("شاي");
+});
+
+it("shows the exact pack price and quantity, and can still read an older quote", async () => {
+  const offer = { ...prices.milk[0], last: "0.333333", quantity: "300", lastByFactor: { "300": "100" } };
+  const view = render(<Price offer={offer} unit="كرتون" factor="300" />);
+  fireEvent.click(screen.getByText("100.00"));
+  expect((await screen.findByRole("tooltip")).textContent).toContain("1 / كرتون");
+  view.rerender(<Price offer={prices.milk[0]} unit="كرتون" factor="12" />);
+  expect(screen.getByText("120.00")).toBeTruthy();
+  view.rerender(<Price offer={{ ...offer, last: "0.000012" }} unit="جرام" />);
+  expect(screen.getByText("0.000012")).toBeTruthy();
+});
+
+it("explains absent prices and keeps reference estimates out of the cheapest purchase on both bases", () => {
+  const missing = { ...prices.milk[1], last: null, average: null, quantity: null, date: null };
+  render(<Comparison item={item} b={batch} g={batch.groups[0]} request="" busy={false} notice={null}
+    close={vi.fn()} save={vi.fn()} offers={[
+      prices.milk[0],
+      { ...missing, excluded: { unit: 1, invalid: 2, tax: 0 } },
+      { ...missing, id: "s2", reference: "1", excluded: { unit: 0, invalid: 0, tax: 0 } },
+      { ...missing, id: "s3", excluded: { unit: 0, invalid: 0, tax: 1 } },
+    ]} />);
+  for (const basis of ["last", "average"]) {
+    fireEvent.change(screen.getByLabelText("أساس المقارنة"), { target: { value: basis } });
+    expect(screen.getByText(/راجع تحويل الوحدة.*راجع التاريخ والكمية والسعر/)).toBeTruthy();
+    expect(screen.getByText("راجع نوع الضريبة")).toBeTruthy();
+    expect(screen.getByText("لا توجد عملية شراء مطابقة")).toBeTruthy();
+    expect(screen.getByText("مرجعي")).toBeTruthy();
+    expect(screen.getByText("الأقل").closest("label")?.textContent).toContain("Supplier 0");
+  }
+});
+
 it("refreshes on submission without moving an in-progress decision to the newly arrived order", async () => {
   render(<InboxPage {...p} />);
   fireEvent.click(await screen.findByText("شهرية"));

@@ -17,6 +17,22 @@ beforeEach(async () => {
 });
 
 describe("Report loading behavior", () => {
+  test("shows separate units and sends the selected movement to the quantity report", async () => {
+    vi.mocked(fetch).mockImplementation(async input => String(input).includes("/reports/filters")
+      ? response({ branches: [], statuses: [] })
+      : response({ total: 2, data: ["kg", "box"].map(unit => ({ unit, movement: "issued",
+        branchLabel: "A", itemName: "Tea", quantity: "0.125", documents: 1, documentNumber: "S-1" })) }));
+    renderPage("#/reports/quantities");
+    expect(await screen.findByText("kg")).toBeTruthy();
+    expect(screen.getByText("box")).toBeTruthy();
+    expect(screen.getAllByText("0.125")).toHaveLength(2);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Movement" }));
+    await user.click(await screen.findByRole("option", { name: "Issued list" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("movement=issued"))).toBe(true));
+    await user.click(screen.getByRole("checkbox", { name: "Show by document" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("byDocument=1"))).toBe(true));
+  });
   test("keeps the report open and rechecks permissions if export is refused", async () => {
     const denied = vi.fn();
     window.addEventListener(PAGE_PERMISSION_DENIED_EVENT, denied);

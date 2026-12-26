@@ -1,3 +1,4 @@
+import { captureRequestQuantities } from "./quantity-summaries.js";
 import { measuredTransaction, timed } from "./operation-timing.js";
 import { compareRequestEvents } from "./request-history.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
@@ -226,6 +227,7 @@ export class ManagerApprovalService {
       const comment = input.comment?.trim() || null;
       await this.recordManagerDecision(tx, { requestId, actorUserId: userId, decision: ApprovalDecision.approved, reason: comment, fromStatus: RequestStatus.pending_approval, toStatus: RequestStatus.approved, action: "manager_request_approved", occurredAt });
       await this.bumpLockedRequestVersion(tx, request, { fulfillmentKind: input.fulfillmentKind ?? "daily", status: RequestStatus.sent_to_warehouse, approvedAt: occurredAt, warehouseAvailableAt: occurredAt });
+      await captureRequestQuantities(tx, "approved", requestId, occurredAt);
       await this.notifications.approvedAndWarehouseInTransaction(tx, request, occurredAt);
       if (minimal) return { id: request.id, status: RequestStatus.sent_to_warehouse, rowVersion: request.rowVersion + 1 };
       return this.detailInTransaction(tx, requestId);

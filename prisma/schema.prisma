@@ -335,6 +335,7 @@ model WarehouseRun {
 }
 
 model WarehouseSheet {
+  quantitySummaries ReportQuantitySummary[]
   id String @id @default(uuid()) @db.Char(36)
   runId String @map("run_id") @db.Char(36)
   supplierId String @map("supplier_id") @db.Char(36)
@@ -348,6 +349,7 @@ model WarehouseSheet {
 }
 
 model RequestRecord {
+  quantitySummaries ReportQuantitySummary[]
   fulfillmentKind String? @map("fulfillment_kind") @db.VarChar(12)
   warehouseRunId String? @map("warehouse_run_id") @db.Char(36)
   warehouseRun WarehouseRun? @relation(fields:[warehouseRunId], references:[id],onDelete:Restrict)
@@ -573,6 +575,7 @@ model PurchaseSheet {
 }
 
 model PurchaseReceipt {
+  quantitySummaries ReportQuantitySummary[]
   id               String             @id @default(uuid()) @db.Char(36)
   operationId      String             @unique @map("operation_id") @db.Char(36)
   allocationId     String             @map("allocation_id") @db.Char(36)
@@ -599,6 +602,7 @@ model PurchaseReceipt {
 }
 
 model OpeningPurchase {
+  quantitySummaries ReportQuantitySummary[]
   id               String   @id @default(uuid()) @db.Char(36)
   operationId      String   @unique @map("operation_id") @db.Char(36)
   itemId           String   @map("item_id") @db.Char(36)
@@ -682,6 +686,7 @@ model HistoricalImportRow {
 }
 
 model HistoricalDocument {
+  quantitySummaries ReportQuantitySummary[]
   id           String   @id @default(uuid()) @db.Char(36)
   kind         String   @db.VarChar(20)
   sourceSystem String   @default("digetra") @map("source_system") @db.VarChar(40)
@@ -707,6 +712,44 @@ model HistoricalDocument {
   @@index([kind, documentDate])
   @@index([documentDate, number, id], map: "hist_docs_date_number_id_idx")
   @@map("historical_documents")
+}
+
+model ReportQuantitySummary {
+  kind          String     @db.VarChar(16)
+  documentId    String     @map("document_id") @db.Char(36)
+  position      Int
+  occurredAt    DateTime   @map("occurred_at") @db.DateTime(3)
+  number        String     @db.VarChar(200)
+  branchId      String?    @map("branch_id") @db.Char(36)
+  sourceBranch  String?    @map("source_branch") @db.VarChar(500)
+  supplierId    String?    @map("supplier_id") @db.Char(36)
+  supplier      String?    @db.VarChar(500)
+  itemId        String?    @map("item_id") @db.Char(36)
+  sku           String?    @db.VarChar(250)
+  name          String     @db.VarChar(500)
+  unit          String     @db.VarChar(250)
+  quantity      Decimal    @db.Decimal(48, 12)
+  requestId     String?    @map("request_id") @db.Char(36)
+  sheetId       String?    @map("sheet_id") @db.Char(36)
+  receiptId     String?    @map("receipt_id") @db.Char(36)
+  openingId     String?    @map("opening_id") @db.Char(36)
+  historyId     String?    @map("history_id") @db.Char(36)
+  request       RequestRecord? @relation(fields: [requestId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_request_fkey")
+  sheet         WarehouseSheet? @relation(fields: [sheetId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_sheet_fkey")
+  receipt       PurchaseReceipt? @relation(fields: [receiptId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_receipt_fkey")
+  opening       OpeningPurchase? @relation(fields: [openingId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_opening_fkey")
+  history       HistoricalDocument? @relation(fields: [historyId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_history_fkey")
+
+  @@id([kind, documentId, position])
+  @@index([branchId, occurredAt], map: "qty_branch_id_occurred_at_idx")
+  @@index([kind, occurredAt], map: "qty_kind_occurred_at_idx")
+  @@index([occurredAt], map: "qty_occurred_at_idx")
+  @@index([requestId], map: "qty_request_id_idx")
+  @@index([sheetId], map: "qty_sheet_id_idx")
+  @@index([receiptId], map: "qty_receipt_id_idx")
+  @@index([openingId], map: "qty_opening_id_idx")
+  @@index([historyId], map: "qty_history_id_idx")
+  @@map("report_quantity_summaries")
 }
 
 model HistoricalDocumentLine {

@@ -1,3 +1,4 @@
+import { writeQuantities } from "./quantity-summaries.js";
 import { activeItemUnits } from "./operations-data.js";
 import { comparisonPrices, referencePrice, useReference } from "./warehouse-prices.js";
 import { priceKey as costKey, refreshPurchasePrices, warehousePriceTotals } from "./purchase-price-summaries.js";
@@ -119,7 +120,8 @@ export class PurchaseService {
   }
 
   // Only use items read inside the scoped transaction. Always revalidate the supplier links.
-  async operationsPrices(tx: Tx, items: CardHistoryItem[], units?: PriceUnits) {
+  async operationsPrices(tx: Tx, items: CardHistoryItem[], units?: PriceUnits,
+    snapshots: { itemId: string; factor: Prisma.Decimal }[] = []) {
     const links = await tx.itemSupplier.findMany({
       where: { itemId: { in: items.map(i => i.id) }, supplier: { status: "active", deletedAt: null } },
       include: { supplier: { select: supplierFields } },
@@ -129,13 +131,29 @@ export class PurchaseService {
     const lines = items.map(item => ({
       itemIdSnapshot: item.id, itemSnapshot: { ...item, supplierLinks: byItem.get(item.id)! },
     }));
-    const totals = await this.warehouseTotals(tx, lines, units);
+    const currentUnits = units ?? await activeItemUnits(tx, items.map(i => i.id));
+    const totals = await this.warehouseTotals(tx, lines, currentUnits);
+    // The requested pack can predate a change to the active conversion factors.
+    const factors = new Map<string, Set<string>>();
+    function addFactor(itemId: string, factor: Prisma.Decimal) {
+      if (factor.eq(1) || !factor.gt(0)) return;
+      const values = factors.get(itemId) ?? new Set<string>();
+      values.add(factor.toFixed());
+      factors.set(itemId, values);
+    }
+    for (const u of currentUnits) addFactor(u.itemId, u.conversionFactorToBase);
+    for (const s of snapshots) addFactor(s.itemId, s.factor);
     const result = new Map<string, ReturnType<typeof offers>>();
     function offers(line: PriceLine){
       return supplierChoices(line).map(s => {
         const row = totals.get(costKey(line.itemIdSnapshot,s.id));
         const p = comparisonPrices(row,new Decimal(1));
+        const packs = factors.get(line.itemIdSnapshot);
+        const lastByFactor = row?.last && packs ? Object.fromEntries([...packs].map(factor =>
+          [factor, comparisonPrices(row, new Decimal(factor)).lastCost!])) : undefined;
         return {id:s.id, name:s.supplierName, last:p.lastCost, average:p.averageCost, reference:p.reference?.cost??null,
+          ...(lastByFactor && { lastByFactor }),
+          ...(p.lastCost === null && { excluded: p.excluded ?? { unit: 0, tax: 0, invalid: 0 } }),
           date:p.lastPurchasedAt, quantity:row?.last?.base.toFixed()??null};
       });
     }
@@ -329,6 +347,7 @@ export class PurchaseService {
           quantity, unitCost, baseQuantity: quantity.mul(conversionFactorSnapshot), netAmount: quantity.mul(unitCost), purchasedOn, invoiceReference, recordedByUserId: userId,
         } });
         await refreshPurchasePrices(tx, itemId, [allocation.supplierId]);
+        await writeQuantities(tx, "received", [receipt.id]);
         await this.audit(tx, userId, requestId, "purchase.receipt_recorded", { receiptId: receipt.id, allocationId: allocation.id, quantity: quantity.toFixed(), unitCost: unitCost.toFixed(), purchasedOn: input.purchasedOn, invoiceReference });
       }, Prisma.TransactionIsolationLevel.ReadCommitted);
     } catch (error) {
@@ -481,6 +500,8 @@ export class PurchaseService {
           };
         });
         const { count } = await tx.openingPurchase.createMany({ data });
+        const entries = await tx.openingPurchase.findMany({ where: { operationId: { in: data.map(d => d.operationId) } }, select: { id: true } });
+        await writeQuantities(tx, "opening", entries.map(d => d.id));
         await refreshPurchasePrices(tx, itemId, sortedIds(pending.map(row => row.supplierId)));
         await tx.auditLog.create({ data: {
           actorType: "user", actorUserId: userId, entityType: "item", entityId: itemId, action: "purchase.opening_recorded",

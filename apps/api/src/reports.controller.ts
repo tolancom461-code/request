@@ -2,6 +2,7 @@ import { Controller, Get, Inject, Query, Req, Res } from "@nestjs/common";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { RequestStatus } from "@prisma/client";
 import { z } from "zod";
+import { kinds } from "./quantity-summaries.js";
 import { Permissions } from "./security.js";
 import type { SessionRecord } from "./session.service.js";
 import { ReportsService, type ExportReport, type ReportInput } from "./reports.service.js";
@@ -9,12 +10,14 @@ import { ReportsService, type ExportReport, type ReportInput } from "./reports.s
 type RequestWithSession = FastifyRequest & { restaurantSession?: SessionRecord };
 const id = z.string().uuid();
 const inputSchema = z.object({
+  movement: z.enum(kinds).optional(),
+  byDocument: z.enum(["1", "0"]).optional().transform(value => value === "1"),
   from: z.string().datetime().optional(), to: z.string().datetime().optional(), branchId: id.optional(),
   status: z.union([z.string(), z.array(z.string())]).optional(), search: z.string().trim().max(160).optional(),
   page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(24),
   sort: z.enum(["submittedAt", "requestNumber", "status", "branch", "baseQuantity"]).default("submittedAt"), direction: z.enum(["asc", "desc"]).default("desc"),
 });
-const exportType = z.enum(["requests", "branches", "items", "suppliers", "status-lifecycle", "approvals", "warehouse"]);
+const exportType = z.enum(["requests", "branches", "items", "suppliers", "status-lifecycle", "approvals", "warehouse", "quantities"]);
 
 const reportInput = (raw: unknown): ReportInput => {
   const parsed = inputSchema.parse(raw);
@@ -42,6 +45,7 @@ export class ReportsController {
   @Get("suppliers") suppliers(@Req() request: RequestWithSession, @Query() query: unknown) { const input = reportInput(query); return this.page(this.reports.suppliers(this.user(request), input), input); }
   @Get("status-lifecycle") statusLifecycle(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.statusLifecycle(this.user(request), reportInput(query)); }
   @Get("approvals") approvals(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.approvals(this.user(request), reportInput(query)); }
+  @Get("quantities") quantities(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.quantities(this.user(request), reportInput(query)); }
   @Get("warehouse") warehouse(@Req() request: RequestWithSession, @Query() query: unknown) { return this.reports.warehouse(this.user(request), reportInput(query)); }
 
   private async page<T>(result: Promise<{ data: T[] }>, { page, pageSize }: ReportInput) {

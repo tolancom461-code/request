@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { reportTabs, reportTabPath, type ReportTab } from "../workspace-access";
 import {
-  Alert, Box, Button, Card, CardContent, Chip, Divider, FormControl, InputLabel, MenuItem,
+  Alert, Box, Button, Card, CardContent, Checkbox, Chip, Divider, FormControl, FormControlLabel, InputLabel, MenuItem,
   Select, Table, TableBody, TableCell, TableHead, TableRow, Tab, Tabs, TextField, Typography,
 } from "@mui/material";
 import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
@@ -21,6 +21,7 @@ type Dashboard = { kpis: { submittedRequests: number; currentStatusCounts: Recor
 type List = { data: Array<Record<string, unknown>>; total?: number };
 type ReportResponse = Dashboard | List | Record<string, unknown>;
 type TabKey = ReportTab;
+const movements = ["requested", "approved", "issued", "received", "opening", "imported", "transfer"];
 const asString = (value: unknown) => value === null || value === undefined ? "—" : String(value);
 const isoDay = (value: string, end = false) => new Date(`${value}T${end ? "23:59:59.999" : "00:00:00.000"}`).toISOString();
 const daysAgo = (days: number) => { const date = new Date(); date.setDate(date.getDate() - days); return date.toISOString().slice(0, 10); };
@@ -51,6 +52,8 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
   const [statuses, setStatuses] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState(() => reportQuery(from, to));
+  const [movement, setMovement] = useState("");
+  const [byDocument, setByDocument] = useState(false);
   const term = useSearchTerm(search);
   useEffect(() => {
     if (term !== normalizeSearch(search) || term === (query.get("search") ?? "")) return;
@@ -59,8 +62,20 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
     else next.delete("search");
     setQuery(next);
   }, [term, search, query]);
-  const [page, setPage] = usePage(tab + "?" + query);
-  const params = new URLSearchParams(query);
+  const applied = new URLSearchParams(query);
+  if (tab === "quantities") {
+    if (movement) applied.set("movement", movement);
+    if (byDocument) applied.set("byDocument", "1");
+    // The reporting day for source documents is the Riyadh day, including on devices abroad.
+    for (const key of ["from", "to"]) {
+      const instant = new Date(query.get(key)!);
+      const localDay = new Date(instant.getTime() - instant.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      const time = key === "from" ? "00:00:00.000" : "23:59:59.999";
+      applied.set(key, new Date(localDay + "T" + time + "+03:00").toISOString());
+    }
+  }
+  const [page, setPage] = usePage(tab + "?" + applied);
+  const params = new URLSearchParams(applied);
   params.set("page", String(page));
   const reportPath = `/api/v1/reports/${tab}?${params}`;
   const filters = usePageData<FilterOptions>("reports", online ? "/api/v1/reports/filters" : null);
@@ -81,10 +96,10 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
       download.current?.abort();
       download.current = null;
     };
-  }, [tab, query, canExport, online]);
+  }, [tab, query, movement, byDocument, canExport, online]);
   const exportCurrent = async () => {
     if (!canExport || !online || tab === "dashboard" || download.current) return;
-    const params = new URLSearchParams(query);
+    const params = new URLSearchParams(applied);
     params.set("report", tab);
     const scope = current.scope;
     const controller = new AbortController();
@@ -141,7 +156,7 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
   return <Box>
     <PageHeader
       title={t("report.title")}
-      help={t("report.metricNote")}
+      help={tab === "quantities" ? t("report.quantityHelp") : t("report.metricNote")}
       actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}><Button disabled={loading || !online} onClick={refresh} startIcon={<RefreshOutlinedIcon />} variant="outlined">{t("retry")}</Button>{tab !== "dashboard" && <Button disabled={!canExport || !online || exporting} onClick={exportCurrent} startIcon={<DownloadOutlinedIcon />} variant="contained">{t(exporting ? "report.exporting" : "report.exportCsv")}</Button>}</Box>}
     />
     {exportError && <Alert severity="error" onClose={() => setExportError(null)}>{t(exportError)}</Alert>}
@@ -152,13 +167,27 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
         <TextField label={t("report.to")} onChange={(event) => setTo(event.target.value)} required slotProps={{ inputLabel: { shrink: true } }} type="date" value={to} />
         <FormControl><InputLabel id="report-branch-label">{t("branch")}</InputLabel><Select label={t("branch")} labelId="report-branch-label" onChange={(event) => setBranchId(String(event.target.value))} value={branchId}><MenuItem value="">{t("report.allAuthorizedBranches")}</MenuItem>{options?.branches.map((branch) => <MenuItem key={branch.id} value={branch.id}>{branch.code} · {branchName(branch, i18n.language)}</MenuItem>)}</Select></FormControl>
         <FormControl><InputLabel id="report-status-label">{t("status")}</InputLabel><Select label={t("status")} labelId="report-status-label" multiple onChange={(event) => setStatuses((event.target.value as string[]))} renderValue={(selected) => (selected as string[]).map((value) => t(value)).join("، ")} value={statuses}>{options?.statuses.map((status) => <MenuItem key={status} value={status}>{t(status)}</MenuItem>)}</Select></FormControl>
-        <TextField label={t("report.search")} onChange={(event) => setSearch(event.target.value)} value={search} />
-        <Box sx={{ alignItems: "center", display: "flex", gap: 1, gridColumn: { lg: "span 5" } }}><Button disabled={!online} type="submit" variant="contained">{t("apply")}</Button><Button onClick={() => { const nextFrom = daysAgo(30), nextTo = daysAgo(0); setFrom(nextFrom); setTo(nextTo); setBranchId(""); setStatuses([]); setSearch(""); setQuery(reportQuery(nextFrom, nextTo)); }} variant="text">{t("report.reset")}</Button></Box>
+        <TextField label={t(tab === "quantities" ? "report.quantitySearch" : "report.search")} onChange={(event) => setSearch(event.target.value)} value={search} />
+        <Box sx={{ alignItems: "center", display: "flex", gap: 1, gridColumn: { lg: "span 5" } }}><Button disabled={!online} type="submit" variant="contained">{t("apply")}</Button><Button onClick={() => { const nextFrom = daysAgo(30), nextTo = daysAgo(0); setFrom(nextFrom); setTo(nextTo); setBranchId(""); setStatuses([]); setSearch(""); setMovement(""); setByDocument(false); setQuery(reportQuery(nextFrom, nextTo)); }} variant="text">{t("report.reset")}</Button></Box>
       </Box>
     </SectionCard></Box>
     <Box sx={{ mt: 2 }}><SectionCard>
       <Tabs aria-label={t("report.tabs")} onChange={updateTab} scrollButtons="auto" value={tab} variant="scrollable">{reportTabs.map((entry) => <Tab key={entry} label={labelFor(t, entry)} value={entry} />)}</Tabs>
       <Divider sx={{ mt: 1 }} />
+      {tab === "quantities" && <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 2, pt: 2 }}>
+        <FormControl size="small" sx={{ minWidth: 215 }}>
+          <InputLabel id="movement-filter">{t("report.quantityColumns.movement")}</InputLabel>
+          <Select labelId="movement-filter" label={t("report.quantityColumns.movement")} value={movement}
+            onChange={e => setMovement(e.target.value)}>
+            <MenuItem value="">{t("report.allMovements")}</MenuItem>
+            {movements.map(key => <MenuItem key={key} value={key}>{t("report.movement." + key)}</MenuItem>)}
+          </Select>
+        </FormControl>
+        <FormControlLabel label={t("report.byDocument")} control={<Checkbox checked={byDocument}
+          onChange={e => setByDocument(e.target.checked)} />} />
+        {list && "total" in list && Number(list.total) > 5000 &&
+          <Alert severity="info">{t("report.quantityLimit")}</Alert>}
+      </Box>}
       {loading ? <Box sx={{ p: 3 }}><PageProgress /></Box> : error || optionsError ? <Box sx={{ p: 3 }}><ErrorState action={<Button onClick={refresh} variant="outlined">{t("retry")}</Button>} message={t(error ?? "reportLoadFailed")} title={labelFor(t, tab)} /></Box> : !online ? <Box sx={{ p: 3 }}><Alert severity="warning">{t("report.offline")}</Alert></Box> : dashboard ? <DashboardView dashboard={dashboard} locale={locale} t={t} statusRows={statusRows} /> : <ReportTable tab={tab} data={reportRows} locale={locale} t={t} />}
       {list && "data" in list && <PageNav page={page} onChange={setPage} total={(list as List).total ?? reportRows.length} />}
     </SectionCard></Box>
@@ -218,6 +247,8 @@ function WarehouseSuppliers({ rows }: { rows: SupplierTotals[] }) {
 function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record<string, unknown>>; locale: string; t: (key: string, options?: Record<string, unknown>) => string }) {
   if (!data.length) return <Box sx={{ p: 3 }}><EmptyState message={t("report.emptyDescription")} title={t("report.empty")} /></Box>;
   const columns: Record<Exclude<TabKey, "dashboard">, string[]> = {
+    quantities: ["movement", "branchLabel", "sku", "itemName", "quantity", "unit", "supplierName",
+      "movementDate" in data[0] ? "movementDate" : "documents", "documentNumber"],
     requests: ["requestNumber", "branch", "creator", "currentStatus", "submittedAt", "approvedAt", "warehouseAvailableAt", "completedAt", "activeLineCount", "excludedLineCount", "activeBaseQuantity"],
     branches: ["branch", "requestCount", "completedCount", "pendingCount", "returnedCount", "rejectedCount", "completionRate", "totalActiveBaseQuantity", "averageEndToEndCompletionMinutes"],
     items: ["item", "requestCount", "activeLineCount", "requestedQuantityByUnit", "totalBaseQuantity", "branches"],
@@ -226,9 +257,11 @@ function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record
     approvals: ["decisionCounts", "byManager", "byBranch"],
     warehouse: ["counts", "averageWarehouseCycleMinutes", "branches", "items"],
   };
-  const rows = tab === "requests" || tab === "branches" || tab === "items" || tab === "suppliers" ? data : [Array.isArray(data) ? (data[0] ?? {}) : data];
+  const rows = tab === "requests" || tab === "branches" || tab === "items" || tab === "suppliers" || tab === "quantities" ? data : [Array.isArray(data) ? (data[0] ?? {}) : data];
   const headings = columns[tab as Exclude<TabKey, "dashboard">];
   const render = (key: string, value: unknown) => {
+    if (key === "movement") return t("report.movement." + asString(value));
+    if (key === "quantity") return <bdi>{asString(value)}</bdi>;
     if (key === "branch" && value && typeof value === "object") return `${(value as Branch).code} · ${branchName(value as Branch, locale)}`;
     if (key === "item" && value && typeof value === "object") return `${(value as { sku: string }).sku} · ${(value as { nameAr: string }).nameAr}`;
     if (key === "supplierSnapshot" && value && typeof value === "object") return `${(value as { code: string }).code} · ${(value as { name: string }).name}`;
@@ -257,7 +290,7 @@ function ReportTable({ tab, data, locale, t }: { tab: TabKey; data: Array<Record
     if (key === "currentStatus") return <Chip label={t(asString(value))} size="small" />;
     return asString(value);
   };
-  return <><DataGrid sx={{ maxHeight: 620, pt: 2 }}><Table aria-label={t(`report.${tab}`)} size="small" stickyHeader><TableHead><TableRow>{headings.map((heading) => <TableCell key={heading}>{t(`report.column.${heading}`, { defaultValue: heading })}</TableCell>)}</TableRow></TableHead><TableBody>{rows.map((row, index) => <TableRow hover key={String(row.id ?? row.requestNumber ?? index)}>{headings.map((heading) => <TableCell key={heading} sx={{ maxWidth: 280, verticalAlign: "top" }}>{render(heading, row[heading])}</TableCell>)}</TableRow>)}</TableBody></Table></DataGrid>
+  return <><DataGrid sx={{ maxHeight: 620, pt: 2 }}><Table aria-label={t(`report.${tab}`)} size="small" stickyHeader><TableHead><TableRow>{headings.map((heading) => <TableCell key={heading}>{t(`report.${tab === "quantities" ? "quantityColumns" : "column"}.${heading}`, { defaultValue: heading })}</TableCell>)}</TableRow></TableHead><TableBody>{rows.map((row, index) => <TableRow hover key={String(row.id ?? row.requestNumber ?? index)}>{headings.map((heading) => <TableCell key={heading} sx={{ maxWidth: 280, verticalAlign: "top" }}>{render(heading, row[heading])}</TableCell>)}</TableRow>)}</TableBody></Table></DataGrid>
     {tab === "warehouse" && Array.isArray(rows[0]?.suppliers) && <WarehouseSuppliers rows={rows[0].suppliers} />}
   </>;
 }

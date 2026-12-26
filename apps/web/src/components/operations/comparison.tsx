@@ -17,13 +17,17 @@ import {
 import { Icon } from "./icons";
 
 export const money = (x: number | null) =>
-  x == null ? "—" : x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  x == null ? "—" : x.toLocaleString("en-US", {
+    minimumFractionDigits: 2, maximumFractionDigits: x > 0 && x < 0.0001 ? 6 : 4,
+  });
 export const recent = (offers: Offer[]) =>
   offers.filter(o => o.last !== null).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))[0];
-export function Price({ offer: o, unit, factor = 1 }: { offer?: Offer; unit: string; factor?: number }) {
+export function Price({ offer: o, unit, factor = "1" }: { offer?: Offer; unit: string; factor?: string }) {
   const { t } = useText();
   if (o?.last == null) return <>—</>;
-  const price = qty(+o.last * factor);
+  // Older offline responses only contain the base price.
+  const converted = o.lastByFactor?.[factor];
+  const price = converted == null ? qty(+o.last * Number(factor)) : Number(converted);
   return (
     <Hint
       title={[
@@ -32,7 +36,7 @@ export function Price({ offer: o, unit, factor = 1 }: { offer?: Offer; unit: str
         t("سعر الوحدة", "Unit price", "قیمت") + " " + price + " " + t("ريال", "SAR", "ریال"),
         t("الكمية المشتراة", "Purchased", "خریدی مقدار") +
           " " +
-          (o.quantity ? qty(+o.quantity / factor) : "—") +
+          (o.quantity ? qty(+o.quantity / Number(factor)) : "—") +
           " / " +
           unit,
       ].join("\n")}
@@ -40,6 +44,15 @@ export function Price({ offer: o, unit, factor = 1 }: { offer?: Offer; unit: str
       <bdi>{money(price)}</bdi>
     </Hint>
   );
+}
+function MissingPrice({ excluded }: { excluded: NonNullable<Offer["excluded"]> }) {
+  const { t } = useText();
+  const reasons = [
+    excluded.unit > 0 && t("راجع تحويل الوحدة", "Check unit conversion", "اکائی کی تبدیلی دیکھیں"),
+    excluded.tax > 0 && t("راجع نوع الضريبة", "Check tax treatment", "ٹیکس کی قسم دیکھیں"),
+    excluded.invalid > 0 && t("راجع التاريخ والكمية والسعر", "Check date, quantity and price", "تاریخ، مقدار اور قیمت دیکھیں"),
+  ].filter(Boolean);
+  return <small>{reasons.join(" · ") || t("لا توجد عملية شراء مطابقة", "No matching purchase", "کوئی مماثل خریداری نہیں")}</small>;
 }
 type Props = {
   item: Item;
@@ -254,6 +267,7 @@ function Distribution({
               {o.date ? date(o.date) : ""}{" "}
               {o.id === item.defaultSupplierId ? t("· المورد الافتراضي", "· Default", "· طے شدہ") : ""}
             </small>
+            {o.last === null && o.excluded && <MissingPrice excluded={o.excluded} />}
           </label>
           <div>
             {o[basis] === null && o.reference !== null ? (

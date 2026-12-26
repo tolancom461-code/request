@@ -293,6 +293,11 @@ it("SP-03 bypasses inspection for a monthly order and never assumes an unknown b
   expect(archive.batches.find((b:Batch)=>b.id===ready.id)).toEqual(confirmed.batch);
   expect(confirmed.batch.sheets[0].number).toMatch(/^Pur-/);
   expect(confirmed.batch.sheets[0].snapshot[0].cost).toBe("4.25");
+  const quantity = await db.reportQuantitySummary.findMany({ where: { requestId: pending.id, kind: "issued" } });
+  expect(quantity).toHaveLength(1);
+  expect(quantity[0].quantity.toFixed()).toBe("45");
+  expect(quantity[0].supplierId).toBe(supplierId);
+  expect(await db.reportQuantitySummary.count({ where: { requestId: pending.id, kind: "received" } })).toBe(0);
   await call(warehouse,"/operations/issue",issue,409);
   const sheets = await db.warehouseSheet.findMany({where:{runId:ready.id}});
   expect(sheets).toHaveLength(1);

@@ -2,9 +2,13 @@ import { BadRequestException, ForbiddenException, Inject, Injectable } from "@ne
 import { Prisma, RequestLineStatus, RequestStatus } from "@prisma/client";
 import { Decimal } from "@prisma/client/runtime/library";
 import { PrismaService } from "./prisma.service.js";
+import { quantityReport } from "./quantity-report.js";
+import type { QuantityKind } from "./quantity-summaries.js";
 import { BranchScopeService, type BranchScope } from "./security.js";
 
 export type ReportInput = {
+  movement?: QuantityKind;
+  byDocument?: boolean;
   from: Date;
   to: Date;
   branchId?: string;
@@ -16,7 +20,7 @@ export type ReportInput = {
   direction: "asc" | "desc";
 };
 
-export type ExportReport = "requests" | "branches" | "items" | "suppliers" | "status-lifecycle" | "approvals" | "warehouse";
+export type ExportReport = "requests" | "branches" | "items" | "suppliers" | "status-lifecycle" | "approvals" | "warehouse" | "quantities";
 
 type Scope = BranchScope;
 type History = { requestId?: string; toStatus: RequestStatus; fromStatus?: RequestStatus | null; occurredAt: Date };
@@ -387,9 +391,17 @@ export class ReportsService {
     return { period: { from: input.from, to: input.to, basis: "sent_to_warehouse transition occurredAt" }, counts: eventCounts, averageWarehouseCycleMinutes: average(cycles), branches: [...branchTotals.entries()].map(([code, requestCount]) => ({ code, requestCount })), suppliers, items: [...itemTotals.values()].map((item) => ({ ...item, totalBaseQuantity: decimal(item.base), base: undefined })) };
   }
 
+  async quantities(userId: string, input: ReportInput) {
+    this.assertPeriod(input);
+    return quantityReport(this.prisma, await this.scopeFor(userId, input.branchId), input);
+  }
+
   async exportRows(userId: string, report: ExportReport, input: ReportInput) {
     let rows: Array<Record<string, string | number | null>>;
-    if (report === "requests") {
+    if (report === "quantities") {
+      const source = await this.quantities(userId, { ...input, page: 1, pageSize: 5001 });
+      rows = source.data;
+    } else if (report === "requests") {
       const source = await this.requests(userId, { ...input, page: 1, pageSize: 5_000 });
       if (source.total > source.data.length) throw new BadRequestException("The export exceeds the 5,000-row operational limit.");
       rows = source.data.map((row) => ({ requestNumber: row.requestNumber, branchCode: row.branch.code, creator: row.creator.username, currentStatus: row.currentStatus, submittedAt: row.submittedAt?.toISOString() ?? "", approvedAt: row.approvedAt?.toISOString() ?? "", warehouseAvailableAt: row.warehouseAvailableAt?.toISOString() ?? "", activeLineCount: row.activeLineCount, excludedLineCount: row.excludedLineCount, activeBaseQuantity: row.activeBaseQuantity }));

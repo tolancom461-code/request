@@ -36,6 +36,8 @@ export type Offer = {
   name: string;
   last: string | null;
   average: string | null;
+  lastByFactor?: Record<string, string>;
+  excluded?: { unit: number; tax: number; invalid: number };
   reference: string | null;
   date: string | null;
   quantity: string | null;

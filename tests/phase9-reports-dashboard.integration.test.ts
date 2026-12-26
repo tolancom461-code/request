@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { createApplication } from "../apps/api/src/main.js";
 import { secureMysqlUrl } from "../apps/api/src/config.js";
+import { checkQuantityBatch } from "../apps/api/src/quantity-summaries.js";
 
 const prisma = new PrismaClient({ datasources: { db: { url: secureMysqlUrl(process.env.DATABASE_URL ?? "") } } });
 const password = "phase9-test-password";
@@ -137,6 +138,99 @@ beforeAll(async () => {
 });
 
 afterAll(async () => { await cleanup(); await app?.close(); await prisma.$disconnect(); });
+
+describe("Quantity summaries", () => {
+  // Keep the two HTTP suites independent under the normal per-IP request limit.
+  afterAll(async () => {
+    await app.close();
+    app = await createApplication();
+    await app.listen(0, "127.0.0.1");
+  });
+  it("DB-007 separates submission from approval and limits quantity pages and exports to the branch", async () => {
+    const own = await submit(employee, branchId, branchItemId);
+    const other = await submit(otherEmployee, otherBranchId, otherBranchItemId);
+    const read = (path: string) => request(app.getHttpServer()).get(url(path)).set("Cookie", manager.cookie);
+    const { requestNumber } = await prisma.requestRecord.findUniqueOrThrow({ where: { id: own.id } });
+    const filter = "search=" + encodeURIComponent(requestNumber);
+    await prisma.requestItem.updateMany({ where: { requestId: own.id }, data: { requestedQuantity: 5, baseQuantitySnapshot: 10 } });
+    await progressToCompleted(own);
+    await prisma.$transaction(async tx => {
+      expect((await checkQuantityBatch(tx, "requested", [own.id], false)).matched).toBe(true);
+      await tx.reportQuantitySummary.deleteMany({ where: { requestId: own.id, kind: "requested" } });
+      expect((await checkQuantityBatch(tx, "requested", [own.id], true)).missing).toBe(1);
+      expect((await checkQuantityBatch(tx, "requested", [own.id], true)).missing).toBe(0);
+      expect((await checkQuantityBatch(tx, "approved", [own.id], false)).matched).toBe(true);
+    });
+    const page = await read("/reports/quantities?" + filter + "&pageSize=1");
+    expect(page.status).toBe(200);
+    expect(page.body.total).toBe(2);
+    expect(page.body.data).toHaveLength(1);
+    const second = await read("/reports/quantities?" + filter + "&page=2&pageSize=1");
+    expect([...page.body.data, ...second.body.data]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ movement: "requested", quantity: "3", documents: 1, documentNumber: requestNumber }),
+      expect.objectContaining({ movement: "approved", quantity: "5", documents: 1, documentNumber: requestNumber }),
+    ]));
+    expect((await read("/reports/quantities?" + filter + "&movement=approved&status=completed")).body.total).toBe(1);
+    expect((await read("/reports/quantities?branchId=" + otherBranchId)).status).toBe(403);
+    const forbidden = await prisma.requestRecord.findUniqueOrThrow({ where: { id: other.id } });
+    expect((await read("/reports/quantities?search=" + forbidden.requestNumber)).body.total).toBe(0);
+    const csv = await read("/reports/export?report=quantities&movement=requested&" + filter);
+    expect(csv.status).toBe(200);
+    expect(csv.text).toContain(requestNumber);
+    expect(csv.text).not.toContain(forbidden.requestNumber);
+    expect(csv.text).not.toContain('"approved"');
+    expect((await request(app.getHttpServer()).get(url("/reports/quantities")).set("Cookie", employee.cookie)).status).toBe(403);
+  });
+  it("DB-007 rolls back differences, filters quotes, and scopes transfer quantities by verified branch identity", async () => {
+    const key = randomUUID().replaceAll("-", "");
+    const source = await prisma.historicalEntity.create({ data: { sourceKey: key, kind: "branch", name: key } });
+    const audit = await prisma.auditLog.create({ data: { entityType: "historical_branch_activation", actorType: "system",
+      action: "history.branches_activation_prepared", entityId: source.id,
+      afterData: { branches: [{ branchId, sourceIdentity: key }] } } });
+    const ids: string[] = [];
+    try {
+      for (const [index, kind] of ["transfer", "purchase", "purchase"].entries()) {
+        const doc = await prisma.historicalDocument.create({ data: { kind, number: key + index, contentHash: key,
+          documentDate: new Date("2026-01-01"), sourceStatus: index === 2 ? "عرض سعر" : "أمر شراء",
+          ...(index === 0 ? { branchId: source.id } : { supplierId: source.id }),
+          lines: { create: ["kg", "kg", "box"].map((sourceUnit, position) => ({
+            position, sourceRow: position + 1, sourceCode: "123", sourceName: "test", sourceUnit,
+            quantity: "0.125", issues: [], sourceData: {},
+          })) },
+        } });
+        ids.push(doc.id);
+      }
+      await prisma.$transaction(async tx => {
+        expect((await checkQuantityBatch(tx, "transfer", [ids[0]], true)).rows).toBe(2);
+        expect((await checkQuantityBatch(tx, "imported", ids.slice(1), true)).rows).toBe(2);
+      });
+      await expect(prisma.$transaction(async tx => {
+        await tx.reportQuantitySummary.updateMany({ where: { historyId: ids[0] }, data: { quantity: "100" } });
+        await checkQuantityBatch(tx, "transfer", [ids[0]], true);
+      })).rejects.toThrow(/discrepancy/);
+      const read = async (account: Login, detail = false) => {
+        const res = await request(app.getHttpServer()).get(url("/reports/quantities?search=" + key
+          + "&from=2025-12-31T21:00:00.000Z&to=2026-01-01T20:59:59.999Z"
+          + (detail ? "&byDocument=1" : ""))).set("Cookie", account.cookie);
+        expect(res.status).toBe(200);
+        return res.body;
+      };
+      expect((await read(otherManager)).total).toBe(0);
+      expect((await read(manager)).data).toEqual(expect.arrayContaining([
+        expect.objectContaining({ movement: "transfer", unit: "kg", quantity: "0.25" }),
+        expect.objectContaining({ movement: "transfer", unit: "box", quantity: "0.125" }),
+      ]));
+      expect((await read(manager)).total).toBe(2);
+      expect((await read(manager, true)).data[0]).toMatchObject({ documentNumber: key + "0", movementDate: "2026-01-01" });
+      expect((await read(admin)).total).toBe(4);
+    } finally {
+      await prisma.historicalDocumentLine.deleteMany({ where: { documentId: { in: ids } } });
+      await prisma.historicalDocument.deleteMany({ where: { id: { in: ids } } });
+      await prisma.auditLog.delete({ where: { id: audit.id } });
+      await prisma.historicalEntity.delete({ where: { id: source.id } });
+    }
+  });
+});
 
 describe("Phase 9 reports and dashboards", () => {
   it("TC-P9-01 enforces authentication, report permissions, and server-side branch scope", async () => {
@@ -280,6 +374,8 @@ describe("Phase 9 reports and dashboards", () => {
     expect(changed.status).toBe(200);
     const resubmitted = await request(app.getHttpServer()).post(url(`/requisitions/${pending.id}/resubmit`)).set(headers(employee)).send({ expectedRowVersion: changed.body.rowVersion });
     expect(resubmitted.status).toBe(201);
+    const latest = await prisma.reportQuantitySummary.findMany({ where: { requestId: pending.id, kind: "requested" } });
+    expect(latest.map(row => row.quantity.toFixed())).toEqual(["4"]);
     const approved = await request(app.getHttpServer()).post(url(`/manager/requests/${pending.id}/approve`)).set(headers(approvingManager)).send({ expectedRowVersion: resubmitted.body.rowVersion });
     expect(approved.status).toBe(201);
     expect(approved.body.status).toBe(RequestStatus.sent_to_warehouse);

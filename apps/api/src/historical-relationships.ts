@@ -65,7 +65,7 @@ function date(value: Date | string | null): string | null {
   return typeof value === "string" ? value.slice(0, 10) : value.toISOString().slice(0, 10);
 }
 
-const isMainWarehouse = (name: string) => ["المخزن الرئيسى", "المخزن الرئيسي"].includes(name.toLowerCase());
+export const isMainWarehouse = (name: string) => ["المخزن الرئيسى", "المخزن الرئيسي"].includes(name.toLowerCase());
 
 /** Build historical evidence only. It never chooses a default supplier or enables a POS item. */
 export function buildHistoricalRelationships(

@@ -65,6 +65,22 @@ node node_modules/tsx/dist/cli.mjs scripts/purchase-price-summaries.ts --verify 
 
 كل دفعة تضم حتى 150 بطاقة. يقفل البناء صفوفها بترتيب المعرّف ويطابق ما كُتب داخل المعاملة. عند الخطأ تتراجع الدفعة المتأثرة، وتبقى الدفعات الناجحة. أعد التشغيل بعد استقرار الاستيراد إذا تغيّر إصدار التاريخ. تأكد من خروج الأداة بنجاح و`mismatches = 0`. يقيس `priced` الروابط ذات حركة صالحة، ويعدّ `missingBase` الروابط التي تفتقد وحدة أساس، وقد تخص عدة روابط الصنف نفسه. لا يقيس التحقق صحة المستند الورقي أو صحة إدخال المصدر يدويًا. راجع [قواعد القراءة](ARCHITECTURE_AR.md#أسعار-المستودع--db-004) و[اختبارات المطابقة](../tests/price-summaries.integration.test.ts).
 
+## ملخصات الكميات · DB-007
+
+ينشئ [الترحيل](../prisma/migrations/20261226110000_quantity_summaries/migration.sql) جدول `report_quantity_summaries`. المفتاح يجمع نوع الحركة ومعرّف المستند وترتيب المجموعة داخله. ترتبط صفوفه بمصادرها عبر خمسة مفاتيح أجنبية للطلب أو قائمة المستودع أو الإيصال أو القيد الافتتاحي أو المستند التاريخي. يؤدي حذف الأصل إلى حذف صفوف الملخص التابعة له فقط. تحافظ فهارس الفترة والفرع والنوع وفهارس العلاقات على مسارات الاستعلام. معرّفات الأصناف والموردين قد تكون تشغيلية أو تاريخية حسب النوع، وتُحفظ تسميتها ووحدة الحركة دون إنشاء بطاقات جديدة.
+
+### إجراء التهيئة والتحقق
+
+شغّل [أداة الكميات](../scripts/quantity-summaries.ts) من جذر المشروع باتصال مشفّر. المعاينة تقرأ المصادر فقط وتعمل قبل الترحيل. يلزم تطبيق الترحيل وتوليد Prisma Client قبل التعبئة. عند نشر النسخة الجديدة أعد التعبئة والمطابقة بعد توقف الكتّاب القدامى لتغطية أي مستندات ظهرت أثناء الانتقال.
+
+```powershell
+node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --preview REQUEST
+node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --apply REQUEST
+node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUEST
+```
+
+تضيف التعبئة المستندات المفقودة فقط، حتى 80 مستندًا لكل معاملة. تحجز صفوف الطلبات المعنية أثناء بنائها. عند اختلاف صف موجود تتراجع الدفعة دون إعادة كتابة المصدر أو تصحيح الفرق تلقائيًا. افحص تغيّر الأسماء والوحدات والروابط قبل أي تصحيح. يمكن إعادة المحاولة دون مضاعفة الكميات. التحقق للقراءة فقط. راجع `discrepancies` و`missing` و`withoutRows` لكل نوع. قد يُستبعد مستند تاريخي بكامله مثل عرض سعر، أو تحويل إلى المستودع نفسه. يستدعي غياب صفوف طلب مقدّم فحص نسخة التقديم. يظل التقرير معتمدًا على البيانات المبنية إلى أن تُستكمل التعبئة. راجع [آلية الحساب](ARCHITECTURE_AR.md) و[التحقق](TESTS_AR.md).
+
 ## صيانة القاموس
 
 حدّث شرح المسار هنا مع أي تغيير دلالي. يُولّد التفصيل أدناه من تعريفات المشروع وملفات الترحيل. العمود الأول يحمل الاسم الفعلي، ويليه اسم حقل Prisma ونوعه. تشير `?` إلى قبول قيمة فارغة، و`@id` إلى مفتاح رئيسي و`@unique` إلى قيد فريد. تظهر القيود المركبة والفهارس بأسماء حقول النموذج. يعرض بند العلاقة المفتاح في جهة التخزين، مع الحقول المرجعية وسياسة الحذف المصرّح بها.
@@ -72,7 +88,7 @@ node node_modules/tsx/dist/cli.mjs scripts/purchase-price-summaries.ts --verify 
 <!-- schema:start -->
 ## تفصيل المخطط
 
-37 جدولًا · 292 عمودًا · 64 علاقة · 7 مجموعات قيم · 16 ترحيلًا في المشروع
+38 جدولًا · 311 عمودًا · 69 علاقة · 7 مجموعات قيم · 17 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -92,6 +108,7 @@ node node_modules/tsx/dist/cli.mjs scripts/purchase-price-summaries.ts --verify 
 - [20261221120000_smart_purchasing_foundation](../prisma/migrations/20261221120000_smart_purchasing_foundation/migration.sql)
 - [20261222120000_tidb_read_indexes](../prisma/migrations/20261222120000_tidb_read_indexes/migration.sql)
 - [20261222160000_purchase_price_summaries](../prisma/migrations/20261222160000_purchase_price_summaries/migration.sql)
+- [20261226110000_quantity_summaries](../prisma/migrations/20261226110000_quantity_summaries/migration.sql)
 
 ### القيم المتاحة
 
@@ -699,6 +716,38 @@ node node_modules/tsx/dist/cli.mjs scripts/purchase-price-summaries.ts --verify 
 - `supplier` ← `historical_entities` · `@relation("HistoricalSupplier", fields: [supplierId], references: [id], onDelete: Restrict)`
 - `branch` ← `historical_entities` · `@relation("HistoricalBranch", fields: [branchId], references: [id], onDelete: Restrict)`
 - `warehouse` ← `historical_entities` · `@relation("HistoricalWarehouse", fields: [warehouseId], references: [id], onDelete: Restrict)`
+
+### report_quantity_summaries · ReportQuantitySummary
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `kind` | `kind` | `String` | `@db.VarChar(16)` |
+| `document_id` | `documentId` | `String` | `@db.Char(36)` |
+| `position` | `position` | `Int` | — |
+| `occurred_at` | `occurredAt` | `DateTime` | `@db.DateTime(3)` |
+| `number` | `number` | `String` | `@db.VarChar(200)` |
+| `branch_id` | `branchId` | `String?` | `@db.Char(36)` |
+| `source_branch` | `sourceBranch` | `String?` | `@db.VarChar(500)` |
+| `supplier_id` | `supplierId` | `String?` | `@db.Char(36)` |
+| `supplier` | `supplier` | `String?` | `@db.VarChar(500)` |
+| `item_id` | `itemId` | `String?` | `@db.Char(36)` |
+| `sku` | `sku` | `String?` | `@db.VarChar(250)` |
+| `name` | `name` | `String` | `@db.VarChar(500)` |
+| `unit` | `unit` | `String` | `@db.VarChar(250)` |
+| `quantity` | `quantity` | `Decimal` | `@db.Decimal(48, 12)` |
+| `request_id` | `requestId` | `String?` | `@db.Char(36)` |
+| `sheet_id` | `sheetId` | `String?` | `@db.Char(36)` |
+| `receipt_id` | `receiptId` | `String?` | `@db.Char(36)` |
+| `opening_id` | `openingId` | `String?` | `@db.Char(36)` |
+| `history_id` | `historyId` | `String?` | `@db.Char(36)` |
+
+`@@id([kind, documentId, position])` · `@@index([branchId, occurredAt], map: "qty_branch_id_occurred_at_idx")` · `@@index([kind, occurredAt], map: "qty_kind_occurred_at_idx")` · `@@index([occurredAt], map: "qty_occurred_at_idx")` · `@@index([requestId], map: "qty_request_id_idx")` · `@@index([sheetId], map: "qty_sheet_id_idx")` · `@@index([receiptId], map: "qty_receipt_id_idx")` · `@@index([openingId], map: "qty_opening_id_idx")` · `@@index([historyId], map: "qty_history_id_idx")`
+
+- `request` ← `requests` · `@relation(fields: [requestId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_request_fkey")`
+- `sheet` ← `warehouse_sheets` · `@relation(fields: [sheetId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_sheet_fkey")`
+- `receipt` ← `purchase_receipts` · `@relation(fields: [receiptId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_receipt_fkey")`
+- `opening` ← `opening_purchases` · `@relation(fields: [openingId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_opening_fkey")`
+- `history` ← `historical_documents` · `@relation(fields: [historyId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "qty_history_fkey")`
 
 ### historical_document_lines · HistoricalDocumentLine
 
