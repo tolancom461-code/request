@@ -24,6 +24,7 @@ import {
 } from "./invoice-engine.js";
 import { AccessService } from "./security.js";
 import { checkHistory, historySelection } from "./invoice-history.js";
+import { evaluateSample } from "./invoice-evaluation.js";
 
 const json = (x: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(x));
 const collision = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
@@ -49,7 +50,7 @@ export class InvoiceService {
     @Inject(InvoiceSource) readonly source: InvoiceSource,
     @Inject(AccessService) private access: AccessService
   ) {}
-  async create(files: Upload[], creatorId: string) {
+  async create(files: Upload[], creatorId: string, sample = false) {
     const fingerprint = digest(files.map(f => f.digest).join("."));
     const existing = () =>
       this.db.invoice.findUnique({ where: { fingerprint }, select: { id: true, number: true } });
@@ -67,7 +68,14 @@ export class InvoiceService {
             fingerprint,
             status: "received",
             files: { create: saved },
-            versions: { create: { version: 1, actorId: creatorId, kind: "received", payload: { fingerprint } } },
+            versions: {
+              create: {
+                version: 1,
+                actorId: creatorId,
+                kind: sample ? "sample" : "received",
+                payload: { fingerprint },
+              },
+            },
           },
           select: { number: true, id: true },
         });
@@ -85,7 +93,7 @@ export class InvoiceService {
     v: number,
     actorId: string,
     input: Raw | Draft,
-    action: "import" | "process" | "draft" | "review",
+    action: "import" | "process" | "draft" | "review" | "propose",
     job?: { id: string; attempt: number; usage: Prisma.InputJsonObject }
   ) {
     // Commit the source before matching. A catalog failure must never require a second paid read.
@@ -128,7 +136,8 @@ export class InvoiceService {
       });
       v++;
     }
-    const manual = action === "draft" || action === "review";
+    const proposing = action === "propose";
+    const manual = action === "draft" || action === "review" || proposing;
     const review = action === "review";
     return this.db
       .$transaction(
@@ -179,7 +188,8 @@ export class InvoiceService {
             : null;
           if (
             d.history &&
-            (!historical || (await tx.invoice.count({ where: { historicalId: historical.id, id: { not: id } } })))
+            (!historical ||
+              (await tx.invoice.count({ where: { historicalId: historical.id, id: { not: id } } })))
           ) {
             d.errors.push("history");
             d.valid = false;
@@ -220,6 +230,52 @@ export class InvoiceService {
             d.valid = false;
           }
           if (review && !d.valid) throw new BadRequestException("Review required");
+          // Proposals are scoped to an immutable saved draft. Never train on a
+          // new automatic choice that appeared between saving and submitting.
+          const proposed = d.items.flatMap((l, i) => (l.propose ? [i + 1] : []));
+          const sample =
+            (review || proposing || proposed.length || d.proposeSupplier) &&
+            (await tx.invoiceRevision.findFirst({
+              where: { invoiceId: id, version: 1, kind: "sample" },
+              select: { version: true },
+            }));
+          if (sample && (proposing || proposed.length || d.proposeSupplier))
+            throw new BadRequestException("Evaluation samples cannot train the matcher");
+          const evaluation = review && sample ? await evaluateSample(tx, id, d) : undefined;
+          if (proposing) {
+            const saved = input as Draft;
+            if (
+              (!d.proposeSupplier && !proposed.length) ||
+              duplicate ||
+              !d.date ||
+              !d.supplierId ||
+              d.supplierId !== saved.supplierId ||
+              !d.supplier?.trim() ||
+              d.errors.some(e => ["supplierConflict", "aliasConflict", "history"].includes(e)) ||
+              proposed.some(n => {
+                const l = d.items[n - 1],
+                  old = saved.items[n - 1];
+                return (
+                  !old.confirmed ||
+                  !l.confirmed ||
+                  !l.itemId ||
+                  !l.baseId ||
+                  l.itemId !== old.itemId ||
+                  !l.factor ||
+                  l.factor !== old.factor ||
+                  !!historyIssues[n - 1] ||
+                  l.calc.problems.some(e => ["item", "unit", "factor", "conflict", "confirm"].includes(e))
+                );
+              })
+            )
+              throw new BadRequestException("Check saved proposal identity, date and units");
+          }
+          const learn = review || proposing;
+          const sellerProposal = d.proposeSupplier;
+          if (proposing) {
+            d.proposeSupplier = false;
+            for (const l of d.items) l.propose = false;
+          }
           const status = review ? "reviewed" : duplicate ? "duplicate" : d.valid ? "draft" : "attention";
           await tx.invoice.update({
             where: { id },
@@ -237,6 +293,8 @@ export class InvoiceService {
           });
           await rev(review ? "reviewed_json" : manual ? "draft" : "processed_json", {
             ...d,
+            ...(evaluation ? { evaluation } : {}),
+            ...(proposing ? { submittedRules: { supplier: sellerProposal, positions: proposed } } : {}),
             historyEvidence: historical,
             historyIssues,
             duplicate: duplicate?.number ?? null,
@@ -300,47 +358,77 @@ export class InvoiceService {
               detail: json(l),
             })),
           });
-          if (review && d.proposeSupplier) {
-            await tx.invoiceSupplierRule.create({
-              data: {
-                invoiceId: id,
-                version,
-                supplierId: d.supplierId!,
-                effective: new Date(d.date!),
-                matchKey: supplierRuleKey(d),
-                source: json({ supplier: d.supplier, supplierCode: d.supplierCode, taxNumber: d.taxNumber }),
-              },
+          if (learn && sellerProposal) {
+            const matchKey = supplierRuleKey(d);
+            const prior = await tx.invoiceSupplierRule.findFirst({
+              where: { matchKey, status: { in: ["pending", "approved"] } },
             });
+            if (prior && prior.supplierId !== d.supplierId)
+              throw new ConflictException("Supplier rule conflict");
+            if (!prior)
+              await tx.invoiceSupplierRule.create({
+                data: {
+                  invoiceId: id,
+                  version,
+                  supplierId: d.supplierId!,
+                  effective: new Date(d.date!),
+                  matchKey,
+                  source: json({
+                    supplier: d.supplier,
+                    supplierCode: d.supplierCode,
+                    taxNumber: d.taxNumber,
+                  }),
+                },
+              });
           }
-          if (review)
-            for (const [i, l] of d.items.entries())
-              if (l.propose) {
-                await tx.invoiceRule.create({
-                  data: {
-                    invoiceId: id,
-                    version,
-                    position: i + 1,
-                    supplierId: d.supplierId!,
-                    itemId: l.itemId!,
-                    baseUnitId: l.baseId!,
-                    factor: l.factor!,
-                    matchKey: ruleKey(l),
-                    source: json({
-                      history: historical?.number ?? null,
-                      historyPositions: l.historyPositions,
-                      historyNote: l.historyNote,
-                      page: l.page,
-                      name: l.name,
-                      barcode: l.barcode || l.additionalBarcodes?.[0] || null,
-                      pack: l.pack,
-                      brand: l.brand,
-                      code: l.code,
-                      unit: l.unit,
-                    }),
-                    effective: new Date(d.date!),
-                  },
-                });
+          if (learn && proposed.length) {
+            const existing = await tx.invoiceRule.findMany({
+              where: {
+                supplierId: d.supplierId!,
+                status: { in: ["pending", "approved"] },
+                matchKey: { in: proposed.map(n => ruleKey(d.items[n - 1])) },
+                effective: { lte: new Date(d.date!) },
+              },
+              orderBy: { effective: "desc" },
+            });
+            for (const position of proposed) {
+              const l = d.items[position - 1];
+              const matchKey = ruleKey(l);
+              const prior = existing.find(r => r.matchKey === matchKey);
+              if (prior) {
+                if (prior.itemId === l.itemId && prior.baseUnitId === l.baseId && prior.factor.eq(l.factor!))
+                  continue;
+                if (prior.status === "pending" || +prior.effective === +new Date(d.date!))
+                  throw new ConflictException("Item rule conflict");
               }
+              const created = await tx.invoiceRule.create({
+                data: {
+                  invoiceId: id,
+                  version,
+                  position,
+                  supplierId: d.supplierId!,
+                  itemId: l.itemId!,
+                  baseUnitId: l.baseId!,
+                  factor: l.factor!,
+                  matchKey,
+                  source: json({
+                    history: historical?.number ?? null,
+                    historyPositions: l.historyPositions,
+                    historyNote: l.historyNote,
+                    page: l.page,
+                    name: l.name,
+                    barcode: l.barcode || l.additionalBarcodes?.[0] || null,
+                    pack: l.pack,
+                    brand: l.brand,
+                    code: l.code,
+                    unit: l.unit,
+                  }),
+                  effective: new Date(d.date!),
+                },
+              });
+              existing.unshift(created);
+            }
+          }
           return { id, version, status };
         },
         { timeout: 30000 }
@@ -354,9 +442,17 @@ export class InvoiceService {
     id: string,
     v: number,
     user: string,
-    action: "import" | "process" | "draft" | "review" | "read",
+    action: "import" | "process" | "draft" | "review" | "read" | "propose",
     body: unknown
   ) {
+    if (action === "propose") {
+      const saved = await this.db.invoiceRevision.findUnique({
+        where: { invoiceId_version: { invoiceId: id, version: v } },
+        select: { kind: true, payload: true },
+      });
+      if (saved?.kind !== "draft") throw new ConflictException("Save draft first");
+      return this.save(id, v, user, draftSchema.parse(saved.payload), action);
+    }
     if (action === "read") {
       const config = invoiceSettings();
       if (!config.enabled) throw new ServiceUnavailableException("Reader disabled");
@@ -388,7 +484,13 @@ export class InvoiceService {
       if (!r) throw new NotFoundException();
       return this.save(id, v, user, rawSchema.parse(r.payload), action);
     }
-    return this.save(id, v, user, action === "import" ? rawSchema.parse(body) : draftSchema.parse(body), action);
+    return this.save(
+      id,
+      v,
+      user,
+      action === "import" ? rawSchema.parse(body) : draftSchema.parse(body),
+      action
+    );
   }
   private timer?: NodeJS.Timeout;
   private busy = false;
@@ -420,7 +522,10 @@ export class InvoiceService {
         if (job.state === "running") throw Error("unknown");
         if (!(await this.access.forUser(actorId)).permissions.includes("invoice.workspace"))
           throw Error("access");
-        const files = await this.db.invoiceFile.findMany({ where: { invoiceId }, orderBy: { position: "asc" } });
+        const files = await this.db.invoiceFile.findMany({
+          where: { invoiceId },
+          orderBy: { position: "asc" },
+        });
         const { raw, usage } = await this.source.extract(files, job.readerModel);
         await this.save(invoiceId, version, actorId, raw, "import", { id: job.id, attempt, usage });
       } catch (e) {

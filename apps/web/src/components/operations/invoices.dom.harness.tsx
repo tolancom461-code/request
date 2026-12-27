@@ -85,9 +85,112 @@ it("opens inbox and a reviewed invoice, navigates its lines and locks writes", a
   expect(screen.getByText("72 حبة")).toBeTruthy();
   await screen.findByText("ثان");
   fireEvent.click(screen.getByText("ثان"));
-  await waitFor(() => expect((screen.getByLabelText("اسم الصنف بالأصل") as HTMLInputElement).value).toBe("ثان"));
+  await waitFor(() =>
+    expect((screen.getByLabelText("اسم الصنف بالأصل") as HTMLInputElement).value).toBe("ثان")
+  );
   expect((screen.getByText("حفظ مسودة") as HTMLButtonElement).disabled).toBe(true);
   expect((screen.getByText("إتمام المراجعة") as HTMLButtonElement).disabled).toBe(true);
+});
+it("previews raw matches without overwriting corrections and submits only saved proposals", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = {
+    id: "doc",
+    number: "Inv-preview",
+    version: 4,
+    status: "attention",
+    jobs: [],
+    files: [{ id: "file", name: "test.pdf", mime: "application/pdf", pages: 1 }],
+    versions: [
+      { version: 4, kind: "draft", actor: { username: "test" } },
+      { version: 2, kind: "raw_json", actor: { username: "test" } },
+    ],
+    draft: {
+      date: "2026-01-01",
+      supplierId: "a",
+      supplier: "مصدر",
+      romSupplier: "محفوظ",
+      proposeSupplier: true,
+      items: [{ name: "تصحيح", alternatives: [], calc: { problems: ["unit"] } }],
+      errors: ["pageUnknown"],
+      totals: {},
+      valid: false,
+    },
+  };
+  const posted: unknown[] = [];
+  vi.mocked(workspaceFetch).mockImplementation(async (path, options) => {
+    if (path.endsWith("/csrf")) return Response.json({ csrfToken: "test" });
+    if (path.endsWith("/preview?version=4"))
+      return Response.json({
+        rawVersion: 2,
+        supplier: "نتيجة تجريبية",
+        items: [{ name: "أصل", conversion: false }],
+      });
+    if (options?.method === "POST") {
+      posted.push(JSON.parse(String(options.body)));
+      doc.draft.proposeSupplier = false;
+      return Response.json({});
+    }
+    return Response.json(
+      path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc
+    );
+  });
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("Inv-preview"));
+  fireEvent.click(await screen.findByText("اختبار المطابقة دون حفظ"));
+  await screen.findByText("نتيجة تجريبية");
+  expect(posted).toEqual([]);
+  expect((screen.getByLabelText("اسم الصنف بالأصل") as HTMLInputElement).value).toBe("تصحيح");
+  expect((screen.getByText("إتمام المراجعة") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByText(/إرسال مقترحات التعلّم/));
+  await screen.findByText(/ما زالت الفاتورة مفتوحة/);
+  expect(posted).toEqual([{ action: "propose", version: 4 }]);
+  expect(screen.queryByText("نتيجة تجريبية")).toBeNull();
+  expect(screen.queryByText(/إرسال مقترحات التعلّم/)).toBeNull();
+});
+it("keeps evaluation samples out of training and shows coverage separately from precision", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = {
+    id: "eval",
+    number: "Inv-eval",
+    status: "attention",
+    version: 3,
+    jobs: [],
+    files: [{ id: "file", name: "test.pdf", mime: "application/pdf", pages: 1 }],
+    versions: [{ kind: "sample", version: 1, actor: { username: "test" } }],
+    draft: {
+      supplier: "اسم",
+      supplierId: "s",
+      items: [{ name: "صنف", itemId: "i", calc: { problems: [] }, alternatives: [] }],
+      totals: {},
+      errors: [],
+    },
+  };
+  vi.mocked(workspaceFetch).mockImplementation(async path =>
+    Response.json(
+      path.endsWith("/evaluation?page=1")
+        ? {
+            total: 1,
+            rows: [
+              {
+                id: "eval",
+                number: "Inv-eval",
+                evaluation: { model: null, supplier: true, correct: 1, proposals: 2, lines: 3 },
+              },
+            ],
+          }
+        : path.includes("?")
+          ? { settings: { enabled: false }, rows: [], counts: [] }
+          : doc
+    )
+  );
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("نتائج عينة القياس"));
+  await screen.findAllByText(/50.0%/);
+  expect(screen.getAllByText(/66.7%/).length).toBe(2);
+  fireEvent.click(screen.getByText("Inv-eval"));
+  await screen.findByText(/عينة قياس · التعلّم معطل/);
+  expect(screen.queryByText("اقتراح اسم المورد للتعلّم")).toBeNull();
+  expect(screen.queryByText("اقتراح قاعدة للمستقبل")).toBeNull();
 });
 it("allows rematching persisted raw input when the matching step has not finished", async () => {
   await i18n.changeLanguage("ar");
@@ -238,7 +341,9 @@ it("names DeepSeek in the confirmation and never posts when cancelled", async ()
     .mockClear()
     .mockImplementation(async path =>
       Response.json(
-        path.includes("?") ? { settings: { enabled: true, provider: "DeepSeek" }, rows: [doc], counts: [] } : doc
+        path.includes("?")
+          ? { settings: { enabled: true, provider: "DeepSeek" }, rows: [doc], counts: [] }
+          : doc
       )
     );
   const prompt = vi.spyOn(window, "confirm").mockReturnValue(false);
@@ -291,7 +396,9 @@ it("shows only a conditional quantity hint and keeps local edits on a version co
       posts++;
       return Response.json({}, { status: 409 });
     }
-    return Response.json(path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc);
+    return Response.json(
+      path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc
+    );
   });
   render(<InvoicePage live />);
   fireEvent.click(await screen.findByText("Inv-conflict"));

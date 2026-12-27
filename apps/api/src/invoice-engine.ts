@@ -867,6 +867,8 @@ export async function processInvoice(
     return {
       ...l,
       ...m,
+      evidence: useManual && (choice.itemId !== m.itemId || choice.factor !== m.factor)
+        ? "savedChoice" : m.evidence,
       confirmed: !!item && (useManual ? typed.items[i].confirmed === true : !!m.factor),
       propose: manual && typed.items[i].propose === true,
       historyPositions: manual ? (typed.items[i].historyPositions ?? []) : [],

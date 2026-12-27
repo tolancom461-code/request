@@ -573,11 +573,11 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
   const bytes = Buffer.from(await doc.save());
   const entry = "data_entry";
   expect(process.env.ROM_INVOICE_BUCKET).toBeFalsy();
-  const upload = async (b: Buffer) => {
+  const upload = async (b: Buffer, sample = false) => {
     const boundary = "rom" + tag;
     return app.inject({
       method: "POST",
-      url: prefix + "/invoices",
+      url: prefix + "/invoices" + (sample ? "?sample=1" : ""),
       headers: { ...sessions[entry].headers, "content-type": "multipart/form-data; boundary=" + boundary },
       remoteAddress: sessions[entry].ip,
       payload: Buffer.concat([
@@ -637,6 +637,73 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
       },
     ],
   };
+  // A valid mapping should be learnable even when another line is incomplete.
+  const partialFile = await PDFDocument.create();
+  partialFile.addPage([401, 602]);
+  const trainingId = (await upload(Buffer.from(await partialFile.save()))).json().id;
+  const trainingPath = "/invoices/" + trainingId;
+  const printed = {
+    ...raw, reference: tag + "-training", supplier: "مصدر للتدريب " + tag, supplierCode: null,
+    items: [
+      { ...raw.items[0], name: "صندوق تدريبي " + tag, page: 1 },
+      { ...raw.items[0], name: "بند ناقص", unit: null, page: 1 },
+    ],
+  };
+  await call(entry, trainingPath, { action: "import", version: 1, data: printed });
+  const mapped = {
+    ...(await call(entry, trainingPath)).draft, supplierId, proposeSupplier: true,
+    items: [
+      { ...printed.items[0], itemId: milk.itemId, factor: "24", confirmed: true, propose: true },
+      { ...printed.items[1], itemId: null, factor: null },
+    ],
+  };
+  await call(entry, trainingPath, { action: "draft", version: 3,
+    data: { ...mapped, items: [{ ...mapped.items[0], confirmed: false }, mapped.items[1]] } });
+  await call(entry, trainingPath, { action: "propose", version: 4, data: mapped }, 400);
+  await call(entry, trainingPath, { action: "draft", version: 4, data: mapped });
+  await call(warehouse, trainingPath, { action: "propose", version: 5 }, 403);
+  await call(entry, trainingPath, { action: "propose", version: 5 });
+  await call(entry, trainingPath, { action: "propose", version: 5 }, 409);
+  const draftAfter = await call(entry, trainingPath);
+  expect(draftAfter).toMatchObject({
+    version: 6, status: "attention", purchaseDraft: null,
+    draft: { proposeSupplier: false, submittedRules: { supplier: true, positions: [1] } },
+  });
+  const preview = trainingPath + "/preview?version=6";
+  await call(warehouse, preview, undefined, 403);
+  await call(entry, trainingPath + "/preview?version=5", undefined, 409);
+  expect((await call(entry, preview)).supplier).toBeNull();
+  const seller = await db.invoiceSupplierRule.findFirstOrThrow({ where: { invoiceId: trainingId } });
+  const learned = await db.invoiceRule.findFirstOrThrow({ where: { invoiceId: trainingId } });
+  const sellerPath = "/invoices/rules/" + seller.id;
+  const linePath = "/invoices/rules/" + learned.id;
+  await call(entry, sellerPath, { kind: "supplier", status: "approved" }, 403);
+  await call(warehouse, sellerPath, { kind: "supplier", status: "approved" });
+  await call(warehouse, linePath, { status: "approved" });
+  const previewed = await call(admin, preview);
+  expect(previewed.alias).toBe(true);
+  expect(previewed.items[0]).toMatchObject({ factor: "24", conversion: true, evidence: "memory" });
+  expect(previewed.items[1].conversion).toBe(false);
+  expect((await call(admin, trainingPath)).version).toBe(6);
+  expect(await db.invoiceJob.count({ where: { invoiceId: trainingId } })).toBe(0);
+  expect(await call(admin, trainingPath + "/version/2")).toEqual(printed);
+  await call(admin, trainingPath, { action: "draft", version: 6, data: mapped });
+  await call(admin, trainingPath, { action: "propose", version: 7 });
+  expect(await db.invoiceSupplierRule.count({ where: { invoiceId: trainingId } })).toBe(1);
+  expect(await db.invoiceRule.count({ where: { invoiceId: trainingId } })).toBe(1);
+  await call(warehouse, sellerPath, { kind: "supplier", status: "withdrawn" });
+  await call(warehouse, linePath, { status: "withdrawn" });
+  await call(admin, trainingPath, { action: "draft", version: 8, data: mapped });
+  await call(admin, trainingPath, { action: "propose", version: 9 });
+  await call(admin, trainingPath, { action: "draft", version: 10,
+    data: { ...mapped, supplier: "تصحيح " + tag, proposeSupplier: false } });
+  const stale = await db.invoiceSupplierRule.findFirstOrThrow({ where: { invoiceId: trainingId, status: "pending" } });
+  await call(warehouse, "/invoices/rules/" + stale.id, { kind: "supplier", status: "approved" }, 409);
+  await call(warehouse, "/invoices/rules/" + stale.id, { kind: "supplier", status: "rejected" });
+  const staleItem = await db.invoiceRule.findFirstOrThrow({ where: { invoiceId: trainingId, status: "pending" } });
+  await call(warehouse, "/invoices/rules/" + staleItem.id, { status: "approved" }, 409);
+  await call(warehouse, "/invoices/rules/" + staleItem.id, { status: "rejected" });
+  expect(await db.purchaseReceipt.count()).toBe(before);
   await call(
     entry,
     path,
@@ -794,7 +861,11 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     expect(config).toEqual({ enabled: true, provider: "DeepSeek" });
     const third = await PDFDocument.create();
     third.addPage();
-    const single = (await upload(Buffer.from(await third.save()))).json();
+    const single = (await upload(Buffer.from(await third.save()), true)).json();
+    await call(warehouse, "/invoices/evaluation", undefined, 403);
+    expect(await call(admin, "/invoices/evaluation")).toMatchObject({
+      total: 1, rows: [{ id: single.id, evaluation: null }],
+    });
     const template = engine.emptyV3();
     const pageOne = {
       ...template,
@@ -854,11 +925,21 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     await call(entry, route, { action: "draft", version: 5, data: localDraft });
     await call(entry, route, { action: "draft", version: 5, data: { ...localDraft, date: "2026-12-03" } }, 409);
     const saved = (await call(entry, route)).draft;
+    await call(entry, route, { action: "propose", version: 6 }, 400);
+    await call(entry, route, { action: "draft", version: 6, data: { ...saved, proposeSupplier: true } }, 400);
+    await call(entry, route, { action: "review", version: 6,
+      data: { ...saved, items: [{ ...saved.items[0], propose: true }] } }, 400);
     expect(saved.date).toBe(localDraft.date);
     expect((await call(entry, route + "/version/3")).date).toBe(raw.date);
     expect(saved.items[0].calc).toMatchObject({ quantity: "72", price: "5" });
     await call(entry, route, { action: "review", version: 6, data: saved });
     expect((await call(entry, route)).status).toBe("reviewed");
+    expect(await call(entry, "/invoices/evaluation?page=1")).toMatchObject({
+      total: 1, rows: [{ id: single.id, evaluation: {
+        rawVersion: 3, processedVersion: 4, model: "deepseek-flash",
+        supplier: true, lines: 1, correct: 1, proposals: 1, read: 7, fields: 8,
+      } }],
+    });
     await call(warehouse, "/invoices/rules/" + rule.id, { status: "withdrawn" });
     const withdrawn = await db.invoiceRule.findUniqueOrThrow({ where: { id: rule.id } });
     expect(withdrawn.decidedAt).not.toBeNull();

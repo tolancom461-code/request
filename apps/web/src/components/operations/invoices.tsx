@@ -65,6 +65,7 @@ function useLabels() {
     printedTotalPages: t("عدد الصفحات المطبوع", "Printed page count", "کل صفحات"),
     invoiceNumber: t("رقم الفاتورة على الصفحة", "Page invoice number", "صفحے پر بل نمبر"),
     received: t("الوارد", "Inbox", "موصول"),
+    sample: t("عينة قياس", "Evaluation sample", "جانچ کا نمونہ"),
     queued: t("جارٍ التحليل", "Reading", "تجزیہ"),
     failed: t("تعذر التحليل", "Failed", "ناکام"),
     invalid_length: t(
@@ -88,7 +89,11 @@ function useLabels() {
       "No readable item names or codes",
       "اشیاء کے نام یا کوڈ نہیں ملے"
     ),
-    invalid: t("تعذر التحقق من نتيجة القراءة", "Could not validate the response", "نتیجے کی تصدیق نہیں ہو سکی"),
+    invalid: t(
+      "تعذر التحقق من نتيجة القراءة",
+      "Could not validate the response",
+      "نتیجے کی تصدیق نہیں ہو سکی"
+    ),
     draft: t("مسودات", "Drafts", "مسودے"),
     attention: t("تحتاج مراجعة", "Check", "جائزہ"),
     duplicate: t("اشتباه تكرار", "Duplicates", "نقل"),
@@ -121,6 +126,7 @@ function useLabels() {
     conflict: t("تعارض أو عبوة تحتاج تدقيقًا", "Conflict or pack change", "تضاد"),
     missing: t("تعيين يدوي", "Manual match", "دستی"),
     memory: t("قاعدة معتمدة", "Approved rule", "منظور شدہ"),
+    savedChoice: t("اختيار محفوظ بالمسودة", "Saved draft choice", "مسودے کا انتخاب"),
     similar: t("اقتراح بالاسم أو الكود", "Suggested match", "تجویز"),
     header: t("بيانات الفاتورة أو المورد", "Header or supplier", "تفصیلات"),
     supplierConflict: t("تعارض هوية المورد", "Supplier conflict", "سپلائر کا تضاد"),
@@ -270,7 +276,11 @@ function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
   return (
     <section className="iv-source">
       <div className="iv-flex">
-        <select aria-label={t("الأصل", "Original", "اصل")} value={index} onChange={e => pick(+e.target.value)}>
+        <select
+          aria-label={t("الأصل", "Original", "اصل")}
+          value={index}
+          onChange={e => pick(+e.target.value)}
+        >
           {files.map((f, i) => (
             <option key={f.id} value={i}>
               {f.name} ({f.pages})
@@ -404,7 +414,14 @@ export function RuleInbox() {
                 </p>
               ) : (
                 <p>
-                  {[r.source.name, r.source.brand, r.source.pack, r.source.barcode, r.source.code, r.source.unit]
+                  {[
+                    r.source.name,
+                    r.source.brand,
+                    r.source.pack,
+                    r.source.barcode,
+                    r.source.code,
+                    r.source.unit,
+                  ]
                     .filter(Boolean)
                     .join(" · ")}{" "}
                   ← {r.item.nameAr} ({r.item.sku}) × {r.factor} {r.baseUnit.nameAr}
@@ -419,7 +436,11 @@ export function RuleInbox() {
               {r.effective.slice(0, 10)}{" "}
               {filter === "pending" && (
                 <>
-                  <button className="btn" disabled={busy} onClick={() => load(kind, filter, page, r, "approved")}>
+                  <button
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => load(kind, filter, page, r, "approved")}
+                  >
                     {t("اعتماد القاعدة", "Approve rule", "منظور")}
                   </button>{" "}
                   <button disabled={busy} onClick={() => load(kind, filter, page, r, "rejected")}>
@@ -564,6 +585,173 @@ function PurchaseDraft({ draft }: { draft: MapRow }) {
   );
 }
 
+function SampleResults({
+  result,
+  load,
+  inspect,
+  busy,
+}: {
+  result: MapRow;
+  load: (page: number) => void;
+  inspect: (id: string) => void;
+  busy: boolean;
+}) {
+  const { t, labels } = useLabels();
+  const ratio = (n: number, d: number) =>
+    d ? (
+      <bdi>
+        {n}/{d} · {((100 * n) / d).toFixed(1)}%
+      </bdi>
+    ) : (
+      "—"
+    );
+  const scored = result.rows.map((r: MapRow) => r.evaluation).filter((e: MapRow) => e && !e.excluded);
+  const sum = (key: string) => scored.reduce((n: number, e: MapRow) => n + Number(e[key]), 0);
+  return (
+    <section className="iv-card iv-purchase">
+      <div className="iv-flex">
+        <strong>
+          {t("نتائج الصفحة من أول مطابقة", "First matches on this page", "صفحے کی پہلی مطابقت")}
+        </strong>
+        <span>
+          {t("تم قياس", "Scored", "جانچ")}{" "}
+          <bdi>
+            {scored.length}/{result.rows.length}
+          </bdi>
+        </span>
+        <span>
+          {t("إجمالي العينة", "All samples", "تمام نمونے")} {result.total}
+        </span>
+      </div>
+      <p>
+        {t(
+          "تظهر النتيجة بعد إتمام المراجعة. الدقة بين الاقتراحات المكتملة، والتغطية من كل البنود. الحقول تخص القراءة الآلية فقط.",
+          "Review to score. Precision is over complete predictions, coverage over all lines. Fields are for AI reads only.",
+          "جائزے کے بعد نتیجہ۔ درستگی مکمل تجاویز میں، کوریج تمام اشیا میں۔"
+        )}
+      </p>
+      <div className="iv-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>{t("الفاتورة", "Invoice", "انوائس")}</th>
+              <th>{t("المصدر", "Source", "ماخذ")}</th>
+              <th>{t("المورد", "Supplier", "سپلائر")}</th>
+              <th>{t("دقة المطابقة", "Precision", "درستگی")}</th>
+              <th>{t("التغطية", "Coverage", "کوریج")}</th>
+              <th>{t("حقول صحيحة", "Correct fields", "صحیح خانے")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {result.rows.map(({ id, number, status, evaluation: e }: MapRow) => (
+              <tr key={id}>
+                <th scope="row">
+                  <button disabled={busy} onClick={() => inspect(id)}>
+                    {number}
+                  </button>
+                </th>
+                {!e || e.excluded ? (
+                  <td colSpan={5}>
+                    {e
+                      ? t("تعذر قياس أول قراءة", "First read unavailable", "پہلی نقل دستیاب نہیں")
+                      : labels[status]}
+                  </td>
+                ) : (
+                  <>
+                    <td>{e.model || "JSON"}</td>
+                    <td>{e.supplier ? "✓" : "×"}</td>
+                    <td>{ratio(e.correct, e.proposals)}</td>
+                    <td>{ratio(e.proposals, e.lines)}</td>
+                    <td>{e.model ? ratio(e.read, e.fields) : "—"}</td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+          {scored.length > 0 && (
+            <tfoot>
+              <tr>
+                <th colSpan={2}>{t("مجموع الصفحة", "Page total", "صفحہ")}</th>
+                <td>{ratio(sum("supplier"), scored.length)}</td>
+                <td>{ratio(sum("correct"), sum("proposals"))}</td>
+                <td>{ratio(sum("proposals"), sum("lines"))}</td>
+                <td>—</td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+      <div className="iv-flex">
+        <button disabled={busy || result.page === 1} onClick={() => load(result.page - 1)}>
+          {t("السابق", "Previous", "پچھلا")}
+        </button>
+        <span>{result.page}</span>
+        <button disabled={busy || result.page * 15 >= result.total} onClick={() => load(result.page + 1)}>
+          {t("التالي", "Next", "اگلا")}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function MatchPreview({ result, close }: { result: MapRow; close: () => void }) {
+  const { t, labels } = useLabels();
+  const lines: MapRow[] = result.items;
+  return (
+    <section className="iv-card iv-purchase">
+      <div className="iv-flex">
+        <strong>
+          {t("اختبار الذاكرة من الأصل", "Memory test from source", "اصل سے جانچ")} · JSON #{result.rawVersion}
+        </strong>
+        <button onClick={close}>{t("إغلاق المعاينة", "Close preview", "بند کریں")}</button>
+      </div>
+      <p>
+        {t(
+          "نتائج تلقائية دون تصحيحات المسودة أو حفظ أو قراءة مدفوعة.",
+          "Automatic matches without draft edits, saving or paid extraction.",
+          "مسودہ تبدیل کیے بغیر خودکار نتائج"
+        )}
+      </p>
+      <div className="iv-flex">
+        <strong>{result.supplier || t("لم يتحدد المورد", "No supplier match", "سپلائر نہیں ملا")}</strong>
+        {result.alias && <span>✓ {labels.memory}</span>}
+        <span>
+          {t("صنف ووحدة", "Item and unit", "شے اور اکائی")}{" "}
+          <bdi>
+            {lines.filter(l => l.conversion).length} / {lines.length}
+          </bdi>
+        </span>
+      </div>
+      <div className="iv-scroll iv-mapping">
+        <table>
+          <thead>
+            <tr>
+              <th>{t("البند المطبوع", "Printed line", "اصل شے")}</th>
+              <th>{t("صنف روم", "ROM item", "روم کی شے")}</th>
+              <th>{t("التحويل", "Conversion", "تبدیلی")}</th>
+              <th>{t("الدليل", "Evidence", "ثبوت")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => (
+              <tr key={i}>
+                <th scope="row">
+                  {i + 1} · {l.name || "—"} {l.unit}
+                </th>
+                <td>
+                  {l.match || "—"} <bdi>{l.sku}</bdi>
+                </td>
+                <td>{l.conversion ? l.factor + " " + l.base : "—"}</td>
+                <td>{result.supplier ? labels[l.evidence] || l.evidence : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 export function InvoicePage({ live }: { live: boolean }) {
   const { t, labels } = useLabels(),
     [term, search] = useState(""),
@@ -572,6 +760,9 @@ export function InvoicePage({ live }: { live: boolean }) {
     [reload, bump] = useState(0),
     [list, put] = useState<MapRow>(),
     [doc, open] = useState<MapRow>(),
+    [preview, showPreview] = useState<MapRow>(),
+    [sample, markSample] = useState(false),
+    [scores, showScores] = useState<MapRow>(),
     [data, set] = useState<MapRow>(),
     [dirty, change] = useState(false),
     [selected, select] = useState(0),
@@ -599,6 +790,8 @@ export function InvoicePage({ live }: { live: boolean }) {
     );
   };
   const apply = (v: MapRow) => {
+    showPreview(undefined);
+    showScores(undefined);
     setConflicted(false);
     open(v);
     set(v.draft);
@@ -681,8 +874,12 @@ export function InvoicePage({ live }: { live: boolean }) {
     return () => window.removeEventListener("beforeunload", stop);
   }, [dirty]);
   const inspect = (id: string) => run(async () => apply(await get("/" + id)));
+  const loadScores = (page: number) =>
+    run(async () => showScores({ ...(await get("/evaluation?page=" + page)), page }));
   const upload = (files: File[]) =>
     run(async () => {
+      showScores(undefined);
+      markSample(false);
       const results: string[] = [];
       const groups = join ? [files] : files.map(f => [f]);
       for (const [i, group] of groups.entries()) {
@@ -690,7 +887,7 @@ export function InvoicePage({ live }: { live: boolean }) {
         const form = new FormData();
         for (const f of group) form.append("file", f);
         try {
-          const v = await send("", form);
+          const v = await send(sample ? "?sample=1" : "", form);
           results.push(v.number + (v.duplicate ? " · " + labels.duplicate : ""));
           if (groups.length === 1) apply(await get("/" + v.id));
         } catch {
@@ -709,6 +906,7 @@ export function InvoicePage({ live }: { live: boolean }) {
     if (files.length) void upload(files);
   };
   const edit = (v: MapRow) => {
+    showPreview(undefined);
     set(v);
     change(true);
   };
@@ -811,7 +1009,11 @@ export function InvoicePage({ live }: { live: boolean }) {
                           items: data.items.map(resetMatch),
                         }
                       : k === "date"
-                        ? { items: data.items.map((l: MapRow) => (l.evidence === "memory" ? resetMatch(l) : l)) }
+                        ? {
+                            items: data.items.map((l: MapRow) =>
+                              l.evidence === "memory" ? resetMatch(l) : l
+                            ),
+                          }
                         : {}),
                 });
             }}
@@ -855,8 +1057,14 @@ export function InvoicePage({ live }: { live: boolean }) {
       if (!doc) return;
       if (
         (name === "process" || name === "read" || name === "import") &&
-        dirty &&
-        !confirm(t("ترك التعديلات غير المحفوظة؟", "Discard unsaved edits?", "تبدیلیاں چھوڑیں؟"))
+        (dirty || !!data) &&
+        !confirm(
+          t(
+            "ستحل القراءة محل المسودة الحالية. تبقى النسخ المحفوظة في السجل. متابعة؟",
+            "Replace the current draft? Saved versions stay in history.",
+            "موجودہ مسودہ بدلیں؟ محفوظ نسخے ریکارڈ میں رہیں گے۔"
+          )
+        )
       )
         return;
       await send(path, {
@@ -872,9 +1080,41 @@ export function InvoicePage({ live }: { live: boolean }) {
                 : undefined,
       });
       apply(await get(path));
-      msg(name === "read" ? "" : t("تم الحفظ", "Saved", "محفوظ"));
+      msg(
+        name === "read"
+          ? ""
+          : name === "propose"
+            ? t(
+                "تم فحص المقترحات وإرسال الجديد منها للمراجعة. ما زالت الفاتورة مفتوحة.",
+                "New proposals sent for review. Invoice stays open.",
+                "نئی تجاویز بھیج دی گئیں۔ انوائس کھلی ہے۔"
+              )
+            : t("تم الحفظ", "Saved", "محفوظ")
+      );
     });
   const readonly = busy || doc?.status === "reviewed" || doc?.status === "queued";
+  const isSample = doc?.versions.some((v: MapRow) => v.kind === "sample");
+  const proposals =
+    (data?.proposeSupplier ? 1 : 0) + (data?.items.filter((l: MapRow) => l.propose).length ?? 0);
+  const blockedProposal =
+    data &&
+    (!data.date ||
+      !data.supplierId ||
+      !data.supplier?.trim() ||
+      data.duplicate ||
+      data.errors.some((e: string) => ["supplierConflict", "aliasConflict", "history"].includes(e)) ||
+      data.items.some(
+        (l: MapRow, i: number) =>
+          l.propose &&
+          (!l.confirmed ||
+            !l.itemId ||
+            !l.factor ||
+            !l.unit?.trim() ||
+            data.historyIssues?.[i] ||
+            l.calc.problems.some((e: string) =>
+              ["item", "unit", "factor", "conflict", "confirm"].includes(e)
+            ))
+      ));
   const selectedFile = doc?.files?.map((f: MapRow) => f.name).join(" · ");
   const counts = Object.fromEntries((list?.counts || []).map((x: MapRow) => [x.status, x._count]));
   counts.purchases = list?.purchases ?? 0;
@@ -920,6 +1160,24 @@ export function InvoicePage({ live }: { live: boolean }) {
               <input type="checkbox" checked={join} onChange={e => combine(e.target.checked)} />{" "}
               {t("دمج الملفات كصفحات لفاتورة واحدة", "Group files as one invoice", "ایک انوائس")}
             </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={sample}
+                disabled={busy}
+                onChange={e => markSample(e.target.checked)}
+              />{" "}
+              {t(
+                "استبعاد الدفعة التالية من التعلّم لقياس الدقة",
+                "Hold out next upload from training",
+                "اگلی کھیپ صرف جانچ کے لیے"
+              )}
+            </label>
+            <button disabled={busy} onClick={() => (scores ? showScores(undefined) : loadScores(1))}>
+              {scores
+                ? t("إخفاء النتائج", "Hide results", "چھپائیں")
+                : t("نتائج عينة القياس", "Evaluation results", "جانچ کے نتائج")}
+            </button>
             <small>
               {t("أو اسحب الملفات هنا", "Drop files here", "فائلیں")} · PDF / JPG / PNG / WebP · 10 MB
             </small>
@@ -934,7 +1192,9 @@ export function InvoicePage({ live }: { live: boolean }) {
                   disabled={busy || !list.settings.enabled}
                   onClick={() =>
                     run(async () =>
-                      msg((await send("/probe", {})).ok ? t("الاتصال متاح", "Connected", "متصل") : labels.failed)
+                      msg(
+                        (await send("/probe", {})).ok ? t("الاتصال متاح", "Connected", "متصل") : labels.failed
+                      )
                     )
                   }
                 >
@@ -943,6 +1203,7 @@ export function InvoicePage({ live }: { live: boolean }) {
               </details>
             )}
           </section>
+          {scores && <SampleResults result={scores} load={loadScores} inspect={inspect} busy={busy} />}
           {list && !list.settings.enabled && (
             <p>
               {t(
@@ -1034,7 +1295,10 @@ export function InvoicePage({ live }: { live: boolean }) {
             <button
               disabled={busy}
               onClick={() => {
-                if (!dirty || confirm(t("تجاهل التعديلات غير المحفوظة؟", "Discard edits?", "ترمیم چھوڑیں؟"))) {
+                if (
+                  !dirty ||
+                  confirm(t("تجاهل التعديلات غير المحفوظة؟", "Discard edits?", "ترمیم چھوڑیں؟"))
+                ) {
                   setConflicted(false);
                   open(undefined);
                   change(false);
@@ -1065,6 +1329,11 @@ export function InvoicePage({ live }: { live: boolean }) {
               </button>
             )}
             <bdi>{doc.number}</bdi>
+            {isSample && (
+              <strong>
+                {t("عينة قياس · التعلّم معطل", "Evaluation · training disabled", "جانچ · تربیت بند")}
+              </strong>
+            )}
             <strong>{labels[doc.status]}</strong> {selectedFile}
             {doc.status === "failed" && doc.jobs[0]?.error && (
               <span role="alert">{labels[doc.jobs[0].error] || doc.jobs[0].error}</span>
@@ -1092,7 +1361,18 @@ export function InvoicePage({ live }: { live: boolean }) {
             >
               {t("إعادة مطابقة المحفوظ", "Rematch saved JSON", "دوبارہ ملائیں")}
             </button>
+            {doc.versions.some((x: MapRow) => x.kind === "raw_json") && (
+              <button
+                disabled={busy || doc.status === "queued" || dirty}
+                onClick={() =>
+                  run(async () => showPreview(await get(path + "/preview?version=" + doc.version)))
+                }
+              >
+                {t("اختبار المطابقة دون حفظ", "Preview matches without saving", "محفوظ کیے بغیر جانچیں")}
+              </button>
+            )}
           </div>
+          {preview && <MatchPreview result={preview} close={() => showPreview(undefined)} />}
           {doc.purchaseDraft && <PurchaseDraft draft={doc.purchaseDraft} />}
           <div className="iv-split">
             <Original files={doc.files} line={line} />
@@ -1106,7 +1386,9 @@ export function InvoicePage({ live }: { live: boolean }) {
                       key={v.version}
                       title={v.actor.username + " · " + v.createdAt}
                       onClick={() =>
-                        run(async () => show(JSON.stringify(await get(path + "/version/" + v.version), null, 2)))
+                        run(async () =>
+                          show(JSON.stringify(await get(path + "/version/" + v.version), null, 2))
+                        )
                       }
                     >
                       #{v.version} {v.kind}
@@ -1236,7 +1518,9 @@ export function InvoicePage({ live }: { live: boolean }) {
                     </div>
                     {!data.supplierId && data.supplierAlternatives?.length > 0 && (
                       <div className="iv-flex">
-                        <span>{t("موردون مقترحون للمراجعة", "Suggested suppliers", "تجویز کردہ سپلائرز")}</span>
+                        <span>
+                          {t("موردون مقترحون للمراجعة", "Suggested suppliers", "تجویز کردہ سپلائرز")}
+                        </span>
                         {data.supplierAlternatives.map((x: MapRow) => (
                           <button key={x.id} onClick={() => chooseSupplier(x)}>
                             {x.supplierName} · {x.supplierCode}
@@ -1246,7 +1530,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                     )}
                     <Lookup kind="supplier" onPick={chooseSupplier} />
                     {data.supplierRuleId && <small>✓ {labels.memory}</small>}
-                    {data.supplierId && !data.supplierRuleId && (
+                    {!isSample && data.supplierId && !data.supplierRuleId && (
                       <label>
                         <input
                           type="checkbox"
@@ -1387,7 +1671,11 @@ export function InvoicePage({ live }: { live: boolean }) {
                                 {choiceField(
                                   "priceBasis",
                                   {
-                                    beforeDiscount: t("قبل خصم البند", "Before line discount", "رعایت سے پہلے"),
+                                    beforeDiscount: t(
+                                      "قبل خصم البند",
+                                      "Before line discount",
+                                      "رعایت سے پہلے"
+                                    ),
                                     afterDiscount: t("بعد خصم البند", "After line discount", "رعایت کے بعد"),
                                   },
                                   true
@@ -1461,7 +1749,9 @@ export function InvoicePage({ live }: { live: boolean }) {
                           aria-label={t("نوع السعر", "Price type", "قسم")}
                           value={String(line.included)}
                           onChange={e =>
-                            editLine({ included: e.target.value === "null" ? null : e.target.value === "true" })
+                            editLine({
+                              included: e.target.value === "null" ? null : e.target.value === "true",
+                            })
                           }
                         >
                           <option value="null">{t("نوع السعر", "Price type", "قسم")}</option>
@@ -1494,7 +1784,8 @@ export function InvoicePage({ live }: { live: boolean }) {
                                         })
                                       }
                                     />
-                                    #{l.position} · {l.sourceName} · {l.quantity} {l.sourceUnit} × {l.unitCost}
+                                    #{l.position} · {l.sourceName} · {l.quantity} {l.sourceUnit} ×{" "}
+                                    {l.unitCost}
                                   </label>
                                 );
                               })}
@@ -1557,7 +1848,8 @@ export function InvoicePage({ live }: { live: boolean }) {
                             />
                             <div className="iv-flex">
                               {(
-                                line.units ?? line.alternatives?.find((a: MapRow) => a.id === line.itemId)?.units
+                                line.units ??
+                                line.alternatives?.find((a: MapRow) => a.id === line.itemId)?.units
                               )?.map((u: MapRow) => (
                                 <button
                                   key={u.unit.nameAr}
@@ -1576,9 +1868,12 @@ export function InvoicePage({ live }: { live: boolean }) {
                                 <>
                                   {line.calc.quantity} × {line.calc.price} ·{" "}
                                   <span
-                                    title={[data.romSupplier, line.lastDate, line.lastQuantity, line.base].join(
-                                      " · "
-                                    )}
+                                    title={[
+                                      data.romSupplier,
+                                      line.lastDate,
+                                      line.lastQuantity,
+                                      line.base,
+                                    ].join(" · ")}
                                   >
                                     {t("آخر سعر", "Last price", "آخری قیمت")} {line.last || "—"}{" "}
                                     {line.change != null && line.change + "%"}
@@ -1594,14 +1889,18 @@ export function InvoicePage({ live }: { live: boolean }) {
                               />
                               {labels.confirm}
                             </label>
-                            <label>
-                              <input
-                                type="checkbox"
-                                checked={!!line.propose}
-                                onChange={e => editLine({ propose: e.target.checked, confirmed: line.confirmed })}
-                              />
-                              {t("اقتراح قاعدة للمستقبل", "Propose rule", "قاعدہ تجویز کریں")}
-                            </label>
+                            {!isSample && (
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={!!line.propose}
+                                  onChange={e =>
+                                    editLine({ propose: e.target.checked, confirmed: line.confirmed })
+                                  }
+                                />
+                                {t("اقتراح قاعدة للمستقبل", "Propose rule", "قاعدہ تجویز کریں")}
+                              </label>
+                            )}
                           </>
                         )}
                         {!dirty && <p className="iv-error">{line.calc?.problems.map(issue).join(" · ")}</p>}
@@ -1622,7 +1921,10 @@ export function InvoicePage({ live }: { live: boolean }) {
                       <button
                         disabled={data.items.length === 1}
                         onClick={() => {
-                          edit({ ...data, items: data.items.filter((_: unknown, i: number) => i !== selected) });
+                          edit({
+                            ...data,
+                            items: data.items.filter((_: unknown, i: number) => i !== selected),
+                          });
                           select(0);
                         }}
                       >
@@ -1723,7 +2025,8 @@ export function InvoicePage({ live }: { live: boolean }) {
                     <>
                       <p>
                         {noTotals ? (
-                          data.errors.includes("currency") || data.items.some((x: MapRow) => x.calc?.returned) ? (
+                          data.errors.includes("currency") ||
+                          data.items.some((x: MapRow) => x.calc?.returned) ? (
                             t(
                               "أُوقف حساب الإجمالي لحين مراجعة العملات أو المرتجعات",
                               "Totals withheld pending currency or return review",
@@ -1756,6 +2059,32 @@ export function InvoicePage({ live }: { live: boolean }) {
                         {data.errors.map(issue).join(" · ")} {data.duplicate}
                       </p>
                     </>
+                  )}
+                  {proposals > 0 && doc.status !== "reviewed" && (
+                    <div className="iv-flex">
+                      <button
+                        disabled={readonly || dirty || !!blockedProposal}
+                        onClick={() => action("propose")}
+                      >
+                        {t("إرسال مقترحات التعلّم", "Submit learning proposals", "تجاویز بھیجیں")} (
+                        {proposals})
+                      </button>
+                      <small>
+                        {dirty
+                          ? t("احفظ المسودة أولًا", "Save draft first", "پہلے محفوظ کریں")
+                          : blockedProposal
+                            ? t(
+                                "راجع المورد والتاريخ والتكرار وتأكيد البنود المقترحة ووحداتها",
+                                "Check supplier, date, duplicates and proposed lines and units",
+                                "سپلائر، تاریخ، تکرار اور اکائیاں دیکھیں"
+                              )
+                            : t(
+                                "للمراجعة دون إقفال الفاتورة",
+                                "For review without closing the invoice",
+                                "انوائس بند کیے بغیر"
+                              )}
+                      </small>
+                    </div>
                   )}
                   <div className="iv-flex iv-actions">
                     {dirty && <small>{t("احفظ لإعادة التدقيق", "Save to validate", "محفوظ کریں")}</small>}

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { InvoiceController } from "../apps/api/src/invoice.controller.js";
+import { measureInvoice } from "../apps/api/src/invoice-evaluation.js";
 import { checkHistory } from "../apps/api/src/invoice-history.js";
 import type { InvoiceService } from "../apps/api/src/invoice.service.js";
 import { Prisma } from "@prisma/client";
@@ -43,6 +44,32 @@ const draft = {
   tax: "0",
   total: "360",
 };
+it("scores the first complete predictions independently of missed, extra and corrected lines", () => {
+  const id = "42000000-0000-4000-8000-000000000001";
+  const item = { ...row, itemId: id, confirmed: true, baseId: "each" };
+  const sample = { ...draft, supplierId: id, items: [item] };
+  const reviewed = { ...sample, items: [{ ...item, factor: "24.000000" }, item] };
+  expect(measureInvoice(sample, reviewed)).toMatchObject({
+    supplier: true,
+    lines: 2,
+    proposals: 1,
+    correct: 1,
+    read: 8,
+    fields: 11,
+  });
+  expect(measureInvoice(reviewed, sample)).toMatchObject({ lines: 2, proposals: 2, correct: 1 });
+  for (const updated of [{ unit: "pack" }, { baseId: "g" }, { factor: "12" }, { itemId: "other" }]) {
+    expect(measureInvoice(sample, { ...sample, items: [{ ...item, ...updated }] }).correct).toBe(0);
+  }
+  expect(measureInvoice(sample, { ...sample, supplierId: "other" })).toMatchObject({
+    supplier: false,
+    correct: 0,
+  });
+  expect(measureInvoice({ ...sample, items: [{ ...item, confirmed: false }] }, sample)).toMatchObject({
+    proposals: 0,
+    correct: 0,
+  });
+});
 it("rejects malformed extractions and does not coerce codes or unread amounts", () => {
   expect(rawSchema.parse(emptyRaw()).items[0].price).toBeNull();
   expect(
@@ -59,7 +86,9 @@ it("never lets a learned alias supersede another owner of a name, tax number or 
   const a = { id: "1", supplierName: "Vendor", supplierCode: "A", taxNumber: null };
   const b = { ...a, id: "2", supplierName: "Other", supplierCode: "B" };
   expect(safeAlias(source, [a, b], a.id)).toBe(true);
-  expect(supplierRuleKey(source)).toBe(supplierRuleKey({ ...source, supplier: "test seller", taxNumber: "123" }));
+  expect(supplierRuleKey(source)).toBe(
+    supplierRuleKey({ ...source, supplier: "test seller", taxNumber: "123" })
+  );
   expect(supplierRuleKey(source)).not.toBe(supplierRuleKey({ ...source, supplierCode: null }));
   expect(safeAlias(source, [a, { ...b, supplierName: "Test Seller" }], a.id)).toBe(false);
   expect(safeAlias(source, [a, { ...b, taxNumber: "123" }], a.id)).toBe(false);
@@ -93,11 +122,18 @@ it("requires each selected historical line to exist, be used once and explain ch
   expect(checkHistory([{ ...item, historyPositions: [2] }], h)).toEqual(["historyLines"]);
   expect(checkHistory([{ ...item, quantity: "2" }], h)).toEqual(["historyExplain"]);
   expect(checkHistory([{ ...item, unit: "piece", historyNote: " " }], h)).toEqual(["historyExplain"]);
-  expect(checkHistory([{ ...item, quantity: "72", unit: "piece", historyNote: "3 × 24" }], h)).toEqual([null]);
+  expect(checkHistory([{ ...item, quantity: "72", unit: "piece", historyNote: "3 × 24" }], h)).toEqual([
+    null,
+  ]);
 });
 
 it("converts packs only with a known factor and checks inclusive, exclusive and exempt tax", () => {
-  expect(calculate(draft).lines[0]).toMatchObject({ quantity: "72", price: "5", net: "360.00", problems: [] });
+  expect(calculate(draft).lines[0]).toMatchObject({
+    quantity: "72",
+    price: "5",
+    net: "360.00",
+    problems: [],
+  });
   const v = calculate({
     ...draft,
     net: "300",
@@ -185,7 +221,9 @@ it("distinguishes punctuation from a seller alias and respects tax conflicts acr
   ).toBe(true);
   const alias = { ...src, supplier: "شركة الروابي للتجارة" };
   expect(matchSupplier(alias, [a]).supplier).toBeUndefined();
-  expect(suggestSuppliers(alias, [a])).toEqual([{ id: "a", supplierName: a.supplierName, supplierCode: "S1" }]);
+  expect(suggestSuppliers(alias, [a])).toEqual([
+    { id: "a", supplierName: a.supplierName, supplierCode: "S1" },
+  ]);
   expect(suggestSuppliers(alias, [{ ...a, taxNumber: "124" }])).toEqual([]);
   expect(suggestSuppliers({ ...src, supplier: "شركة للتجارة" }, [a])).toEqual([]);
 });
@@ -220,9 +258,12 @@ it("requires supplier, identity and one active unit for a weight suffix", () => 
   ])
     expect(matchRow({ ...line, ...change }, [product], [], linked).itemId).toBeNull();
   expect(
-    matchRow(line, [{ ...product, itemUnits: [...product.itemUnits, ...product.itemUnits] }], [], linked).itemId
+    matchRow(line, [{ ...product, itemUnits: [...product.itemUnits, ...product.itemUnits] }], [], linked)
+      .itemId
   ).toBeNull();
-  expect(matchRow(line, [product, { ...product, id: "z", sku: "z" }], [], new Set(["b", "z"])).itemId).toBeNull();
+  expect(
+    matchRow(line, [product, { ...product, id: "z", sku: "z" }], [], new Set(["b", "z"])).itemId
+  ).toBeNull();
 });
 it("ranks sizes and units as suggestions only, not by the word شد", () => {
   const item = (id: string, nameAr: string) => ({
@@ -247,7 +288,12 @@ it("ranks sizes and units as suggestions only, not by the word شد", () => {
 });
 it("re-reads a torn header/revision snapshot once and never opens an inconsistent draft", async () => {
   const id = "0294f1c7-6148-42d2-bc49-9cdf65c33880";
-  const partial = { id, version: 3, files: [{ pages: 1 }], versions: [{ version: 4, kind: "processed_json" }] };
+  const partial = {
+    id,
+    version: 3,
+    files: [{ pages: 1 }],
+    versions: [{ version: 4, kind: "processed_json" }],
+  };
   const load = vi
     .fn()
     .mockResolvedValueOnce(partial)

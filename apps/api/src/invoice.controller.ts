@@ -18,7 +18,15 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { Permissions, type AuthenticatedRequest as Request } from "./security.js";
 import { invoiceSettings, uploads } from "./invoice-source.js";
-import { emptyV3, safeAlias } from "./invoice-engine.js";
+import {
+  draftSchema,
+  emptyV3,
+  processInvoice,
+  rawSchema,
+  ruleKey,
+  safeAlias,
+  supplierRuleKey,
+} from "./invoice-engine.js";
 import { historySelection } from "./invoice-history.js";
 import { InvoiceService, validHistory } from "./invoice.service.js";
 
@@ -27,6 +35,67 @@ const search = z.string().max(150).default("");
 const admin = (r: Request) => r.restaurantAccess.roles.includes("system_admin");
 function reviewer(r: Request) {
   if (!admin(r) && !r.restaurantAccess.roles.includes("warehouse_manager")) throw new ForbiddenException();
+}
+
+// A proposal can outlive the draft that produced it. Never approve a stale
+// mapping after the clerk has corrected its identity, unit or supplier.
+async function checkProposal(
+  tx: Prisma.TransactionClient,
+  rule: { invoiceId: string; version: number; supplierId: string; effective: Date; matchKey: string },
+  item?: { position: number; itemId: string; baseUnitId: string; factor: Prisma.Decimal }
+) {
+  const doc = await tx.invoice.findUniqueOrThrow({
+    where: { id: rule.invoiceId },
+    select: { version: true, status: true, supplier: { select: { status: true, deletedAt: true } } },
+  });
+  if (
+    !["draft", "attention", "reviewed"].includes(doc.status) ||
+    doc.supplier?.status !== "active" ||
+    doc.supplier.deletedAt
+  )
+    throw new ConflictException();
+  const load = async (version: number) => {
+    const revision = await tx.invoiceRevision.findUniqueOrThrow({
+      where: { invoiceId_version: { invoiceId: rule.invoiceId, version } },
+      select: { payload: true },
+    });
+    return draftSchema.parse(revision.payload);
+  };
+  const current = await load(doc.version);
+  if (current.supplierId !== rule.supplierId || current.date !== rule.effective.toISOString().slice(0, 10))
+    throw new ConflictException();
+  if (!item) {
+    if (supplierRuleKey(current) !== rule.matchKey) throw new ConflictException();
+    return;
+  }
+  const line = current.items[item.position - 1];
+  const alias = await tx.invoiceSupplierRule.findUnique({
+    where: { activeKey: supplierRuleKey(current) },
+    select: { supplierId: true, effective: true },
+  });
+  if (alias && alias.effective <= rule.effective && alias.supplierId !== rule.supplierId)
+    throw new ConflictException();
+  if (
+    !line?.confirmed ||
+    line.itemId !== item.itemId ||
+    ruleKey(line) !== rule.matchKey ||
+    !line.factor ||
+    !item.factor.eq(line.factor) ||
+    (doc.version !== rule.version && supplierRuleKey(await load(rule.version)) !== supplierRuleKey(current))
+  )
+    throw new ConflictException();
+  const base = await tx.itemUnit.findFirst({
+    where: {
+      itemId: item.itemId,
+      unitId: item.baseUnitId,
+      isBaseUnit: true,
+      status: "active",
+      unit: { status: "active" },
+      item: { status: "active", deletedAt: null },
+    },
+    select: { unitId: true },
+  });
+  if (!base) throw new ConflictException();
 }
 @Controller("invoices")
 @Permissions("invoice.workspace")
@@ -104,8 +173,38 @@ export class InvoiceController {
     };
   }
   @Post()
-  async upload(@Req() req: Request) {
-    return this.service.create(await uploads(req), req.restaurantSession.userId);
+  async upload(@Req() req: Request, @Query("sample") sample?: string) {
+    const holdout = z.literal("1").optional().parse(sample) === "1";
+    return this.service.create(await uploads(req), req.restaurantSession.userId, holdout);
+  }
+  @Get("evaluation")
+  @Header("Cache-Control", "private, no-store")
+  async evaluation(@Query("page") input: string) {
+    const page = z.coerce.number().int().min(1).max(100000).default(1).parse(input);
+    const where = { versions: { some: { kind: "sample", version: 1 } } };
+    const db = this.service.db;
+    const [total, rows] = await Promise.all([
+      db.invoice.count({ where }),
+      db.invoice.findMany({
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: 15,
+        skip: (page - 1) * 15,
+        select: {
+          id: true,
+          number: true,
+          status: true,
+          versions: { where: { kind: "reviewed_json" }, select: { payload: true } },
+        },
+      }),
+    ]);
+    return {
+      total,
+      rows: rows.map(({ versions, ...row }) => ({
+        ...row,
+        evaluation: (versions[0]?.payload as Prisma.JsonObject)?.evaluation ?? null,
+      })),
+    };
   }
   @Post("probe")
   @Permissions("admin.manage", "invoice.workspace")
@@ -226,6 +325,7 @@ export class InvoiceController {
           if (status === "approved") {
             const rule = await tx.invoiceSupplierRule.findFirst({ where });
             if (!rule) throw new ConflictException();
+            await checkProposal(tx, rule);
             const field = z.string().nullable();
             const source = z
               .object({ supplier: field, supplierCode: field, taxNumber: field })
@@ -239,6 +339,21 @@ export class InvoiceController {
           }
           result = await tx.invoiceSupplierRule.updateMany({ where, data: { ...data, activeKey } });
         } else {
+          if (status === "approved") {
+            const rule = await tx.invoiceRule.findFirst({ where });
+            if (!rule) throw new ConflictException();
+            await checkProposal(tx, rule, rule);
+            const duplicate = await tx.invoiceRule.findFirst({
+              where: {
+                supplierId: rule.supplierId,
+                status: "approved",
+                matchKey: rule.matchKey,
+                effective: rule.effective,
+              },
+              select: { id: true },
+            });
+            if (duplicate) throw new ConflictException();
+          }
           result = await tx.invoiceRule.updateMany({ where, data });
         }
         if (!result.count) throw new ConflictException();
@@ -286,7 +401,8 @@ export class InvoiceController {
     let doc = await load();
     if (doc && doc.versions[0]?.version !== doc.version) doc = await load();
     if (!doc) throw new NotFoundException();
-    if (doc.versions[0]?.version !== doc.version) throw new ConflictException("Inconsistent invoice snapshot");
+    if (doc.versions[0]?.version !== doc.version)
+      throw new ConflictException("Inconsistent invoice snapshot");
     const current = doc.versions.find(v =>
       ["raw_json", "draft", "reviewed_json", "processed_json"].includes(v.kind)
     );
@@ -301,6 +417,57 @@ export class InvoiceController {
       draft: revision?.payload ?? null,
       template: emptyV3(doc.files.reduce((n, f) => n + f.pages, 0)),
     };
+  }
+  @Get(":id/preview")
+  @Header("Cache-Control", "private, no-store")
+  async preview(@Param("id") key: string, @Query("version") value: string) {
+    const invoiceId = id.parse(key);
+    const version = z.coerce.number().int().positive().parse(value);
+    return this.service.db.$transaction(
+      async tx => {
+        const doc = await tx.invoice.findUnique({
+          where: { id: invoiceId },
+          select: {
+            version: true,
+            status: true,
+            files: { select: { pages: true } },
+            versions: {
+              where: { kind: "raw_json" },
+              orderBy: { version: "desc" },
+              take: 1,
+              select: { version: true, payload: true },
+            },
+          },
+        });
+        if (!doc?.versions.length) throw new NotFoundException();
+        if (doc.version !== version || doc.status === "queued") throw new ConflictException();
+        const raw = doc.versions[0];
+        const result = await processInvoice(
+          tx,
+          rawSchema.parse(raw.payload),
+          false,
+          doc.files.reduce((n, f) => n + f.pages, 0)
+        );
+        return {
+          version,
+          rawVersion: raw.version,
+          supplier: result.romSupplier,
+          alias: !!result.supplierRuleId,
+          items: result.items.map(l => ({
+            name: l.name,
+            unit: l.unit,
+            match: l.romName,
+            sku: l.sku,
+            base: l.base,
+            factor: l.factor,
+            evidence: l.evidence,
+            conversion:
+              !!l.itemId && !!l.factor && !l.calc.problems.some(p => p === "unit" || p === "factor"),
+          })),
+        };
+      },
+      { timeout: 30000 }
+    );
   }
   @Get(":id/version/:v")
   @Header("Cache-Control", "private, no-store")
@@ -318,7 +485,7 @@ export class InvoiceController {
     const b = z
       .object({
         version: z.number().int().positive(),
-        action: z.enum(["read", "process", "import", "draft", "review"]),
+        action: z.enum(["read", "process", "import", "draft", "review", "propose"]),
         data: z.unknown(),
       })
       .strict()
