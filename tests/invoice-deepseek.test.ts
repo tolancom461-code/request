@@ -89,8 +89,10 @@ it("sends one inline image and validates JSON before matching", async () => {
   expect(request).toMatchObject({ redirect: "error", headers: { Authorization: "Bearer test-only" } });
   const body = JSON.parse(String(request?.body));
   expect(body).toMatchObject({ model: flash, response_format: { type: "json_object" } });
+  const wire = JSON.parse(JSON.stringify(outputSchema()));
+  wire.properties.items.items.required = ["name", "page", "quantity", "unit", "price"];
   expect(body.messages).toEqual([
-    { role: "system", content: expect.stringContaining(JSON.stringify(outputSchema())) },
+    { role: "system", content: expect.stringContaining(JSON.stringify(wire)) },
     {
       role: "user",
       content: [
@@ -108,6 +110,57 @@ it("sends one inline image and validates JSON before matching", async () => {
     "zero quantity",
   ])
     expect(body.messages[0].content).toContain(term);
+});
+const compact = { name: "تجريبي", page: 1, quantity: "٢", unit: "حبة", price: "1,200.50" };
+it("expands a compact 60-line result into the full strict contract, with no extra request", async () => {
+  const items = Array.from({ length: 60 }, (_, i) => ({
+    ...compact,
+    code: String(i).padStart(4, "0"),
+    page: 1 + Math.floor(i / 15),
+  }));
+  const raw = { ...emptyRaw(4), items, grandTotal: "١٤٤٬٠٦٠٫٠٠", invoiceDiscountPercent: "٠٪" };
+  http.mockResolvedValueOnce(complete(JSON.stringify(raw)));
+  const result = await source.extract([image, image, image, image], flash);
+  expect(result.raw.items).toHaveLength(60);
+  expect(result.raw.items[59]).toEqual({
+    ...emptyRaw().items[0],
+    ...compact,
+    quantity: "2",
+    price: "1200.50",
+    page: 4,
+    code: "0059",
+  });
+  expect(result.raw).toMatchObject({ grandTotal: "144060.00", invoiceDiscountPercent: "0" });
+  expect(http).toHaveBeenCalledTimes(1);
+});
+it("keeps line discounts distinct from rates and drops only unusable image coordinates", async () => {
+  const item = { ...compact, box: [20, 30, 110, 40], taxRate: "15%", discount: "0.0%", discountPercent: "0" };
+  http.mockResolvedValueOnce(complete(JSON.stringify({ ...emptyRaw(), items: [item] })));
+  const result = await source.extract([image], flash);
+  expect(result.raw.items[0]).toMatchObject({
+    box: null,
+    taxRate: "15",
+    discount: null,
+    discountPercent: "0.0",
+  });
+  expect(result.usage).toMatchObject({ discardedBoxes: 1 });
+});
+it.each([
+  { price: "1,234" },
+  { quantity: "1,5" },
+  { discount: "12%", discountPercent: "10" },
+  { tax: "15%" },
+  { unit: undefined },
+  { itemId: "injected" },
+  { box: ["0", 0, 1, 1] },
+])("does not guess ambiguous fields or accept type/shape changes %#", async bad => {
+  http.mockResolvedValueOnce(complete(JSON.stringify({ ...emptyRaw(), items: [{ ...compact, ...bad }] })));
+  await expect(source.extract([image], flash)).rejects.toThrow("invalid_schema");
+});
+it("never treats a truncated response as a complete document even if its JSON parses", async () => {
+  http.mockResolvedValueOnce(complete(JSON.stringify({ ...emptyRaw(), items: [compact] }), "length"));
+  await expect(source.extract([image], flash)).rejects.toThrow("invalid_length");
+  expect(http).toHaveBeenCalledTimes(1);
 });
 it("keeps a fixed extraction prompt and excludes file identifiers and business context", async () => {
   const raw = emptyRaw();

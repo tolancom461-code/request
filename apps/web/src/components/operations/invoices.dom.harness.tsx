@@ -59,6 +59,55 @@ it("allows rematching persisted raw input when the matching step has not finishe
   expect(screen.queryByText("إتمام المراجعة")).toBeNull();
   unmount();
 });
+it("lets the reviewer choose a supplier and the suggested item's unit without keeping an old factor", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = {
+    id: "doc",
+    number: "Inv-demo",
+    files: [{ id: "file", name: "test.pdf", mime: "application/pdf", pages: 1 }],
+    versions: [],
+    jobs: [{ error: "invalid" }],
+    status: "attention",
+    draft: {
+      supplierAlternatives: [{ id: "a", supplierName: "المورد التجريبي", supplierCode: "A1" }],
+      items: [
+        {
+          name: "اختبار",
+          factor: "42",
+          confirmed: true,
+          units: [{ unit: { nameAr: "حبة" }, conversionFactorToBase: "42" }],
+          alternatives: [
+            {
+              id: "i",
+              sku: "X1",
+              name: "قهوة تجريبية",
+              units: [{ unit: { nameAr: "كيلوجرام" }, isBaseUnit: true, conversionFactorToBase: "1" }],
+            },
+          ],
+          calc: { problems: [] },
+        },
+      ],
+      totals: {},
+      errors: [],
+      valid: false,
+    },
+  };
+  vi.mocked(workspaceFetch).mockImplementation(async path =>
+    Response.json(path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc)
+  );
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("Inv-demo"));
+  fireEvent.click(await screen.findByText(/المورد التجريبي · A1/));
+  expect(screen.getByText("✓ المورد التجريبي")).toBeTruthy();
+  expect((screen.getByLabelText("تأكيد الربط") as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(screen.getByText(/قهوة تجريبية · X1/));
+  expect(screen.queryByText("حبة × 42")).toBeNull();
+  const factor = screen.getByLabelText("معامل التحويل") as HTMLInputElement;
+  expect(factor.value).toBe("");
+  fireEvent.click(screen.getByText("كيلوجرام × 1"));
+  expect(factor.value).toBe("1");
+  expect(screen.queryByText("invalid")).toBeNull();
+});
 it("shows V3 review controls, blocks review and invalidates stale confirmations on edit", async () => {
   await i18n.changeLanguage("ar");
   const doc = {

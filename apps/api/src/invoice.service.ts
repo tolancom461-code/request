@@ -319,7 +319,19 @@ export class InvoiceService {
       } catch (e) {
         const error =
           e instanceof Error &&
-          ["unknown", "access", "temporary", "config", "provider", "invalid"].includes(e.message)
+          [
+            "unknown",
+            "access",
+            "temporary",
+            "config",
+            "provider",
+            "invalid",
+            "invalid_length",
+            "invalid_schema",
+            "invalid_page",
+            "invalid_identity",
+            "invalid_json",
+          ].includes(e.message)
             ? e.message
             : "failed";
         const retry = error === "temporary" && attempt < invoiceSettings().attempts;

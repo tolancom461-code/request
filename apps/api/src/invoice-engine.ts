@@ -430,18 +430,79 @@ type CatalogItem = {
   }[];
 };
 type InvoiceSupplier = { id: string; supplierName: string; supplierCode: string; taxNumber: string | null };
+// Keep rule and document keys stable. These folds are for catalog lookup only.
+const digits = (s: string) => s.replace(/[٠-٩۰-۹]/g, c => String(c.charCodeAt(0) & 15));
+const sellerName = (s: string | null) =>
+  digits(norm(s))
+    .replace(/[.،,]+(?!\d)/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+const taxId = (s: string | null) => digits(norm(s)).replace(/\s/g, "");
+const commonSellerWords = new Set([
+  "شركة",
+  "مؤسسة",
+  "للتجارة",
+  "التجارية",
+  "المحدودة",
+  "العالمية",
+  "الغذائية",
+  "للتوزيع",
+  "مساهمة",
+  "مقفلة",
+  "co",
+  "llc",
+  "trading",
+  "company",
+  "for",
+]);
+function sellerWords(s: string | null) {
+  return [
+    ...new Set(
+      (sellerName(s).match(/[\p{L}\d]+/gu) ?? []).filter(w => w.length >= 3 && !commonSellerWords.has(w))
+    ),
+  ];
+}
+export function suggestSuppliers(
+  source: Pick<Draft, "supplier" | "taxNumber" | "supplierCode">,
+  suppliers: InvoiceSupplier[]
+) {
+  const words = sellerWords(source.supplier),
+    tax = taxId(source.taxNumber);
+  if (!words.length) return [];
+  const candidates = suppliers.map(s => ({ s, words: sellerWords(s.supplierName) }));
+  const counts = new Map<string, number>();
+  for (const c of candidates) for (const w of c.words) counts.set(w, (counts.get(w) ?? 0) + 1);
+  return candidates
+    .flatMap(({ s, words: other }) => {
+      if (tax && taxId(s.taxNumber) && tax !== taxId(s.taxNumber)) return [];
+      const common = words.filter(w => other.includes(w));
+      if (common.length < 2 && !(common.length === 1 && common[0].length >= 4 && counts.get(common[0]) === 1))
+        return [];
+      return [
+        {
+          id: s.id,
+          supplierName: s.supplierName,
+          supplierCode: s.supplierCode,
+          score: common.length / (words.length + other.length),
+        },
+      ];
+    })
+    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+    .slice(0, 3)
+    .map(({ id, supplierName, supplierCode }) => ({ id, supplierName, supplierCode }));
+}
 export function matchSupplier(
   source: Pick<Draft, "supplier" | "supplierCode" | "taxNumber">,
   suppliers: InvoiceSupplier[],
   selectedId: string | null = null
 ) {
-  const name = norm(source.supplier),
-    tax = norm(source.taxNumber),
+  const name = sellerName(source.supplier),
+    tax = taxId(source.taxNumber),
     code = norm(source.supplierCode);
   const candidates = suppliers.filter(
     s =>
-      (name && norm(s.supplierName) === name) ||
-      (tax && norm(s.taxNumber) === tax) ||
+      (name && sellerName(s.supplierName) === name) ||
+      (tax && taxId(s.taxNumber) === tax) ||
       (code && norm(s.supplierCode) === code)
   );
   const candidate = selectedId
@@ -451,18 +512,19 @@ export function matchSupplier(
       : undefined;
   const conflict =
     !!candidate &&
-    (!!(tax && norm(candidate.taxNumber) && norm(candidate.taxNumber) !== tax) ||
+    (!!(tax && taxId(candidate.taxNumber) && taxId(candidate.taxNumber) !== tax) ||
       !!(code && norm(candidate.supplierCode) !== code && !selectedId) ||
       suppliers.some(
         s =>
-          s.id !== candidate.id && ((code && norm(s.supplierCode) === code) || (tax && norm(s.taxNumber) === tax))
+          s.id !== candidate.id &&
+          ((code && norm(s.supplierCode) === code) || (tax && taxId(s.taxNumber) === tax))
       ));
   // An empty tax number in ROM does not contradict a unique exact seller name.
   const unverifiedTax = !!(
     candidate &&
     tax &&
-    !norm(candidate.taxNumber) &&
-    norm(candidate.supplierName) !== name &&
+    !taxId(candidate.taxNumber) &&
+    sellerName(candidate.supplierName) !== name &&
     !selectedId
   );
   return {
@@ -473,6 +535,18 @@ export function matchSupplier(
 
 // Only meaningful words contribute to suggestions. Never use this normalization for automatic links.
 const unitsAndFillers = new Set([
+  "شد",
+  "وزن",
+  "عدد",
+  "حبات",
+  "بالحبة",
+  "بالكيلو",
+  "كيلوجرام",
+  "كيلوغرام",
+  "كج",
+  "ctn",
+  "carton",
+  "ملي",
   "kg",
   "gm",
   "mg",
@@ -498,26 +572,67 @@ const unitsAndFillers = new Set([
   "new",
 ]);
 const broadWords = new Set(["قهوة", "قهوه", "coffee", "شاي", "tea", "حليب", "milk", "مياه", "ماء", "water"]);
+// Spelling variants only influence the order of review options. Never use for identity or rule keys.
+const suggestionSpelling = new Map([
+  ["طماط", "طماطم"],
+  ["نعنع", "نعناع"],
+  ["فروله", "فراوله"],
+  ["شكولاته", "شوكولاته"],
+  ["شوكولا", "شوكولاته"],
+]);
 function productWords(s: string) {
   return [
     ...new Set(
       (s.match(/[\p{L}\p{M}]+/gu) ?? [])
         .filter(w => w.length > 1 && !unitsAndFillers.has(w))
-        .map(w => (w.length > 4 ? w.replace(/^ال/, "") : w))
+        .map(w => (w.length > 4 ? w.replace(/^ال/, "") : w).replace(/ة$/, "ه").replace(/ى$/, "ي"))
+        .map(w => suggestionSpelling.get(w) ?? w)
     ),
   ];
 }
 function wordScore(words: string[], names: string[]) {
   if (!words.length) return 0;
-  const matches = words.filter(w => names.some(n => n.includes(w) && productWords(n).includes(w)));
+  const matches = words.filter(w => names.includes(w));
   if (words.some(w => !broadWords.has(w)) && !matches.some(w => !broadWords.has(w))) return 0;
   return (matches.length * 40) / words.length;
+}
+const unitGroups = [
+  ["كيلوجرام", "كيلوغرام", "كيلو", "كجم", "كج", "كغ", "kg", "kilogram"],
+  ["جرام", "غرام", "جم", "g", "gm", "gram"],
+  ["كرتون", "كرتونة", "ctn", "carton"],
+  ["لتر", "ltr", "liter", "litre"],
+  ["ملليلتر", "مل", "ml", "milliliter"],
+  ["قطعة", "قطعه", "pcs", "pc", "piece"],
+  ["حبة", "حبه", "each", "ea"],
+];
+function unitKey(s: string | null) {
+  const plain = digits(norm(s)).replace(/^\(1\)\s*/, "");
+  return unitGroups.find(group => group.includes(plain))?.[0] ?? plain;
+}
+function matchingUnits(item: CatalogItem, unit: string | null) {
+  const key = unitKey(unit);
+  return !key
+    ? []
+    : item.itemUnits.filter(u => [u.unit.code, u.unit.nameAr, u.unit.nameEn].some(v => unitKey(v) === key));
+}
+function productName(s: string | null) {
+  return digits(norm(s)).replace(/\s*[*×]\s*/gu, "×");
+}
+function sizes(s: string) {
+  return s.match(/\d+(?:\.\d+)?/g) ?? [];
+}
+function indexCatalog(items: CatalogItem[]) {
+  return items.map(i => {
+    const names = [i.nameAr, i.nameEn, i.nameUr].map(productName).filter(Boolean);
+    return { i, names, words: [...new Set(names.flatMap(productWords))], numbers: names.flatMap(sizes) };
+  });
 }
 export function matchRow(
   l: Row,
   items: CatalogItem[],
   learned: { itemId: string; baseUnitId: string; factor: Prisma.Decimal }[],
-  linked: ReadonlySet<string> = new Set()
+  linked: ReadonlySet<string> = new Set(),
+  index = indexCatalog(items)
 ) {
   const unique = [
     ...new Map(learned.map(r => [JSON.stringify([r.itemId, r.baseUnitId, r.factor.toFixed()]), r])).values(),
@@ -525,15 +640,38 @@ export function matchRow(
   const known = unique.filter(r =>
     items.some(i => i.id === r.itemId && i.itemUnits.some(u => u.isBaseUnit && u.unitId === r.baseUnitId))
   );
-  const words = productWords(norm(l.name));
-  const ranked = items
-    .map(i => {
-      const names = [i.nameAr, i.nameEn, i.nameUr].map(norm).filter(Boolean);
-      const exact = words.length > 0 && names.includes(norm(l.name));
+  const name = productName(l.name),
+    words = productWords(name),
+    numbers = sizes(name);
+  const kg = unitKey(l.unit) === "كيلوجرام" && !l.pack && !l.brand && !numbers.length;
+  const stem = kg ? name.replace(/\s+(?:بالكيلو|كيلو|كجم|كيلوجرام)$/u, "") : "";
+  const kgNames = new Set(stem && words.length ? [stem + " بالكيلو", stem + " 1 كيلو", stem + " 1 كجم"] : []);
+  const ranked = index
+    .map(({ i, names, words: tokens, numbers: catalogNumbers }) => {
+      const exact = words.length > 0 && names.includes(name);
+      const kgName = kgNames.size > 0 && names.some(v => kgNames.has(v));
+      const weighed = kgName && linked.has(i.id) && matchingUnits(i, l.unit).length === 1;
       const barcode = !!l.barcode && l.barcode === i.barcode;
       const memory = known.find(r => r.itemId === i.id);
-      const score = memory ? 100 : barcode ? 90 : exact ? 80 : l.code === i.sku ? 65 : wordScore(words, names);
-      return { i, score, barcode, memory, exact };
+      const byCode = !!l.code && l.code === i.sku;
+      let score = memory
+        ? 100
+        : barcode
+          ? 90
+          : exact
+            ? 80
+            : weighed
+              ? 75
+              : byCode
+                ? 65
+                : wordScore(words, tokens);
+      if (score > 0 && score <= 40) {
+        if (numbers.length && catalogNumbers.length)
+          score += numbers.every(n => catalogNumbers.includes(n)) ? 10 : -Math.min(10, score / 2);
+        if (linked.has(i.id)) score += 6;
+        if (matchingUnits(i, l.unit).length === 1) score += 3;
+      }
+      return { i, score, barcode, memory, exact, weighed, kgName, byCode };
     })
     .filter(v => v.score)
     .sort(
@@ -549,16 +687,13 @@ export function matchRow(
     known.length !== unique.length ||
     known.length > 1 ||
     (!!l.barcode && !best.barcode && !best.memory) ||
-    ranked.slice(1).some(x => x.barcode || x.exact) ||
+    ranked.slice(1).some(x => x.barcode || x.exact || x.kgName || x.byCode) ||
     (!!best.memory && !!l.barcode && !!best.i.barcode && !best.barcode) ||
     (!best.memory &&
       !!(l.pack || l.brand) &&
       ![l.pack, l.brand].every(p => !p || (" " + norm(best.i.nameAr) + " ").includes(" " + norm(p) + " ")));
-  const auto = !unsafe && best.score >= 80;
-  const units =
-    best?.i.itemUnits.filter(
-      u => !!l.unit && [u.unit.nameAr, u.unit.nameEn, u.unit.code].map(norm).includes(norm(l.unit))
-    ) || [];
+  const auto = !unsafe && best.score >= 75;
+  const units = best ? matchingUnits(best.i, l.unit) : [];
   return {
     itemId: auto ? best.i.id : null,
     factor: auto
@@ -572,10 +707,20 @@ export function matchRow(
           ? "memory"
           : best.barcode
             ? "barcode"
-            : best.exact
+            : best.exact || best.weighed
               ? "name"
               : "similar",
-    alternatives: ranked.slice(0, 4).map(({ i }) => ({ id: i.id, name: i.nameAr, sku: i.sku })),
+    alternatives: ranked.slice(0, 4).map(({ i }) => ({
+      id: i.id,
+      name: i.nameAr,
+      sku: i.sku,
+      linked: linked.has(i.id),
+      units: i.itemUnits.map(u => ({
+        unit: { nameAr: u.unit.nameAr },
+        isBaseUnit: u.isBaseUnit,
+        conversionFactorToBase: u.conversionFactorToBase.toFixed(),
+      })),
+    })),
   };
 }
 
@@ -629,17 +774,19 @@ export async function processInvoice(
           orderBy: { effective: "desc" },
         })
       : [];
+  const index = indexCatalog(catalog);
   const matches = input.items.map((l, i) => {
     const key = ruleKey(l);
     const eligible = rules.filter(r => r.matchKey === key);
+    const extra = (l as Row).additionalBarcodes ?? [];
+    const codes = [l.barcode, ...extra].filter((v): v is string => !!v);
     const m = matchRow(
-      l,
+      codes.length === 1 && !l.barcode ? { ...l, barcode: codes[0] } : l,
       catalog,
       eligible.filter(r => +r.effective === +eligible[0].effective),
-      linked
+      linked,
+      index
     );
-    const extra = (l as Row).additionalBarcodes ?? [];
-    const codes = [l.barcode, ...extra].filter(Boolean);
     if (new Set(codes).size > 1) {
       m.itemId = null;
       m.factor = null;
@@ -695,10 +842,7 @@ export async function processInvoice(
       c.problems.push("conflict");
     if (m.itemId && !m.confirmed) c.problems.push("confirm");
     const item = catalog.find(v => v.id === m.itemId);
-    const knownUnit =
-      item?.itemUnits.filter(
-        u => !!m.unit && [u.unit.code, u.unit.nameAr, u.unit.nameEn].map(norm).includes(norm(m.unit))
-      ) ?? [];
+    const knownUnit = item ? matchingUnits(item, m.unit) : [];
     if (knownUnit.length === 1 && m.factor && !knownUnit[0].conversionFactorToBase.eq(m.factor) && !m.pack)
       c.problems.push("factor");
     const last = result.totals.total !== null && !c.free ? (p?.lastCost?.toFixed() ?? null) : null;
@@ -716,6 +860,7 @@ export async function processInvoice(
   return {
     ...draft,
     romSupplier: supplier?.supplierName ?? null,
+    supplierAlternatives: supplier || supplierConflict ? [] : suggestSuppliers(input, suppliers),
     items,
     errors: result.errors,
     totals: result.totals,

@@ -67,6 +67,32 @@ function useLabels() {
     received: t("الوارد", "Inbox", "موصول"),
     queued: t("جارٍ التحليل", "Reading", "تجزیہ"),
     failed: t("تعذر التحليل", "Failed", "ناکام"),
+    invalid_length: t(
+      "توقف الرد قبل نهاية الفاتورة. راجع الصفحات واستكمل JSON من الأصل.",
+      "Response truncated. Check pages and complete the JSON from the original.",
+      "جواب نامکمل ہے۔ اصل صفحات سے JSON مکمل کریں۔"
+    ),
+    invalid_json: t("تعذرت قراءة صيغة JSON", "Malformed JSON", "JSON کی ساخت درست نہیں"),
+    invalid_schema: t(
+      "حقول القراءة لا تطابق قالب الفاتورة",
+      "Unexpected invoice fields or values",
+      "بل کے خانے سانچے کے مطابق نہیں"
+    ),
+    invalid_page: t(
+      "ترقيم الصفحات في الرد لا يطابق الملفات",
+      "Response pages do not match files",
+      "صفحات فائلوں سے مطابقت نہیں رکھتے"
+    ),
+    invalid_identity: t(
+      "لم تُقرأ أسماء أصناف أو أكواد أو باركود",
+      "No readable item names or codes",
+      "اشیاء کے نام یا کوڈ نہیں ملے"
+    ),
+    invalid: t(
+      "تعذر التحقق من نتيجة القراءة",
+      "Could not validate the response",
+      "نتیجے کی تصدیق نہیں ہو سکی"
+    ),
     draft: t("مسودات", "Drafts", "مسودے"),
     attention: t("تحتاج مراجعة", "Check", "جائزہ"),
     duplicate: t("اشتباه تكرار", "Duplicates", "نقل"),
@@ -469,6 +495,14 @@ export function InvoicePage({ live }: { live: boolean }) {
     change(true);
   };
   const line = data?.items[selected];
+  const chooseSupplier = (x: MapRow) =>
+    data &&
+    edit({
+      ...data,
+      romSupplier: x.supplierName,
+      supplierId: x.id,
+      items: data.items.map((l: MapRow) => ({ ...l, confirmed: false, propose: false })),
+    });
   const editLine = (v: MapRow) => {
     if (data)
       edit({
@@ -504,14 +538,22 @@ export function InvoicePage({ live }: { live: boolean }) {
             }
             value={(item ? line : data)?.[k] ?? ""}
             onChange={e => {
+              if (!data) return;
               const v = e.target.value || null;
               const field = { [k]: k === "page" && v ? Number(v) : v };
-              if (item) editLine(field);
+              if (item) editLine(k === "unit" ? { ...field, factor: null } : field);
               else
                 edit({
                   ...data,
                   ...field,
-                  ...(["supplier", "supplierCode", "taxNumber"].includes(k) ? { supplierId: null } : {}),
+                  ...(["supplier", "supplierCode", "taxNumber"].includes(k)
+                    ? {
+                        supplierId: null,
+                        romSupplier: null,
+                        supplierAlternatives: [],
+                        items: data.items.map((l: MapRow) => ({ ...l, confirmed: false, propose: false })),
+                      }
+                    : {}),
                 });
             }}
           />
@@ -742,7 +784,9 @@ export function InvoicePage({ live }: { live: boolean }) {
             )}
             <bdi>{doc.number}</bdi>
             <strong>{labels[doc.status]}</strong> {selectedFile}
-            {doc.jobs[0]?.error && <span>{doc.jobs[0].error}</span>}
+            {doc.status === "failed" && doc.jobs[0]?.error && (
+              <span role="alert">{labels[doc.jobs[0].error] || doc.jobs[0].error}</span>
+            )}
             <button
               disabled={readonly || !list?.settings.enabled}
               onClick={() => {
@@ -903,17 +947,19 @@ export function InvoicePage({ live }: { live: boolean }) {
                           : t("حدد مورد روم", "Select supplier", "سپلائر منتخب کریں")}
                       </strong>
                     </div>
-                    <Lookup
-                      kind="supplier"
-                      onPick={x =>
-                        edit({
-                          ...data,
-                          romSupplier: x.supplierName,
-                          supplierId: x.id,
-                          items: data.items.map((l: MapRow) => ({ ...l, confirmed: false, propose: false })),
-                        })
-                      }
-                    />
+                    {!data.supplierId && data.supplierAlternatives?.length > 0 && (
+                      <div className="iv-flex">
+                        <span>
+                          {t("موردون مقترحون للمراجعة", "Suggested suppliers", "تجویز کردہ سپلائرز")}
+                        </span>
+                        {data.supplierAlternatives.map((x: MapRow) => (
+                          <button key={x.id} onClick={() => chooseSupplier(x)}>
+                            {x.supplierName} · {x.supplierCode}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <Lookup kind="supplier" onPick={chooseSupplier} />
                     <details open={!!data.history}>
                       <summary>
                         {labels.history} {data.history}
@@ -1105,9 +1151,19 @@ export function InvoicePage({ live }: { live: boolean }) {
                           {line.alternatives?.map((x: MapRow) => (
                             <button
                               key={x.id}
-                              onClick={() => editLine({ itemId: x.id, romName: x.name, factor: null, base: null })}
+                              onClick={() =>
+                                editLine({
+                                  itemId: x.id,
+                                  romName: x.name,
+                                  factor: null,
+                                  base: x.units?.find((u: MapRow) => u.isBaseUnit)?.unit.nameAr ?? null,
+                                  units: x.units ?? [],
+                                  propose: false,
+                                })
+                              }
                             >
                               {x.name} · {x.sku}
+                              {x.linked && !dirty ? t(" · مرتبط بالمورد", " · linked", " · منسلک") : ""}
                             </button>
                           ))}
                         </div>
@@ -1118,13 +1174,16 @@ export function InvoicePage({ live }: { live: boolean }) {
                               itemId: x.id,
                               romName: x.nameAr,
                               factor: null,
+                              propose: false,
                               base: x.itemUnits.find((u: MapRow) => u.isBaseUnit)?.unit.nameAr,
                               units: x.itemUnits,
                             })
                           }
                         />
                         <div className="iv-flex">
-                          {line.units?.map((u: MapRow) => (
+                          {(
+                            line.units ?? line.alternatives?.find((a: MapRow) => a.id === line.itemId)?.units
+                          )?.map((u: MapRow) => (
                             <button
                               key={u.unit.nameAr}
                               onClick={() => editLine({ unit: u.unit.nameAr, factor: u.conversionFactorToBase })}

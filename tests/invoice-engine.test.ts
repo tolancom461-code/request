@@ -9,6 +9,7 @@ import {
   calculate,
   matchRow,
   matchSupplier,
+  suggestSuppliers,
   ruleKey,
   outputSchema,
 } from "../apps/api/src/invoice-engine.js";
@@ -129,6 +130,80 @@ it("accepts unique seller names with missing catalog tax but never merges contra
   expect(matchSupplier(source, [seller, different]).supplier).toBeUndefined();
   expect(matchSupplier(source, [seller, different], "a").supplierConflict).toBe(true);
   expect(matchSupplier({ ...source, supplierCode: "other" }, [seller]).supplier).toBeUndefined();
+});
+it("distinguishes punctuation from a seller alias and respects tax conflicts across digit sets", () => {
+  const a = { id: "a", supplierName: "شركة الروابي ش ش و", supplierCode: "S1", taxNumber: null };
+  const src = { supplier: "شركة الروابي ش.ش.و", taxNumber: "١٢٣", supplierCode: null };
+  expect(matchSupplier(src, [a]).supplier).toBe(a);
+  expect(
+    matchSupplier(src, [a, { ...a, id: "b", supplierName: "شركة ثانية", taxNumber: "123" }]).supplierConflict
+  ).toBe(true);
+  const alias = { ...src, supplier: "شركة الروابي للتجارة" };
+  expect(matchSupplier(alias, [a]).supplier).toBeUndefined();
+  expect(suggestSuppliers(alias, [a])).toEqual([
+    { id: "a", supplierName: a.supplierName, supplierCode: "S1" },
+  ]);
+  expect(suggestSuppliers(alias, [{ ...a, taxNumber: "124" }])).toEqual([]);
+  expect(suggestSuppliers({ ...src, supplier: "شركة للتجارة" }, [a])).toEqual([]);
+});
+it("requires supplier, identity and one active unit for a weight suffix", () => {
+  const product = {
+    id: "b",
+    nameAr: "بصل أحمر 1 كيلو",
+    nameEn: null,
+    nameUr: null,
+    barcode: null,
+    sku: "A",
+    itemUnits: [
+      {
+        unitId: "u",
+        isBaseUnit: true,
+        unit: { nameAr: "كيلوجرام", nameEn: null, code: "kg" },
+        conversionFactorToBase: new Prisma.Decimal(1),
+      },
+    ],
+  };
+  const line = { ...row, name: "بصل احمر", unit: "(١)كيلو" },
+    linked = new Set(["b"]);
+  expect(matchRow(line, [product], [], linked)).toMatchObject({ itemId: "b", factor: "1" });
+  expect(matchRow(line, [product], []).itemId).toBeNull();
+  for (const change of [
+    { unit: "كرتون" },
+    { unit: "(2)كيلو" },
+    { pack: "12" },
+    { brand: "آخر" },
+    { name: "بصل أبيض" },
+    { barcode: "000" },
+  ])
+    expect(matchRow({ ...line, ...change }, [product], [], linked).itemId).toBeNull();
+  expect(
+    matchRow(line, [{ ...product, itemUnits: [...product.itemUnits, ...product.itemUnits] }], [], linked)
+      .itemId
+  ).toBeNull();
+  expect(
+    matchRow(line, [product, { ...product, id: "z", sku: "z" }], [], new Set(["b", "z"])).itemId
+  ).toBeNull();
+});
+it("ranks sizes and units as suggestions only, not by the word شد", () => {
+  const item = (id: string, nameAr: string) => ({
+    id,
+    nameAr,
+    sku: id,
+    nameEn: null,
+    nameUr: null,
+    barcode: null,
+    itemUnits: [],
+  });
+  const m = matchRow(
+    { ...row, name: "عصير تفاح شد ٢٤" },
+    [item("1", "عصير تفاح 12"), item("2", "عصير تفاح 24 حبة"), item("3", "خبز شد 24")],
+    []
+  );
+  expect(m.itemId).toBeNull();
+  expect(m.alternatives.map(x => x.id)).toEqual(["2", "1"]);
+  const variant = matchRow({ ...row, name: "طماط" }, [item("4", "طماطم")], []);
+  expect(variant.alternatives.map(x => x.id)).toEqual(["4"]);
+  expect(variant.itemId).toBeNull();
 });
 it("re-reads a torn header/revision snapshot once and never opens an inconsistent draft", async () => {
   const id = "0294f1c7-6148-42d2-bc49-9cdf65c33880";
