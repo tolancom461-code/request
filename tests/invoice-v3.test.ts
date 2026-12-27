@@ -147,3 +147,79 @@ it("adds delivery, signed rounding and checks balance without mistaking it for t
   d.balanceDue = "0";
   expect(calculate(d).errors).toEqual(["paymentMismatch"]);
 });
+it("withholds invalid calculations when net values drift into the discount column", () => {
+  const d = draft();
+  Object.assign(d, {
+    discount: "0",
+    lineDiscountTotal: "0",
+    subtotalBeforeDiscount: "30",
+    net: "30",
+    tax: "4.50",
+    total: "34.50",
+  });
+  const line = d.items[0];
+  Object.assign(line, {
+    price: "46",
+    quantity: "0",
+    discount: "10",
+    net: "10",
+    tax: "1.50",
+    total: "11.50",
+    included: null,
+    taxRate: null,
+  });
+  d.items.push({ ...line, price: "23", quantity: "1", discount: "20", net: "20", tax: "3", total: "23" });
+  const result = calculate(d);
+  expect(result.totals.total).toBeNull();
+  expect(
+    result.lines.every(r => r.price === null && r.net === null && r.problems.includes("discountColumn"))
+  ).toBe(true);
+  expect(result.lines[0].problems).toContain("quantityCheck");
+  expect(result.lines[0].quantityHint).toBe("0.25");
+  expect(line.quantity).toBe("0");
+  expect(line.discount).toBe("10");
+  for (const row of d.items) Object.assign(row, { taxRate: "15", included: true, discount: "0" });
+  line.quantity = "0.25";
+  const fixed = calculate(d);
+  expect(fixed.totals.total).toBe("34.50");
+  expect(fixed.errors).toEqual([]);
+  expect(fixed.lines.every(r => !r.problems.length)).toBe(true);
+});
+it("keeps a real 50 percent discount when it happens to equal net", () => {
+  const d = draft();
+  Object.assign(d, { discount: "0", lineDiscountTotal: "500", net: "500", tax: "75", total: "575" });
+  Object.assign(d.items[0], { discount: "500", priceBasis: "beforeDiscount", net: "500" });
+  const r = calculate(d);
+  expect(r.lines[0].problems).toEqual([]);
+  expect(r.totals.total).toBe("575.00");
+});
+it("never suggests a paid quantity for a gift, an unverified discount or a return", () => {
+  for (const patch of [
+    { lineType: "free" },
+    { discount: "15" },
+    { lineType: "return" },
+    { tax: "10" },
+    { included: false },
+  ]) {
+    const d = draft();
+    d.discount = "0";
+    Object.assign(d.items[0], {
+      quantity: "0",
+      net: "10",
+      tax: "1.50",
+      total: "11.50",
+      price: "46",
+      included: null,
+      ...patch,
+    });
+    expect(calculate(d).lines[0].quantityHint).toBeNull();
+  }
+});
+it("does not show negative estimates for excessive invoice discounts or guess a missing tax basis", () => {
+  const d = draft();
+  d.discount = "1500";
+  expect(calculate(d).totals.total).toBeNull();
+  d.discount = "0";
+  d.items[0].included = null;
+  expect(calculate(d).totals.total).toBeNull();
+});

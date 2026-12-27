@@ -747,7 +747,8 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     const pageOne = {
       ...template,
       supplier: raw.supplier,
-      supplierCode: raw.supplierCode,
+      supplierCode: null,
+      taxNumber: "310000000000099",
       reference: tag + "-ds",
       date: raw.date,
       currency: "SAR",
@@ -775,6 +776,8 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     expect(visual.image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     expect(await call(entry, route + "/version/3")).toEqual(pageOne);
     const extracted = await call(entry, route);
+    expect(extracted.draft.supplierId).toBe(supplierId);
+    expect(extracted.version).toBe(extracted.versions[0].version);
     expect(extracted.draft.items[0]).toMatchObject({ itemId: milk.itemId, factor: "24", evidence: "memory" });
     expect(String(reader.mock.calls[0][1]?.body)).not.toContain(milk.itemId);
     expect(String(reader.mock.calls[0][1]?.body)).not.toContain(supplierId);
@@ -795,8 +798,12 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     await call(entry, route, { action: "process", version: 4 });
     const localDraft = (await call(entry, route)).draft;
     localDraft.items[0].confirmed = true;
+    localDraft.date = "2026-12-02";
     await call(entry, route, { action: "draft", version: 5, data: localDraft });
+    await call(entry, route, { action: "draft", version: 5, data: { ...localDraft, date: "2026-12-03" } }, 409);
     const saved = (await call(entry, route)).draft;
+    expect(saved.date).toBe(localDraft.date);
+    expect((await call(entry, route + "/version/3")).date).toBe(raw.date);
     expect(saved.items[0].calc).toMatchObject({ quantity: "72", price: "5" });
     await call(entry, route, { action: "review", version: 6, data: saved });
     expect((await call(entry, route)).status).toBe("reviewed");

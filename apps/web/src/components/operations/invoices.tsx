@@ -105,6 +105,16 @@ function useLabels() {
     item: t("مطابقة الصنف", "Match item", "شے کا انتخاب"),
     amount: t("الكمية أو السعر أو الخصم", "Check quantity, price and discount", "رقم"),
     lineTotal: t("فرق في حساب السطر", "Line mismatch", "فرق"),
+    quantityCheck: t(
+      "تحقق من الكمية. للبند مبلغ موجب وكمية صفرية أو غير مقروءة",
+      "Check quantity against the positive line total",
+      "مثبت رقم کی مقدار دیکھیں"
+    ),
+    discountColumn: t(
+      "مبلغ الخصم يطابق صافي البند ويتعارض مع الفاتورة. راجع عمود الخصم في الصورة",
+      "Discount repeats the net amount and conflicts with the invoice. Check the discount column.",
+      "رعایت خالص رقم سے ملتی ہے، اصل کالم چیک کریں"
+    ),
     confirm: t("تأكيد الربط", "Confirm match", "تصدیق"),
   };
   return { t, labels };
@@ -330,18 +340,22 @@ export function InvoicePage({ live }: { live: boolean }) {
     [dirty, change] = useState(false),
     [selected, select] = useState(0),
     [notice, msg] = useState(""),
+    [conflicted, setConflicted] = useState(false),
     [busy, lock] = useState(false),
     [json, show] = useState(""),
     [join, combine] = useState(false);
   const input = useRef<HTMLInputElement>(null),
     camera = useRef<HTMLInputElement>(null);
-  const fail = (e: unknown) =>
+  const fail = (e: unknown) => {
+    if (String(e).includes("409") && doc) setConflicted(true);
     msg(
       String(e).includes("409")
         ? t("تغيرت النسخة أو سبق توثيق المرجع، أعد فتح الفاتورة", "Conflict or duplicate, reopen", "دوبارہ کھولیں")
         : t("تعذر إتمام العملية. راجع الحقول والاتصال.", "Check fields and connection", "تفصیلات اور رابطہ دیکھیں")
     );
+  };
   const apply = (v: MapRow) => {
+    setConflicted(false);
     open(v);
     set(v.draft);
     change(false);
@@ -378,10 +392,13 @@ export function InvoicePage({ live }: { live: boolean }) {
     };
   }, [term, status, page, reload, live, doc]);
   useEffect(() => {
-    if (!live || !doc || (doc.status !== "queued" && doc.versions[0]?.kind !== "raw_json")) return;
+    if (!live || !doc || dirty || busy || (doc.status !== "queued" && doc.versions[0]?.kind !== "raw_json"))
+      return;
     let active = true;
     let tries = 0;
+    let pending = false;
     const timer = setInterval(() => {
+      if (pending) return;
       if (doc.status !== "queued" && ++tries > 8) {
         clearInterval(timer);
         msg(
@@ -393,20 +410,26 @@ export function InvoicePage({ live }: { live: boolean }) {
         );
         return;
       }
+      pending = true;
       void get("/" + doc.id)
         .then(v => {
-          if (active && v.status !== "queued" && v.version !== doc.version) {
+          if (active && v.status !== "queued" && v.version > doc.version) {
             apply(v);
             msg(labels[v.status]);
           }
         })
-        .catch(fail);
+        .catch(e => {
+          if (active) fail(e);
+        })
+        .finally(() => {
+          pending = false;
+        });
     }, 4000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [doc, live]);
+  }, [doc, live, dirty, busy]);
   useEffect(() => {
     if (!dirty) return;
     const stop = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -524,6 +547,7 @@ export function InvoicePage({ live }: { live: boolean }) {
           "کرنسی دیکھیں، خودکار تبدیلی نہیں"
         )
       : (labels[k] ?? k);
+  const noTotals = data?.totals?.total === null || Number(data?.totals?.total) < 0;
   const path = "/" + doc?.id;
   const action = (name: string) =>
     run(async () => {
@@ -687,6 +711,7 @@ export function InvoicePage({ live }: { live: boolean }) {
               disabled={busy}
               onClick={() => {
                 if (!dirty || confirm(t("تجاهل التعديلات غير المحفوظة؟", "Discard edits?", "ترمیم چھوڑیں؟"))) {
+                  setConflicted(false);
                   open(undefined);
                   change(false);
                   msg("");
@@ -695,6 +720,26 @@ export function InvoicePage({ live }: { live: boolean }) {
             >
               {t("رجوع للصندوق", "Inbox", "واپس")}
             </button>
+            {conflicted && (
+              <button
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    !dirty ||
+                    confirm(
+                      t(
+                        "تحميل النسخة المحفوظة سيلغي تعديلاتك غير المحفوظة. هل تتابع؟",
+                        "Reload and discard unsaved edits?",
+                        "غیر محفوظ تبدیلیاں ختم کرکے دوبارہ کھولیں؟"
+                      )
+                    )
+                  )
+                    void inspect(doc.id);
+                }}
+              >
+                {t("تحميل آخر نسخة", "Reload latest version", "تازہ نسخہ کھولیں")}
+              </button>
+            )}
             <bdi>{doc.number}</bdi>
             <strong>{labels[doc.status]}</strong> {selectedFile}
             {doc.jobs[0]?.error && <span>{doc.jobs[0].error}</span>}
@@ -899,6 +944,24 @@ export function InvoicePage({ live }: { live: boolean }) {
                   <fieldset disabled={readonly}>
                     {line && (
                       <div className="iv-line">
+                        {!dirty && line.calc?.quantityHint && (
+                          <p role="note">
+                            {t(
+                              "إذا كان سعر الوحدة شاملًا للضريبة ولا يوجد خصم، فالكمية المحتملة",
+                              "If tax is included and there is no discount, possible quantity",
+                              "اگر قیمت میں ٹیکس شامل اور رعایت صفر ہے تو ممکنہ مقدار"
+                            )}{" "}
+                            <bdi>
+                              {line.total} ÷ {line.price} = {line.calc.quantityHint} {line.unit}
+                            </bdi>
+                            .{" "}
+                            {t(
+                              "تحقق منها قبل إدخالها يدويًا.",
+                              "Verify before entering manually.",
+                              "درج کرنے سے پہلے تصدیق کریں۔"
+                            )}
+                          </p>
+                        )}
                         {fields(
                           [
                             "name",
@@ -1073,7 +1136,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                         {fields(["factor"], true)}
                         <p>
                           {line.base} ·{" "}
-                          {!dirty && line.calc?.price != null && (
+                          {!dirty && !noTotals && line.calc?.price != null && (
                             <>
                               {line.calc.quantity} × {line.calc.price} ·{" "}
                               <span
@@ -1219,11 +1282,19 @@ export function InvoicePage({ live }: { live: boolean }) {
                   {!dirty && (
                     <>
                       <p>
-                        {data.totals.total === null ? (
-                          t(
-                            "أُوقف حساب الإجمالي لحين مراجعة العملات أو المرتجعات",
-                            "Totals withheld pending currency or return review",
-                            "کرنسی یا واپسی کا جائزہ لیں"
+                        {noTotals ? (
+                          data.errors.includes("currency") || data.items.some((x: MapRow) => x.calc?.returned) ? (
+                            t(
+                              "أُوقف حساب الإجمالي لحين مراجعة العملات أو المرتجعات",
+                              "Totals withheld pending currency or return review",
+                              "کرنسی یا واپسی کا جائزہ لیں"
+                            )
+                          ) : (
+                            t(
+                              "أُوقف حساب الإجمالي. راجع الكميات والأسعار والخصومات والضريبة في الأصل.",
+                              "Totals withheld. Check quantities, prices, discounts and tax.",
+                              "مقدار، قیمت، رعایت اور ٹیکس چیک کریں۔"
+                            )
                           )
                         ) : (
                           <>
@@ -1249,7 +1320,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                     </button>
                     <button
                       className="primary"
-                      disabled={readonly || dirty || !data.valid}
+                      disabled={readonly || dirty || noTotals || !data.valid}
                       onClick={() => action("review")}
                     >
                       {t("إتمام المراجعة", "Complete review", "جائزہ مکمل")}

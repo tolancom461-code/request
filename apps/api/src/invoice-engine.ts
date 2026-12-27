@@ -245,7 +245,42 @@ export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
     if (returned) problems.push("returnLine");
     if (!l.name?.trim() || !l.itemId) problems.push("item");
     if (!l.unit?.trim() || !val(l.factor).gt(0)) problems.push("unit");
-    if (!q.gt(0) || l.price === null) problems.push("amount");
+    if (!q.gt(0)) problems.push(val(l.total).gt(0) ? "quantityCheck" : "amount");
+    if (l.price === null) problems.push("amount");
+    // Detect a shifted column only with contradictory evidence. A discount can legitimately equal net.
+    const discountColumn =
+      v3 &&
+      !returned &&
+      l.discount != null &&
+      val(l.discount).gt(0) &&
+      l.net != null &&
+      val(l.discount).eq(l.net) &&
+      ((d.lineDiscountTotal != null && val(l.discount).gt(d.lineDiscountTotal)) ||
+        (!l.priceBasis && raw.lt(l.discount)));
+    if (discountColumn) problems.push("discountColumn");
+    const hintAllowed =
+      v3 &&
+      !foreign &&
+      !returned &&
+      l.lineType !== "free" &&
+      !l.freeLabel &&
+      !val(l.freeQuantity).gt(0) &&
+      q.isZero() &&
+      price.gt(0) &&
+      l.included !== false &&
+      (discountColumn || (l.discount != null && val(l.discount).isZero())) &&
+      val(l.discountPercent).isZero() &&
+      d.discount != null &&
+      val(d.discount).isZero() &&
+      val(d.invoiceDiscountPercent).isZero() &&
+      l.net != null &&
+      l.tax != null &&
+      l.total != null &&
+      val(l.total).gt(0) &&
+      val(l.net).add(l.tax).eq(l.total);
+    // A possible interpretation only, never used as the billed quantity or to calculate totals.
+    const hint = hintAllowed ? val(l.total).div(price).toDP(6) : null;
+    const quantityHint = hint?.gt(0) && hint.mul(price).toDP(2).eq(l.total!) ? hint.toFixed() : null;
     if (l.taxRate == null || val(l.taxRate).gt(100) || l.included === null) problems.push("tax");
     if (l.currency != null && l.currency !== d.currency) problems.push("currency");
     const after = l.priceBasis === "afterDiscount";
@@ -275,13 +310,36 @@ export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
     };
     const initial = split(amount, !!l.included);
     const basis = d.discountBasis === "gross" ? initial.total : d.discountBasis === "net" ? initial.net : amount;
-    return { amount, before, discount, basis, split, initial, returned, free, problems, bonus };
+    return {
+      before,
+      beforeNet: split(before, !!l.included).net,
+      discount,
+      basis,
+      split,
+      initial,
+      returned,
+      free,
+      problems,
+      bonus,
+      quantityHint,
+    };
   });
-  const sum = (field: "before" | "discount" | "basis") => rows.reduce((a, r) => a.add(r[field]), zero);
-  const blocked = foreign || rows.some(r => r.returned);
+  const sum = (field: "before" | "beforeNet" | "discount" | "basis") =>
+    rows.reduce((a, r) => a.add(r[field]), zero);
+  // Unknown monetary inputs must not create fictitious discounts, tax or a negative invoice.
+  const invalidLine = rows.some(r =>
+    r.problems.some(k =>
+      ["quantityCheck", "amount", "tax", "discount", "discountColumn", "priceBasis"].includes(k)
+    )
+  );
+  const blocked = foreign || invalidLine || rows.some(r => r.returned);
   const base = blocked ? zero : sum("basis");
   if (!blocked) {
-    if (d.subtotalBeforeDiscount != null && !sum("before").eq(d.subtotalBeforeDiscount))
+    if (
+      d.subtotalBeforeDiscount != null &&
+      !sum("before").eq(d.subtotalBeforeDiscount) &&
+      !(v3 && d.items.some(l => l.included) && sum("beforeNet").eq(d.subtotalBeforeDiscount))
+    )
       bad("subtotalBeforeDiscount");
     if (d.lineDiscountTotal != null && !sum("discount").eq(d.lineDiscountTotal)) bad("lineDiscountTotal");
   }
@@ -301,46 +359,60 @@ export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
     net = val(d.deliveryNet),
     tax = val(d.deliveryTax);
   if (net.lt(0) || tax.lt(0) || (d.deliveryNet == null) !== (d.deliveryTax == null)) bad("deliveryCharge");
+  const withhold =
+    blocked ||
+    errors.some(k =>
+      ["discount", "discountBasis", "lineTotalsBasis", "deliveryCharge", "lineDiscountTotal"].includes(k)
+    );
   const lines = rows.map((r, i) => {
     const l = d.items[i];
-    if (!blocked) cumulative = cumulative.add(r.basis);
+    if (!withhold) cumulative = cumulative.add(r.basis);
     const target = base.gt(0) ? discount.mul(cumulative).div(base).toDP(2) : zero;
     const allocated = target.minus(share);
     share = target;
     const actual = allocated.isZero()
       ? r.initial
       : r.split(r.basis.minus(allocated), d.discountBasis ? d.discountBasis === "gross" : !!l.included);
-    if (!blocked) {
+    if (!withhold) {
       net = net.add(actual.net);
       tax = tax.add(actual.tax);
     }
     const printed = d.lineTotalsBasis === "beforeInvoiceDiscount" ? r.initial : actual;
-    if ((["net", "tax", "total"] as const).some(k => l[k] != null && !printed[k].eq(l[k]!)))
+    if (!withhold && (["net", "tax", "total"] as const).some(k => l[k] != null && !printed[k].eq(l[k]!)))
       r.problems.push("lineTotal");
     const qty = val(l.quantity).add(r.bonus).mul(val(l.factor));
     return {
-      problems: r.problems,
+      problems: [...new Set(r.problems)],
+      quantityHint: r.quantityHint,
       quantity: qty.toFixed(),
       free: r.free,
       returned: r.returned,
-      invoiceShare: blocked ? null : allocated.toFixed(2),
-      price: qty.gt(0) && !blocked ? actual.net.div(qty).toDP(6).toFixed() : null,
-      net: actual.net.toFixed(2),
-      tax: actual.tax.toFixed(2),
-      total: actual.total.toFixed(2),
+      invoiceShare: withhold ? null : allocated.toFixed(2),
+      price:
+        qty.gt(0) && !withhold && !r.problems.includes("lineTotal") ? actual.net.div(qty).toDP(6).toFixed() : null,
+      net: withhold ? null : actual.net.toFixed(2),
+      tax: withhold ? null : actual.tax.toFixed(2),
+      total: withhold ? null : actual.total.toFixed(2),
     };
   });
   const total = net.add(tax).add(val(d.rounding));
-  if (!blocked) {
+  if (!withhold) {
+    if (total.lt(0)) bad("rounding");
     if (d.paid != null && d.balanceDue != null && !val(d.paid).add(d.balanceDue).eq(total)) bad("paymentMismatch");
     if (d.currencyTotals?.some(v => v.total == null || !total.eq(v.total))) bad("currencyTotals");
     if (d.net == null || !net.eq(d.net)) bad("net");
     if (d.tax == null || !tax.eq(d.tax)) bad("tax");
     if (d.total == null || !total.eq(d.total)) bad("total");
   }
-  const totals = blocked
-    ? { net: null, tax: null, total: null, invoiceDiscount: null }
-    : { net: net.toFixed(2), tax: tax.toFixed(2), total: total.toFixed(2), invoiceDiscount: discount.toFixed(2) };
+  const totals =
+    withhold || total.lt(0)
+      ? { net: null, tax: null, total: null, invoiceDiscount: null }
+      : {
+          net: net.toFixed(2),
+          tax: tax.toFixed(2),
+          total: total.toFixed(2),
+          invoiceDiscount: discount.toFixed(2),
+        };
   return { errors: [...new Set(errors)], lines, totals };
 }
 type CatalogItem = {
@@ -357,10 +429,95 @@ type CatalogItem = {
     unit: { nameAr: string; nameEn: string | null; code: string };
   }[];
 };
+type InvoiceSupplier = { id: string; supplierName: string; supplierCode: string; taxNumber: string | null };
+export function matchSupplier(
+  source: Pick<Draft, "supplier" | "supplierCode" | "taxNumber">,
+  suppliers: InvoiceSupplier[],
+  selectedId: string | null = null
+) {
+  const name = norm(source.supplier),
+    tax = norm(source.taxNumber),
+    code = norm(source.supplierCode);
+  const candidates = suppliers.filter(
+    s =>
+      (name && norm(s.supplierName) === name) ||
+      (tax && norm(s.taxNumber) === tax) ||
+      (code && norm(s.supplierCode) === code)
+  );
+  const candidate = selectedId
+    ? suppliers.find(s => s.id === selectedId)
+    : candidates.length === 1
+      ? candidates[0]
+      : undefined;
+  const conflict =
+    !!candidate &&
+    (!!(tax && norm(candidate.taxNumber) && norm(candidate.taxNumber) !== tax) ||
+      !!(code && norm(candidate.supplierCode) !== code && !selectedId) ||
+      suppliers.some(
+        s =>
+          s.id !== candidate.id && ((code && norm(s.supplierCode) === code) || (tax && norm(s.taxNumber) === tax))
+      ));
+  // An empty tax number in ROM does not contradict a unique exact seller name.
+  const unverifiedTax = !!(
+    candidate &&
+    tax &&
+    !norm(candidate.taxNumber) &&
+    norm(candidate.supplierName) !== name &&
+    !selectedId
+  );
+  return {
+    supplier: !selectedId && (conflict || unverifiedTax) ? undefined : candidate,
+    supplierConflict: conflict || unverifiedTax || (!selectedId && candidates.length > 1),
+  };
+}
+
+// Only meaningful words contribute to suggestions. Never use this normalization for automatic links.
+const unitsAndFillers = new Set([
+  "kg",
+  "gm",
+  "mg",
+  "ml",
+  "pcs",
+  "pc",
+  "ltr",
+  "pack",
+  "box",
+  "الحبه",
+  "حبة",
+  "حبه",
+  "كيلو",
+  "كجم",
+  "كغ",
+  "جرام",
+  "جم",
+  "مل",
+  "لتر",
+  "علبة",
+  "علبه",
+  "كرتون",
+  "new",
+]);
+const broadWords = new Set(["قهوة", "قهوه", "coffee", "شاي", "tea", "حليب", "milk", "مياه", "ماء", "water"]);
+function productWords(s: string) {
+  return [
+    ...new Set(
+      (s.match(/[\p{L}\p{M}]+/gu) ?? [])
+        .filter(w => w.length > 1 && !unitsAndFillers.has(w))
+        .map(w => (w.length > 4 ? w.replace(/^ال/, "") : w))
+    ),
+  ];
+}
+function wordScore(words: string[], names: string[]) {
+  if (!words.length) return 0;
+  const matches = words.filter(w => names.some(n => n.includes(w) && productWords(n).includes(w)));
+  if (words.some(w => !broadWords.has(w)) && !matches.some(w => !broadWords.has(w))) return 0;
+  return (matches.length * 40) / words.length;
+}
 export function matchRow(
   l: Row,
   items: CatalogItem[],
-  learned: { itemId: string; baseUnitId: string; factor: Prisma.Decimal }[]
+  learned: { itemId: string; baseUnitId: string; factor: Prisma.Decimal }[],
+  linked: ReadonlySet<string> = new Set()
 ) {
   const unique = [
     ...new Map(learned.map(r => [JSON.stringify([r.itemId, r.baseUnitId, r.factor.toFixed()]), r])).values(),
@@ -368,26 +525,23 @@ export function matchRow(
   const known = unique.filter(r =>
     items.some(i => i.id === r.itemId && i.itemUnits.some(u => u.isBaseUnit && u.unitId === r.baseUnitId))
   );
-  const words = norm(l.name).split(" ").filter(Boolean);
+  const words = productWords(norm(l.name));
   const ranked = items
     .map(i => {
       const names = [i.nameAr, i.nameEn, i.nameUr].map(norm).filter(Boolean);
-      const exact = names.includes(norm(l.name));
+      const exact = words.length > 0 && names.includes(norm(l.name));
       const barcode = !!l.barcode && l.barcode === i.barcode;
       const memory = known.find(r => r.itemId === i.id);
-      const score = memory
-        ? 100
-        : barcode
-          ? 90
-          : exact
-            ? 80
-            : l.code === i.sku
-              ? 65
-              : (words.filter(w => names.some(n => n.split(" ").includes(w))).length * 40) / (words.length || 1);
+      const score = memory ? 100 : barcode ? 90 : exact ? 80 : l.code === i.sku ? 65 : wordScore(words, names);
       return { i, score, barcode, memory, exact };
     })
     .filter(v => v.score)
-    .sort((a, b) => b.score - a.score);
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(linked.has(b.i.id)) - Number(linked.has(a.i.id)) ||
+        a.i.sku.localeCompare(b.i.sku)
+    );
   const best = ranked[0];
   const unsafe =
     !best ||
@@ -437,20 +591,7 @@ export async function processInvoice(
     where: { status: "active", deletedAt: null },
     select: { id: true, supplierName: true, taxNumber: true, supplierCode: true },
   });
-  const candidates = suppliers.filter(
-    s =>
-      (!!input.taxNumber && s.taxNumber === input.taxNumber) ||
-      (!!input.supplierCode && s.supplierCode === input.supplierCode) ||
-      norm(s.supplierName) === norm(input.supplier)
-  );
-  const conflict = (s: (typeof suppliers)[number]) =>
-    (!!input.taxNumber && s.taxNumber !== input.taxNumber) ||
-    (!!input.supplierCode && s.supplierCode !== input.supplierCode);
-  const supplier = manual
-    ? suppliers.find(s => s.id === typed.supplierId)
-    : candidates.length === 1 && !conflict(candidates[0])
-      ? candidates[0]
-      : undefined;
+  const { supplier, supplierConflict } = matchSupplier(input, suppliers, manual ? typed.supplierId : null);
   const supplierId = supplier?.id ?? null;
   const catalog = await tx.item.findMany({
     where: { status: "active", deletedAt: null },
@@ -494,9 +635,9 @@ export async function processInvoice(
     const m = matchRow(
       l,
       catalog,
-      eligible.filter(r => +r.effective === +eligible[0].effective)
+      eligible.filter(r => +r.effective === +eligible[0].effective),
+      linked
     );
-    m.alternatives.sort((a, b) => Number(linked.has(b.id)) - Number(linked.has(a.id)));
     const extra = (l as Row).additionalBarcodes ?? [];
     const codes = [l.barcode, ...extra].filter(Boolean);
     if (new Set(codes).size > 1) {
@@ -527,12 +668,7 @@ export async function processInvoice(
     history: typed.history || null,
   };
   const result = calculate(draft, pageCount);
-  if (
-    supplier &&
-    ((supplier.taxNumber && input.taxNumber && supplier.taxNumber !== input.taxNumber) ||
-      (input.supplierCode && suppliers.some(s => s.id !== supplier.id && s.supplierCode === input.supplierCode)))
-  )
-    result.errors.push("supplierConflict");
+  if (supplierConflict) result.errors.push("supplierConflict");
   const revision = await tx.purchasePriceState.findUnique({ where: { id: 1 } });
   const prices =
     supplierId && revision

@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { InvoiceController } from "../apps/api/src/invoice.controller.js";
+import type { InvoiceService } from "../apps/api/src/invoice.service.js";
 import { Prisma } from "@prisma/client";
 import {
   rawSchema,
   emptyRaw,
   calculate,
   matchRow,
+  matchSupplier,
   ruleKey,
   outputSchema,
 } from "../apps/api/src/invoice-engine.js";
@@ -92,4 +95,56 @@ it("keeps ambiguous names, conflicting barcodes and changed packs for review", (
   expect(matchRow(row, [product], [{ itemId: "1", baseUnitId: "u", factor: new Prisma.Decimal(24) }]).factor).toBe(
     "24"
   );
+});
+it("does not suggest unrelated products from punctuation, units, or numbers alone", () => {
+  const item = (nameAr: string, id: string) => ({
+    nameAr,
+    id,
+    nameEn: null,
+    nameUr: null,
+    sku: id,
+    barcode: null,
+    itemUnits: [],
+  });
+  const items = [
+    item("حليب - موز 100 جم", "a"),
+    item("مياه - 100 مل", "b"),
+    item("فلتر قهوة ورقي", "c"),
+    item("إسبريسو محمص 1 كيلو", "d"),
+  ];
+  const result = matchRow({ ...row, name: "قهوة - اسبريسو - Espresso Coffee 100 جم" }, items, []);
+  expect(result.alternatives.map(x => x.id)).toEqual(["d"]);
+  expect(result.itemId).toBeNull();
+  expect(matchRow({ ...row, name: "شاي - 100 جم" }, items, []).alternatives).toEqual([]);
+});
+it("accepts unique seller names with missing catalog tax but never merges contradictory identities", () => {
+  const seller = { id: "a", supplierName: "شركة مورد تجريبي", supplierCode: "HIST-SUP-1", taxNumber: null };
+  const source = { supplier: "  شركة   مورد تجريبي ", taxNumber: "12345", supplierCode: null };
+  expect(matchSupplier(source, [seller])).toEqual({ supplier: seller, supplierConflict: false });
+  const conflict = { ...seller, taxNumber: "12346" };
+  expect(matchSupplier(source, [conflict]).supplier).toBeUndefined();
+  expect(matchSupplier(source, [conflict], "a").supplierConflict).toBe(true);
+  expect(matchSupplier(source, [seller, { ...seller, id: "b" }]).supplier).toBeUndefined();
+  const different = { ...seller, id: "b", supplierName: "شركة ثانية", taxNumber: source.taxNumber };
+  expect(matchSupplier(source, [seller, different]).supplier).toBeUndefined();
+  expect(matchSupplier(source, [seller, different], "a").supplierConflict).toBe(true);
+  expect(matchSupplier({ ...source, supplierCode: "other" }, [seller]).supplier).toBeUndefined();
+});
+it("re-reads a torn header/revision snapshot once and never opens an inconsistent draft", async () => {
+  const id = "0294f1c7-6148-42d2-bc49-9cdf65c33880";
+  const partial = { id, version: 3, files: [{ pages: 1 }], versions: [{ version: 4, kind: "processed_json" }] };
+  const load = vi
+    .fn()
+    .mockResolvedValueOnce(partial)
+    .mockResolvedValueOnce({ ...partial, version: 4 })
+    .mockResolvedValue(partial);
+  const revision = vi.fn().mockResolvedValue({ payload: { reference: "test" } });
+  const controller = new InvoiceController({
+    db: { invoice: { findUnique: load }, invoiceRevision: { findUnique: revision } },
+  } as unknown as InvoiceService);
+  expect(await controller.detail(id)).toMatchObject({ version: 4, draft: { reference: "test" } });
+  expect(load).toHaveBeenCalledTimes(2);
+  await expect(controller.detail(id)).rejects.toMatchObject({ status: 409 });
+  expect(load).toHaveBeenCalledTimes(4);
+  expect(revision).toHaveBeenCalledTimes(1);
 });

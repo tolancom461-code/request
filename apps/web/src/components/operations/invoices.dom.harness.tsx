@@ -136,3 +136,67 @@ it("names DeepSeek in the confirmation and never posts when cancelled", async ()
     prompt.mockRestore();
   }
 });
+it("shows only a conditional quantity hint and keeps local edits on a version conflict", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = {
+    id: "version-test",
+    number: "Inv-conflict",
+    version: 4,
+    files: [{ id: "file", name: "demo.png", mime: "image/png", pages: 1 }],
+    versions: [{ version: 4, kind: "processed_json", actor: { username: "demo" } }],
+    jobs: [],
+    status: "attention",
+    draft: {
+      date: "2026-01-01",
+      schemaVersion: 3,
+      pages: [{ page: 1, printedPageNumber: 1, printedTotalPages: 1 }],
+      currencyTotals: [],
+      items: [
+        {
+          name: "Demo",
+          price: "46",
+          quantity: "0",
+          total: "11.50",
+          unit: "kg",
+          additionalBarcodes: [],
+          calc: { problems: ["discountColumn", "quantityCheck"], quantityHint: "0.25", price: "-2" },
+          alternatives: [],
+        },
+      ],
+      totals: { total: "-7.00" },
+      errors: [],
+      valid: false,
+    },
+  };
+  let posts = 0;
+  vi.mocked(workspaceFetch).mockImplementation(async (path, init) => {
+    if (path.includes("/auth/csrf")) return Response.json({ csrfToken: "demo" });
+    if (init?.method === "POST") {
+      posts++;
+      return Response.json({}, { status: 409 });
+    }
+    return Response.json(path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc);
+  });
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("Inv-conflict"));
+  await screen.findByText(/أُوقف حساب الإجمالي/);
+  expect(screen.queryByText(/-7\.00/)).toBeNull();
+  expect(screen.getByRole("note").textContent).toContain("0.25 kg");
+  expect((screen.getByLabelText("الكمية") as HTMLInputElement).value).toBe("0");
+  expect(screen.getByText(/راجع عمود الخصم/)).toBeTruthy();
+  const date = screen.getByLabelText("التاريخ") as HTMLInputElement;
+  fireEvent.change(date, { target: { value: "2026-01-03" } });
+  fireEvent.click(screen.getByText("حفظ مسودة"));
+  const reload = await screen.findByText("تحميل آخر نسخة");
+  expect(date.value).toBe("2026-01-03");
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    fireEvent.click(reload);
+    expect(date.value).toBe("2026-01-03");
+    fireEvent.click(reload);
+    await waitFor(() => expect(date.value).toBe("2026-01-01"));
+    expect(posts).toBe(1);
+  } finally {
+    confirm.mockRestore();
+  }
+});

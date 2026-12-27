@@ -201,22 +201,27 @@ export class InvoiceController {
   @Get(":id")
   @Header("Cache-Control", "private, no-store")
   async detail(@Param("id") key: string) {
-    const doc = await this.service.db.invoice.findUnique({
-      where: { id: id.parse(key) },
-      include: {
-        files: { select: { id: true, name: true, mime: true, pages: true }, orderBy: { position: "asc" } },
-        versions: {
-          orderBy: { version: "desc" },
-          select: { version: true, kind: true, createdAt: true, actor: { select: { username: true } } },
+    // A worker may commit between the header and relation queries. Retry only the read, never the edit.
+    const load = () =>
+      this.service.db.invoice.findUnique({
+        where: { id: id.parse(key) },
+        include: {
+          files: { select: { id: true, name: true, mime: true, pages: true }, orderBy: { position: "asc" } },
+          versions: {
+            orderBy: { version: "desc" },
+            select: { version: true, kind: true, createdAt: true, actor: { select: { username: true } } },
+          },
+          jobs: {
+            orderBy: { version: "desc" },
+            take: 1,
+            select: { error: true, attempt: true, state: true, readerModel: true, usage: true },
+          },
         },
-        jobs: {
-          orderBy: { version: "desc" },
-          take: 1,
-          select: { error: true, attempt: true, state: true, readerModel: true, usage: true },
-        },
-      },
-    });
+      });
+    let doc = await load();
+    if (doc && doc.versions[0]?.version !== doc.version) doc = await load();
     if (!doc) throw new NotFoundException();
+    if (doc.versions[0]?.version !== doc.version) throw new ConflictException("Inconsistent invoice snapshot");
     const current = doc.versions.find(v =>
       ["raw_json", "draft", "reviewed_json", "processed_json"].includes(v.kind)
     );

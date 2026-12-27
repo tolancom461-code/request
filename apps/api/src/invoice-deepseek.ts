@@ -56,9 +56,13 @@ Use only visibly printed facts. No guessing, translation, matching, corrections,
 
 Use the seller's name, tax number and supplier code only. Never take them from the buyer. Use the invoice number and issue date, not an order number, payment reference, supply date or due date. Keep deliveryDate separate. Total means invoice total including tax, not amount paid or balance due.
 
+Scan the entire header, including customer and shipping blocks. For deliveryDate read "تاريخ التوريد", "مكان وتاريخ التوريد" or "Delivery Site and Date" and extract just the date even after a location or country code. Never substitute the timestamp printed above the table. Keep the complete bilingual item description, including variants and sizes.
+
 Read Arabic and English tables by headers and row alignment. Keep every product line in order, including repeated and free items. Join wrapped descriptions only within the same row. Skip repeated headers, subtotals and carry-forwards. Preserve names, codes, barcodes and leading zeros. Keep billed quantity, sales unit, pack description and unit price separate. Never multiply by pack size or substitute a line total for unit price.
 
-Copy printed amounts even if inconsistent. net excludes VAT; tax is the VAT amount; taxRate is the printed percentage. Set included only if the unit price VAT basis is explicit. Copy only printed monetary discounts at their own level. Never convert a percentage into an amount or count line discounts again in the header.
+Map each numeric column vertically to its own header before transcribing rows. Arabic and English captions may be stacked or run in opposite directions. Read the cell directly under Discount / الخصم into items[].discount, including a printed 0.00. Total Without VAT / الإجمالي بدون ضريبة is the pre-discount amount, never the discount. Net Without VAT / الصافي بدون ضريبة goes into items[].net, VAT / الضريبة into items[].tax and Net With VAT / الصافي مع الضريبة into items[].total. When pre-discount and net repeat the same digits, reread the intervening discount cell. If that cell is unclear use null. Do not shift values across blank cells. Keep any explicit zero quantity exactly as printed even if the row has a positive total.
+
+Copy printed amounts even if inconsistent. net excludes VAT; tax is the VAT amount; taxRate is the printed percentage. A footer-only tax rate must not be assigned to individual rows unless it explicitly applies to every row. Set included only if the unit price VAT basis is explicit. Copy only printed monetary discounts at their own level. Never convert a percentage into an amount or count line discounts again in the header.
 
 Use YYYY-MM-DD, ISO currency codes and decimal strings with ASCII digits and a decimal point. page is 1-based across files. box is [left,top,width,height] relative to the page, or null if uncertain or OCR-only.
 

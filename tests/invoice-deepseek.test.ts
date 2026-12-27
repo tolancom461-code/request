@@ -100,6 +100,14 @@ it("sends one inline image and validates JSON before matching", async () => {
     },
   ]);
   expect(body.messages[0].content).toContain("No guessing");
+  for (const term of [
+    "Delivery Site and Date",
+    "Discount / الخصم",
+    "items[].discount",
+    "Net Without VAT",
+    "zero quantity",
+  ])
+    expect(body.messages[0].content).toContain(term);
 });
 it("keeps a fixed extraction prompt and excludes file identifiers and business context", async () => {
   const raw = emptyRaw();
