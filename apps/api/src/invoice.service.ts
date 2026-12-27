@@ -15,6 +15,7 @@ import {
   digest,
   norm,
   ruleKey,
+  supplierRuleKey,
   processInvoice,
   draftSchema,
   rawSchema,
@@ -22,11 +23,13 @@ import {
   type Draft,
 } from "./invoice-engine.js";
 import { AccessService } from "./security.js";
+import { checkHistory, historySelection } from "./invoice-history.js";
 
 const json = (x: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(x));
 const collision = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 export const validHistory = {
   kind: "purchase",
+  sourceSystem: "digetra",
   sourceStatus: { in: ["أمر شراء", "مقفل"] },
   number: { notIn: ["P04576", "P04577"] },
 };
@@ -133,7 +136,10 @@ export class InvoiceService {
           const version = v + 1;
           await lock(tx, id, v, "draft");
           const rev = async (kind: string, payload: unknown) =>
-            tx.invoiceRevision.create({ data: { invoiceId: id, version, kind, actorId, payload: json(payload) } });
+            tx.invoiceRevision.create({
+              data: { invoiceId: id, version, kind, actorId, payload: json(payload) },
+            });
+          let previousSupplier: string | null = null;
           if (manual) {
             const last = await tx.invoiceRevision.findFirst({
               where: { invoiceId: id, kind: { in: ["raw_json", "processed_json", "draft"] } },
@@ -141,17 +147,34 @@ export class InvoiceService {
               select: { kind: true, payload: true },
             });
             if (!last || last.kind === "raw_json") throw new ConflictException("Process JSON first");
+            const previous = last.payload as Prisma.JsonObject;
+            previousSupplier = typeof previous.supplierId === "string" ? previous.supplierId : null;
             if ((last.payload as Prisma.JsonObject)?.schemaVersion !== (input as Draft).schemaVersion)
               throw new BadRequestException("Invoice version mismatch");
           }
           const files = await tx.invoiceFile.findMany({ where: { invoiceId: id }, select: { pages: true } });
           const count = files.reduce((s, f) => s + f.pages, 0);
           if (input.items.some(l => l.page && l.page > count)) throw new BadRequestException();
-          const d = await processInvoice(tx, input, manual, count);
+          let candidate = input;
+          if (previousSupplier && "supplierId" in input && previousSupplier !== input.supplierId) {
+            candidate = {
+              ...input,
+              items: input.items.map(l => ({
+                ...l,
+                itemId: null,
+                factor: null,
+                confirmed: false,
+                propose: false,
+              })),
+            };
+          }
+          const d = await processInvoice(tx, candidate, manual, count);
+          if (review && d.supplierId !== previousSupplier)
+            throw new BadRequestException("Save supplier and rematch first");
           const historical = d.history
             ? await tx.historicalDocument.findFirst({
                 where: { ...validHistory, AND: { number: d.history } },
-                select: { id: true },
+                select: historySelection,
               })
             : null;
           if (
@@ -161,8 +184,17 @@ export class InvoiceService {
             d.errors.push("history");
             d.valid = false;
           }
+          const historyIssues = checkHistory(d.items, historical);
+          for (const issue of new Set(historyIssues)) {
+            if (issue) {
+              d.errors.push(issue);
+              d.valid = false;
+            }
+          }
           const key =
-            d.supplierId && d.reference?.trim() ? digest(JSON.stringify([d.supplierId, norm(d.reference)])) : null;
+            d.supplierId && d.reference?.trim()
+              ? digest(JSON.stringify([d.supplierId, norm(d.reference)]))
+              : null;
           const current = await tx.invoice.findUniqueOrThrow({ where: { id }, select: { createdAt: true } });
           const duplicate = key
             ? await tx.invoice.findFirst({
@@ -197,6 +229,7 @@ export class InvoiceService {
               reference: d.reference,
               supplierId: d.supplierId,
               supplierName: d.supplier,
+              grandTotal: d.total,
               issuedOn: d.date ? new Date(d.date) : null,
               reviewKey: review ? key : null,
               historicalId: review ? historical?.id : null,
@@ -204,8 +237,59 @@ export class InvoiceService {
           });
           await rev(review ? "reviewed_json" : manual ? "draft" : "processed_json", {
             ...d,
+            historyEvidence: historical,
+            historyIssues,
             duplicate: duplicate?.number ?? null,
           });
+          // The immutable reviewed revision owns one non-posting purchase document.
+          // A linked historical purchase already exists and must never be re-entered.
+          if (review && !historical) {
+            await tx.invoicePurchaseDraft.create({
+              data: {
+                invoiceId: id,
+                version,
+                snapshot: json({
+                  supplierId: d.supplierId,
+                  supplier: d.romSupplier,
+                  supplierCode: d.romSupplierCode,
+                  reference: d.reference,
+                  date: d.date,
+                  currency: d.currency,
+                  payment: d.payment,
+                  deliveryDate: d.deliveryDate,
+                  deliveryNet: d.deliveryNet,
+                  deliveryTax: d.deliveryTax,
+                  rounding: d.rounding,
+                  totals: d.totals,
+                  lines: d.items.map((l, i) => ({
+                    position: i + 1,
+                    page: l.page,
+                    itemId: l.itemId,
+                    sku: l.sku,
+                    name: l.romName,
+                    sourceName: l.name,
+                    unit: l.unit,
+                    quantity: l.quantity,
+                    freeQuantity: l.freeQuantity,
+                    price: l.price,
+                    included: l.included,
+                    discount: l.discount,
+                    discountPercent: l.discountPercent,
+                    invoiceShare: l.calc.invoiceShare,
+                    factor: l.factor,
+                    baseId: l.baseId,
+                    base: l.base,
+                    baseQuantity: l.calc.quantity,
+                    unitCost: l.calc.price,
+                    taxRate: l.taxRate,
+                    net: l.calc.net,
+                    tax: l.calc.tax,
+                    total: l.calc.total,
+                  })),
+                }),
+              },
+            });
+          }
           await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
           await tx.invoiceLine.createMany({
             data: d.items.map((l, i) => ({
@@ -216,6 +300,18 @@ export class InvoiceService {
               detail: json(l),
             })),
           });
+          if (review && d.proposeSupplier) {
+            await tx.invoiceSupplierRule.create({
+              data: {
+                invoiceId: id,
+                version,
+                supplierId: d.supplierId!,
+                effective: new Date(d.date!),
+                matchKey: supplierRuleKey(d),
+                source: json({ supplier: d.supplier, supplierCode: d.supplierCode, taxNumber: d.taxNumber }),
+              },
+            });
+          }
           if (review)
             for (const [i, l] of d.items.entries())
               if (l.propose) {
@@ -230,8 +326,12 @@ export class InvoiceService {
                     factor: l.factor!,
                     matchKey: ruleKey(l),
                     source: json({
+                      history: historical?.number ?? null,
+                      historyPositions: l.historyPositions,
+                      historyNote: l.historyNote,
+                      page: l.page,
                       name: l.name,
-                      barcode: l.barcode,
+                      barcode: l.barcode || l.additionalBarcodes?.[0] || null,
                       pack: l.pack,
                       brand: l.brand,
                       code: l.code,
@@ -268,7 +368,13 @@ export class InvoiceService {
           data: { actorId: user, invoiceId: id, state: "queued", version: v + 1, readerModel: config.model! },
         });
         await tx.invoiceRevision.create({
-          data: { invoiceId: id, version: v + 1, actorId: user, kind: "queued", payload: { model: config.model } },
+          data: {
+            invoiceId: id,
+            version: v + 1,
+            actorId: user,
+            kind: "queued",
+            payload: { model: config.model },
+          },
         });
       });
       void this.tick();
@@ -312,7 +418,8 @@ export class InvoiceService {
       const { actorId, invoiceId, version } = job;
       try {
         if (job.state === "running") throw Error("unknown");
-        if (!(await this.access.forUser(actorId)).permissions.includes("invoice.workspace")) throw Error("access");
+        if (!(await this.access.forUser(actorId)).permissions.includes("invoice.workspace"))
+          throw Error("access");
         const files = await this.db.invoiceFile.findMany({ where: { invoiceId }, orderBy: { position: "asc" } });
         const { raw, usage } = await this.source.extract(files, job.readerModel);
         await this.save(invoiceId, version, actorId, raw, "import", { id: job.id, attempt, usage });

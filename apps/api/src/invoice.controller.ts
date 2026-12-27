@@ -14,11 +14,12 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { Permissions, type AuthenticatedRequest as Request } from "./security.js";
 import { invoiceSettings, uploads } from "./invoice-source.js";
-import { emptyV3 } from "./invoice-engine.js";
+import { emptyV3, safeAlias } from "./invoice-engine.js";
+import { historySelection } from "./invoice-history.js";
 import { InvoiceService, validHistory } from "./invoice.service.js";
 
 const id = z.string().uuid();
@@ -43,6 +44,10 @@ export class InvoiceController {
       .parse(q);
     const db = this.service.db;
     const date = z.string().date().safeParse(term);
+    const amount = term
+      .trim()
+      .replace(/[٠-٩]/g, s => String(s.charCodeAt(0) - 1632))
+      .replace("٫", ".");
     const filter: Prisma.InvoiceWhereInput = term
       ? {
           OR: [
@@ -62,14 +67,16 @@ export class InvoiceController {
               },
             },
             { historical: { number: { contains: term } } },
+            ...(/^-?\d{1,12}(\.\d{1,6})?$/.test(amount) ? [{ grandTotal: new Prisma.Decimal(amount) }] : []),
             ...(date.success ? [{ issuedOn: new Date(date.data) }] : []),
           ],
         }
       : {};
-    const [counts, rows] = await Promise.all([
+    const purchaseFilter = { ...filter, purchaseDraft: { isNot: null } };
+    const [counts, rows, purchases] = await Promise.all([
       db.invoice.groupBy({ by: ["status"], where: filter, _count: true }),
       db.invoice.findMany({
-        where: { ...filter, status: status || undefined },
+        where: status === "purchases" ? purchaseFilter : { ...filter, status: status || undefined },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (page - 1) * 15,
         take: 15,
@@ -79,14 +86,18 @@ export class InvoiceController {
           supplierName: true,
           reference: true,
           issuedOn: true,
+          grandTotal: true,
+          purchaseDraft: { select: { version: true } },
           status: true,
           files: { select: { name: true, pages: true }, orderBy: { position: "asc" } },
         },
       }),
+      db.invoice.count({ where: purchaseFilter }),
     ]);
     const config = invoiceSettings();
     return {
       counts,
+      purchases,
       rows,
       settings: admin(req) ? config : { enabled: config.enabled, provider: config.provider },
       admin: admin(req),
@@ -118,20 +129,23 @@ export class InvoiceController {
         select: { id: true, supplierName: true, supplierCode: true, taxNumber: true },
         take: 15,
       });
-    if (kind === "history")
+    if (kind === "history") {
+      const date = z.string().date().safeParse(q);
       return db.historicalDocument.findMany({
-        where: { ...validHistory, AND: { number: { contains: q } } },
-        select: {
-          number: true,
-          documentDate: true,
-          supplier: { select: { name: true } },
-          lines: {
-            select: { sourceName: true, quantity: true, sourceUnit: true, unitCost: true, position: true },
-            orderBy: { position: "asc" },
-          },
+        where: {
+          ...validHistory,
+          OR: [
+            { number: { contains: q } },
+            { supplier: { name: { contains: q } } },
+            { lines: { some: { reference: { contains: q } } } },
+            ...(date.success ? [{ documentDate: new Date(date.data) }] : []),
+          ],
         },
+        select: historySelection,
+        orderBy: [{ documentDate: "desc" }, { number: "desc" }],
         take: 5,
       });
+    }
     return db.item.findMany({
       where: {
         deletedAt: null,
@@ -160,31 +174,81 @@ export class InvoiceController {
   @Get("rules")
   @Header("Cache-Control", "private, no-store")
   @Permissions("purchase.assign")
-  rules(@Req() r: Request) {
+  rules(@Req() r: Request, @Query() query: unknown) {
     reviewer(r);
+    const { kind, status, page } = z
+      .object({
+        kind: z.enum(["item", "supplier"]).default("item"),
+        status: z.enum(["pending", "approved", "withdrawn", "rejected"]).default("pending"),
+        page: z.coerce.number().int().positive().max(100000).default(1),
+      })
+      .parse(query);
+    const paging = { where: { status }, skip: (page - 1) * 15, take: 16, orderBy: { id: "asc" as const } };
+    if (kind === "supplier")
+      return this.service.db.invoiceSupplierRule.findMany({
+        ...paging,
+        include: {
+          supplier: { select: { supplierName: true, supplierCode: true, taxNumber: true } },
+          invoice: { select: { number: true } },
+        },
+      });
     return this.service.db.invoiceRule.findMany({
-      where: { status: "pending" },
+      ...paging,
       include: {
         item: { select: { nameAr: true, sku: true } },
         supplier: { select: { supplierName: true } },
         baseUnit: { select: { nameAr: true } },
         invoice: { select: { number: true } },
       },
-      take: 50,
-      orderBy: { id: "asc" },
     });
   }
   @Post("rules/:id")
   @Permissions("purchase.assign")
   async decide(@Req() r: Request, @Param("id") key: string, @Body() input: unknown) {
     reviewer(r);
-    const status = z.object({ status: z.enum(["approved", "rejected"]) }).parse(input).status;
-    const result = await this.service.db.invoiceRule.updateMany({
-      where: { id: id.parse(key), status: "pending" },
-      data: { status, decidedAt: new Date(), decidedBy: r.restaurantSession.userId },
-    });
-    if (!result.count) throw new ConflictException();
-    return result;
+    const { kind, status } = z
+      .object({
+        kind: z.enum(["item", "supplier"]).default("item"),
+        status: z.enum(["approved", "rejected", "withdrawn"]),
+      })
+      .parse(input);
+    const where = { id: id.parse(key), status: status === "withdrawn" ? "approved" : "pending" };
+    const actor = r.restaurantSession.userId;
+    const data =
+      status === "withdrawn"
+        ? { status, withdrawnAt: new Date(), withdrawnBy: actor }
+        : { status, decidedAt: new Date(), decidedBy: actor };
+    try {
+      return await this.service.db.$transaction(async tx => {
+        let result;
+        if (kind === "supplier") {
+          let activeKey: string | null = null;
+          if (status === "approved") {
+            const rule = await tx.invoiceSupplierRule.findFirst({ where });
+            if (!rule) throw new ConflictException();
+            const field = z.string().nullable();
+            const source = z
+              .object({ supplier: field, supplierCode: field, taxNumber: field })
+              .parse(rule.source);
+            const suppliers = await tx.supplier.findMany({
+              where: { status: "active", deletedAt: null },
+              select: { id: true, supplierName: true, supplierCode: true, taxNumber: true },
+            });
+            if (!safeAlias(source, suppliers, rule.supplierId)) throw new ConflictException();
+            activeKey = rule.matchKey;
+          }
+          result = await tx.invoiceSupplierRule.updateMany({ where, data: { ...data, activeKey } });
+        } else {
+          result = await tx.invoiceRule.updateMany({ where, data });
+        }
+        if (!result.count) throw new ConflictException();
+        return result;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
+        throw new ConflictException();
+      throw error;
+    }
   }
   @Get("file/:id")
   async original(@Param("id") key: string, @Res() reply: FastifyReply) {
@@ -206,6 +270,7 @@ export class InvoiceController {
       this.service.db.invoice.findUnique({
         where: { id: id.parse(key) },
         include: {
+          purchaseDraft: { select: { version: true, snapshot: true, createdAt: true } },
           files: { select: { id: true, name: true, mime: true, pages: true }, orderBy: { position: "asc" } },
           versions: {
             orderBy: { version: "desc" },

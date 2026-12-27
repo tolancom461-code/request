@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { InvoiceController } from "../apps/api/src/invoice.controller.js";
+import { checkHistory } from "../apps/api/src/invoice-history.js";
 import type { InvoiceService } from "../apps/api/src/invoice.service.js";
 import { Prisma } from "@prisma/client";
 import {
@@ -9,6 +10,8 @@ import {
   calculate,
   matchRow,
   matchSupplier,
+  safeAlias,
+  supplierRuleKey,
   suggestSuppliers,
   ruleKey,
   outputSchema,
@@ -51,6 +54,48 @@ it("rejects malformed extractions and does not coerce codes or unread amounts", 
   expect(parsed.items[0].code).toBe("00042");
   expect(calculate({ ...draft, ...parsed, items: [{ ...row, ...parsed.items[0] }] }).errors).toEqual([]);
 });
+it("never lets a learned alias supersede another owner of a name, tax number or code", () => {
+  const source = { supplier: "Test. Seller", taxNumber: "١٢٣", supplierCode: "X" };
+  const a = { id: "1", supplierName: "Vendor", supplierCode: "A", taxNumber: null };
+  const b = { ...a, id: "2", supplierName: "Other", supplierCode: "B" };
+  expect(safeAlias(source, [a, b], a.id)).toBe(true);
+  expect(supplierRuleKey(source)).toBe(supplierRuleKey({ ...source, supplier: "test seller", taxNumber: "123" }));
+  expect(supplierRuleKey(source)).not.toBe(supplierRuleKey({ ...source, supplierCode: null }));
+  expect(safeAlias(source, [a, { ...b, supplierName: "Test Seller" }], a.id)).toBe(false);
+  expect(safeAlias(source, [a, { ...b, taxNumber: "123" }], a.id)).toBe(false);
+  expect(safeAlias(source, [a, { ...b, supplierCode: "X" }], a.id)).toBe(false);
+  expect(safeAlias(source, [b], a.id)).toBe(false);
+});
+
+it("distinguishes a spare barcode from a blank one when looking up learned packs", () => {
+  expect(ruleKey({ ...row, additionalBarcodes: ["0009"] })).toBe(ruleKey({ ...row, barcode: "0009" }));
+  expect(ruleKey({ ...row, additionalBarcodes: ["0009"] })).not.toBe(ruleKey(row));
+  expect(ruleKey({ ...row, pack: "20" })).not.toBe(ruleKey({ ...row, pack: "24" }));
+});
+
+it("requires each selected historical line to exist, be used once and explain changed quantities", () => {
+  const line = {
+    sourceUnit: "carton",
+    sourceName: "Milk",
+    sourceCode: null,
+    unitCost: null,
+    quantity: new Prisma.Decimal(3),
+    reference: null,
+    position: 1,
+  };
+  const h = { id: "h", documentDate: null, supplier: null, number: "H", lines: [line] };
+  const item = { ...row, historyPositions: [1] };
+  expect(checkHistory([row], null)).toEqual([null]);
+  expect(checkHistory([row], h)).toEqual(["historyLines"]);
+  expect(checkHistory([item], null)).toEqual(["historyLines"]);
+  expect(checkHistory([item], h)).toEqual([null]);
+  expect(checkHistory([item, item], h)).toEqual(["historyLines", "historyLines"]);
+  expect(checkHistory([{ ...item, historyPositions: [2] }], h)).toEqual(["historyLines"]);
+  expect(checkHistory([{ ...item, quantity: "2" }], h)).toEqual(["historyExplain"]);
+  expect(checkHistory([{ ...item, unit: "piece", historyNote: " " }], h)).toEqual(["historyExplain"]);
+  expect(checkHistory([{ ...item, quantity: "72", unit: "piece", historyNote: "3 × 24" }], h)).toEqual([null]);
+});
+
 it("converts packs only with a known factor and checks inclusive, exclusive and exempt tax", () => {
   expect(calculate(draft).lines[0]).toMatchObject({ quantity: "72", price: "5", net: "360.00", problems: [] });
   const v = calculate({
@@ -93,9 +138,9 @@ it("keeps ambiguous names, conflicting barcodes and changed packs for review", (
     matchRow({ ...row, pack: "12", barcode: "123" }, [{ ...product, nameAr: "Milk 120" }], []).itemId
   ).toBeNull();
   expect(ruleKey({ ...row, pack: "12" })).not.toBe(ruleKey({ ...row, pack: "24" }));
-  expect(matchRow(row, [product], [{ itemId: "1", baseUnitId: "u", factor: new Prisma.Decimal(24) }]).factor).toBe(
-    "24"
-  );
+  expect(
+    matchRow(row, [product], [{ itemId: "1", baseUnitId: "u", factor: new Prisma.Decimal(24) }]).factor
+  ).toBe("24");
 });
 it("does not suggest unrelated products from punctuation, units, or numbers alone", () => {
   const item = (nameAr: string, id: string) => ({
@@ -140,9 +185,7 @@ it("distinguishes punctuation from a seller alias and respects tax conflicts acr
   ).toBe(true);
   const alias = { ...src, supplier: "شركة الروابي للتجارة" };
   expect(matchSupplier(alias, [a]).supplier).toBeUndefined();
-  expect(suggestSuppliers(alias, [a])).toEqual([
-    { id: "a", supplierName: a.supplierName, supplierCode: "S1" },
-  ]);
+  expect(suggestSuppliers(alias, [a])).toEqual([{ id: "a", supplierName: a.supplierName, supplierCode: "S1" }]);
   expect(suggestSuppliers(alias, [{ ...a, taxNumber: "124" }])).toEqual([]);
   expect(suggestSuppliers({ ...src, supplier: "شركة للتجارة" }, [a])).toEqual([]);
 });
@@ -177,12 +220,9 @@ it("requires supplier, identity and one active unit for a weight suffix", () => 
   ])
     expect(matchRow({ ...line, ...change }, [product], [], linked).itemId).toBeNull();
   expect(
-    matchRow(line, [{ ...product, itemUnits: [...product.itemUnits, ...product.itemUnits] }], [], linked)
-      .itemId
+    matchRow(line, [{ ...product, itemUnits: [...product.itemUnits, ...product.itemUnits] }], [], linked).itemId
   ).toBeNull();
-  expect(
-    matchRow(line, [product, { ...product, id: "z", sku: "z" }], [], new Set(["b", "z"])).itemId
-  ).toBeNull();
+  expect(matchRow(line, [product, { ...product, id: "z", sku: "z" }], [], new Set(["b", "z"])).itemId).toBeNull();
 });
 it("ranks sizes and units as suggestions only, not by the word شد", () => {
   const item = (id: string, nameAr: string) => ({

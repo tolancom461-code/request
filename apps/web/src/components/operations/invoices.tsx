@@ -88,15 +88,12 @@ function useLabels() {
       "No readable item names or codes",
       "اشیاء کے نام یا کوڈ نہیں ملے"
     ),
-    invalid: t(
-      "تعذر التحقق من نتيجة القراءة",
-      "Could not validate the response",
-      "نتیجے کی تصدیق نہیں ہو سکی"
-    ),
+    invalid: t("تعذر التحقق من نتيجة القراءة", "Could not validate the response", "نتیجے کی تصدیق نہیں ہو سکی"),
     draft: t("مسودات", "Drafts", "مسودے"),
     attention: t("تحتاج مراجعة", "Check", "جائزہ"),
     duplicate: t("اشتباه تكرار", "Duplicates", "نقل"),
     reviewed: t("تمت المراجعة", "Reviewed", "مکمل"),
+    purchases: t("مسودات الشراء", "Purchase drafts", "خریداری کے مسودے"),
     supplier: t("اسم المورد بالأصل", "Supplier", "سپلائر"),
     supplierCode: t("رمز المورد", "Supplier code", "کوڈ"),
     taxNumber: t("الرقم الضريبي", "Tax ID", "ٹیکس نمبر"),
@@ -128,6 +125,22 @@ function useLabels() {
     header: t("بيانات الفاتورة أو المورد", "Header or supplier", "تفصیلات"),
     supplierConflict: t("تعارض هوية المورد", "Supplier conflict", "سپلائر کا تضاد"),
     history: t("الإذن التاريخي", "Historical purchase", "سابقہ خریداری"),
+    aliasConflict: t(
+      "راجع اسم المورد والرقم الضريبي قبل اقتراح القاعدة",
+      "Verify the supplier identity",
+      "سپلائر کی شناخت دیکھیں"
+    ),
+    historyLines: t(
+      "اختر لكل بند سطور إذن غير مكررة",
+      "Select distinct purchase lines for each item",
+      "ہر شے کے لیے الگ قطار منتخب کریں"
+    ),
+    historyExplain: t(
+      "فسّر اختلاف الكمية أو الوحدة أو جمع السطور",
+      "Explain the conversion or split",
+      "تبدیلی کی وضاحت کریں"
+    ),
+    historyNote: t("تفسير الربط والتحويل", "Mapping and conversion note", "تبدیلی کی وجہ"),
     item: t("مطابقة الصنف", "Match item", "شے کا انتخاب"),
     amount: t("الكمية أو السعر أو الخصم", "Check quantity, price and discount", "رقم"),
     lineTotal: t("فرق في حساب السطر", "Line mismatch", "فرق"),
@@ -175,7 +188,11 @@ function Lookup({ kind, onPick }: { kind: string; onPick: (v: MapRow) => void })
     kind === "supplier"
       ? t("بحث عن مورد", "Find supplier", "سپلائر")
       : kind === "history"
-        ? t("بحث برقم الإذن", "Find purchase number", "حوالہ")
+        ? t(
+            "رقم الإذن أو المرجع أو المورد أو التاريخ",
+            "Purchase number, reference, supplier or date",
+            "حوالہ، سپلائر یا تاریخ"
+          )
         : t("بحث عن صنف روم", "Find item", "شے تلاش کریں");
   return (
     <div className="iv-find">
@@ -304,15 +321,26 @@ function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
 }
 export function RuleInbox() {
   const { t } = useText(),
+    [kind, changeKind] = useState("item"),
+    [filter, changeFilter] = useState("pending"),
+    [page, go] = useState(1),
     [rows, set] = useState<MapRow[] | null>(null),
     [error, fail] = useState(false),
     [busy, lock] = useState(false);
-  async function load(row?: MapRow, status?: string) {
+  async function load(nextKind = kind, nextFilter = filter, nextPage = page, row?: MapRow, status?: string) {
     lock(true);
     fail(false);
     try {
-      if (row) await send("/rules/" + row.id, { status });
-      set(await get<MapRow[]>("/rules"));
+      if (row) {
+        await send("/rules/" + row.id, { status, kind });
+        set([]);
+        if (rows?.length === 1 && nextPage > 1) nextPage--;
+      }
+      const result = await get<MapRow[]>(`/rules?kind=${nextKind}&status=${nextFilter}&page=${nextPage}`);
+      changeKind(nextKind);
+      changeFilter(nextFilter);
+      go(nextPage);
+      set(result);
     } catch {
       fail(true);
     } finally {
@@ -321,36 +349,218 @@ export function RuleInbox() {
   }
   return (
     <>
-      <button className="link" disabled={busy} onClick={() => load()}>
+      <button className="link" disabled={busy} onClick={() => load("item", "pending", 1)}>
         {t("قواعد الفواتير", "Invoice rules", "انوائس قواعد")}
       </button>
-      {error && <span role="alert">{t("تعذر التحديث", "Update failed", "ناکام")}</span>}
+      {!rows && error && <span role="alert">{t("تعذر التحديث", "Update failed", "ناکام")}</span>}
       {rows && (
-        <Modal title={t("مراجعة قواعد الموردين", "Review rules", "قواعد")} close={() => set(null)}>
-          {!rows.length && t("لا توجد مقترحات", "No proposals", "کوئی تجویز نہیں")}
-          {rows.map(r => (
+        <Modal title={t("قواعد الفواتير", "Invoice rules", "انوائس قواعد")} close={() => !busy && set(null)}>
+          <div className="iv-flex">
+            <select
+              value={kind}
+              disabled={busy}
+              aria-label={t("النوع", "Type", "قسم")}
+              onChange={e => load(e.target.value, filter, 1)}
+            >
+              <option value="item">{t("الأصناف والوحدات", "Items and units", "اشیاء اور اکائیاں")}</option>
+              <option value="supplier">{t("أسماء الموردين", "Supplier names", "سپلائر کے نام")}</option>
+            </select>
+            <select
+              value={filter}
+              disabled={busy}
+              aria-label={t("الحالة", "Status", "حالت")}
+              onChange={e => load(kind, e.target.value, 1)}
+            >
+              <option value="pending">{t("بانتظار المراجعة", "Pending", "زیر جائزہ")}</option>
+              <option value="approved">{t("معتمدة", "Approved", "منظور")}</option>
+              <option value="rejected">{t("مرفوضة", "Rejected", "مسترد")}</option>
+              <option value="withdrawn">{t("مسحوبة", "Withdrawn", "واپس لی گئی")}</option>
+            </select>
+          </div>
+          {error && (
+            <p role="alert">
+              {t(
+                "تعذر التحديث. تحقق من الهوية والقواعد المعتمدة ثم حدّث القائمة.",
+                "Check identity and active rules, then refresh.",
+                "شناخت اور قواعد دیکھیں۔"
+              )}
+            </p>
+          )}
+          {!busy && !error && !rows.length && t("لا توجد قواعد", "No rules", "کوئی قاعدہ نہیں")}
+          {rows.slice(0, 15).map(r => (
             <section className="iv-rule" key={r.id}>
               <strong>
-                {r.supplier.supplierName} · {r.invoice.number} · #{r.position}
+                {r.supplier.supplierName} · {r.invoice.number} · v{r.version} {r.position && "#" + r.position}
               </strong>
-              <p>
-                {[r.source.name, r.source.brand, r.source.pack, r.source.barcode, r.source.code, r.source.unit]
-                  .filter(Boolean)
-                  .join(" · ")}{" "}
-                ← {r.item.nameAr} ({r.item.sku}) × {r.factor} {r.baseUnit.nameAr}
-              </p>
+              {kind === "supplier" ? (
+                <p>
+                  {t("الفاتورة", "Invoice", "انوائس")} ·{" "}
+                  {[r.source.supplier, r.source.supplierCode, r.source.taxNumber].filter(Boolean).join(" · ")}
+                  <br />
+                  ROM ·{" "}
+                  {[r.supplier.supplierName, r.supplier.supplierCode, r.supplier.taxNumber]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              ) : (
+                <p>
+                  {[r.source.name, r.source.brand, r.source.pack, r.source.barcode, r.source.code, r.source.unit]
+                    .filter(Boolean)
+                    .join(" · ")}{" "}
+                  ← {r.item.nameAr} ({r.item.sku}) × {r.factor} {r.baseUnit.nameAr}
+                  {r.source.history && (
+                    <>
+                      <br />
+                      {r.source.history} · #{r.source.historyPositions.join(", ")} · {r.source.historyNote}
+                    </>
+                  )}
+                </p>
+              )}
               {r.effective.slice(0, 10)}{" "}
-              <button className="btn" disabled={busy} onClick={() => load(r, "approved")}>
-                {t("اعتماد القاعدة", "Approve rule", "منظور")}
-              </button>{" "}
-              <button disabled={busy} onClick={() => load(r, "rejected")}>
-                {t("رفض", "Reject", "رد")}
-              </button>
+              {filter === "pending" && (
+                <>
+                  <button className="btn" disabled={busy} onClick={() => load(kind, filter, page, r, "approved")}>
+                    {t("اعتماد القاعدة", "Approve rule", "منظور")}
+                  </button>{" "}
+                  <button disabled={busy} onClick={() => load(kind, filter, page, r, "rejected")}>
+                    {t("رفض", "Reject", "رد")}
+                  </button>
+                </>
+              )}
+              {filter === "approved" && (
+                <button disabled={busy} onClick={() => load(kind, filter, page, r, "withdrawn")}>
+                  {t("سحب الاعتماد", "Withdraw approval", "منظوری واپس لیں")}
+                </button>
+              )}
             </section>
           ))}
+          <div className="iv-flex">
+            <button disabled={busy || page === 1} onClick={() => load(kind, filter, page - 1)}>
+              {t("السابق", "Previous", "پچھلا")}
+            </button>
+            <button disabled={busy} onClick={() => load()}>
+              {t("تحديث", "Refresh", "تازہ کریں")}
+            </button>
+            <button disabled={busy || rows.length <= 15} onClick={() => load(kind, filter, page + 1)}>
+              {t("التالي", "Next", "اگلا")}
+            </button>
+          </div>
         </Modal>
       )}
     </>
+  );
+}
+
+function PurchaseDraft({ draft }: { draft: MapRow }) {
+  const { t, labels } = useLabels();
+  const d = draft.snapshot;
+  return (
+    <section className="iv-card iv-purchase">
+      <div className="iv-flex">
+        <strong>
+          {t("مسودة شراء بانتظار الاعتماد", "Purchase draft awaiting approval", "خریداری منظوری کی منتظر ہے")}
+        </strong>
+        <bdi>
+          {d.supplierCode} · {d.supplier}
+        </bdi>
+        <span>
+          {labels.reference} <bdi>{d.reference}</bdi>
+        </span>
+        <bdi>
+          {d.date} · v{draft.version}
+        </bdi>
+        {d.deliveryDate && (
+          <span>
+            {labels.deliveryDate} <bdi>{d.deliveryDate}</bdi>
+          </span>
+        )}
+        {d.payment && (
+          <span>
+            {labels.payment} · {d.payment}
+          </span>
+        )}
+      </div>
+      <div className="iv-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>{t("صنف روم", "ROM item", "شے")}</th>
+              <th>{labels.quantity}</th>
+              <th>{labels.price}</th>
+              <th>{labels.factor}</th>
+              <th>{t("كمية الأساس", "Base quantity", "بنیادی مقدار")}</th>
+              <th>{t("تكلفة الوحدة قبل الضريبة", "Net unit cost", "فی یونٹ لاگت")}</th>
+              <th>{labels.net}</th>
+              <th>{labels.tax}</th>
+              <th>{labels.total}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {d.lines.map((l: MapRow) => (
+              <tr key={l.position}>
+                <th scope="row">
+                  {l.name}
+                  <small>
+                    {l.sku} · {l.sourceName}
+                  </small>
+                </th>
+                <td>
+                  {l.quantity} {l.unit}
+                  {Number(l.freeQuantity) > 0 && (
+                    <small>
+                      + {l.freeQuantity} {t("مجاني", "free", "مفت")}
+                    </small>
+                  )}
+                </td>
+                <td>
+                  {l.price}
+                  <small>
+                    {l.included ? t("شامل", "Incl.", "شامل") : t("قبل الضريبة", "Excl.", "بغیر ٹیکس")}
+                  </small>
+                </td>
+                <td>{l.factor}</td>
+                <td>
+                  {l.baseQuantity} {l.base}
+                </td>
+                <td>{l.unitCost}</td>
+                <td>{l.net}</td>
+                <td>
+                  {l.tax}
+                  {l.taxRate != null && <small>{l.taxRate}%</small>}
+                </td>
+                <td>{l.total}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="iv-flex">
+        {Number(d.totals.invoiceDiscount) > 0 && (
+          <span>
+            {labels.discount} {d.totals.invoiceDiscount}
+          </span>
+        )}
+        {Number(d.deliveryNet) > 0 && (
+          <span>
+            {labels.deliveryNet} {d.deliveryNet} + {d.deliveryTax}
+          </span>
+        )}
+        {!!Number(d.rounding) && (
+          <span>
+            {labels.rounding} {d.rounding}
+          </span>
+        )}
+        <span>
+          {labels.net} {d.totals.net}
+        </span>
+        <span>
+          {labels.tax} {d.totals.tax}
+        </span>
+        <strong>
+          {labels.total} {d.totals.total} {d.currency}
+        </strong>
+      </div>
+    </section>
   );
 }
 
@@ -376,8 +586,16 @@ export function InvoicePage({ live }: { live: boolean }) {
     if (String(e).includes("409") && doc) setConflicted(true);
     msg(
       String(e).includes("409")
-        ? t("تغيرت النسخة أو سبق توثيق المرجع، أعد فتح الفاتورة", "Conflict or duplicate, reopen", "دوبارہ کھولیں")
-        : t("تعذر إتمام العملية. راجع الحقول والاتصال.", "Check fields and connection", "تفصیلات اور رابطہ دیکھیں")
+        ? t(
+            "تغيرت النسخة أو سبق توثيق المرجع، أعد فتح الفاتورة",
+            "Conflict or duplicate, reopen",
+            "دوبارہ کھولیں"
+          )
+        : t(
+            "تعذر إتمام العملية. راجع الحقول والاتصال.",
+            "Check fields and connection",
+            "تفصیلات اور رابطہ دیکھیں"
+          )
     );
   };
   const apply = (v: MapRow) => {
@@ -495,13 +713,39 @@ export function InvoicePage({ live }: { live: boolean }) {
     change(true);
   };
   const line = data?.items[selected];
+  const chooseHistory = (x: MapRow | null) =>
+    data &&
+    edit({
+      ...data,
+      history: x?.number ?? null,
+      historyEvidence: x,
+      items: data.items.map((l: MapRow) =>
+        data.history === x?.number ? l : { ...l, historyPositions: [], historyNote: null }
+      ),
+    });
+  const resetMatch = (l: MapRow) => ({
+    ...l,
+    itemId: null,
+    romName: null,
+    units: undefined,
+    base: null,
+    factor: null,
+    alternatives: [],
+    confirmed: false,
+    propose: false,
+    evidence: null,
+    linked: false,
+    purchased: false,
+  });
   const chooseSupplier = (x: MapRow) =>
     data &&
     edit({
       ...data,
       romSupplier: x.supplierName,
       supplierId: x.id,
-      items: data.items.map((l: MapRow) => ({ ...l, confirmed: false, propose: false })),
+      supplierRuleId: null,
+      proposeSupplier: false,
+      items: data.supplierId === x.id ? data.items : data.items.map(resetMatch),
     });
   const editLine = (v: MapRow) => {
     if (data)
@@ -510,7 +754,11 @@ export function InvoicePage({ live }: { live: boolean }) {
         items: data.items.map((x: MapRow, i: number) =>
           i === selected
             ? {
-                ...x,
+                ...(Object.keys(v).some(k =>
+                  ["name", "pack", "code", "brand", "barcode", "additionalBarcodes"].includes(k)
+                )
+                  ? resetMatch(x)
+                  : x),
                 ...(Object.keys(v).every(k => ["propose", "confirmed", "freeConfirmed"].includes(k))
                   ? {}
                   : { confirmed: false, freeConfirmed: false }),
@@ -541,7 +789,7 @@ export function InvoicePage({ live }: { live: boolean }) {
               if (!data) return;
               const v = e.target.value || null;
               const field = { [k]: k === "page" && v ? Number(v) : v };
-              if (item) editLine(k === "unit" ? { ...field, factor: null } : field);
+              if (item) editLine(k === "unit" ? { ...field, factor: null, propose: false } : field);
               else
                 edit({
                   ...data,
@@ -549,11 +797,22 @@ export function InvoicePage({ live }: { live: boolean }) {
                   ...(["supplier", "supplierCode", "taxNumber"].includes(k)
                     ? {
                         supplierId: null,
+                        supplierRuleId: null,
+                        proposeSupplier: false,
                         romSupplier: null,
                         supplierAlternatives: [],
-                        items: data.items.map((l: MapRow) => ({ ...l, confirmed: false, propose: false })),
+                        items: data.items.map(resetMatch),
                       }
-                    : {}),
+                    : k === "date" && data.supplierRuleId
+                      ? {
+                          supplierId: null,
+                          supplierRuleId: null,
+                          romSupplier: null,
+                          items: data.items.map(resetMatch),
+                        }
+                      : k === "date"
+                        ? { items: data.items.map((l: MapRow) => (l.evidence === "memory" ? resetMatch(l) : l)) }
+                        : {}),
                 });
             }}
           />
@@ -618,6 +877,7 @@ export function InvoicePage({ live }: { live: boolean }) {
   const readonly = busy || doc?.status === "reviewed" || doc?.status === "queued";
   const selectedFile = doc?.files?.map((f: MapRow) => f.name).join(" · ");
   const counts = Object.fromEntries((list?.counts || []).map((x: MapRow) => [x.status, x._count]));
+  counts.purchases = list?.purchases ?? 0;
   const total = status
     ? counts[status] || 0
     : (list?.counts || []).reduce((n: number, c: MapRow) => n + c._count, 0);
@@ -660,7 +920,9 @@ export function InvoicePage({ live }: { live: boolean }) {
               <input type="checkbox" checked={join} onChange={e => combine(e.target.checked)} />{" "}
               {t("دمج الملفات كصفحات لفاتورة واحدة", "Group files as one invoice", "ایک انوائس")}
             </label>
-            <small>{t("أو اسحب الملفات هنا", "Drop files here", "فائلیں")} · PDF / JPG / PNG / WebP · 10 MB</small>
+            <small>
+              {t("أو اسحب الملفات هنا", "Drop files here", "فائلیں")} · PDF / JPG / PNG / WebP · 10 MB
+            </small>
             {list?.admin && (
               <details>
                 <summary>{t("تهيئة القراءة", "Reader settings", "ترتیبات")}</summary>
@@ -692,7 +954,17 @@ export function InvoicePage({ live }: { live: boolean }) {
           )}
           <section className="iv-card">
             <div className="iv-flex">
-              {["", "received", "queued", "attention", "draft", "reviewed", "duplicate", "failed"].map(k => (
+              {[
+                "",
+                "received",
+                "queued",
+                "attention",
+                "draft",
+                "reviewed",
+                "purchases",
+                "duplicate",
+                "failed",
+              ].map(k => (
                 <button
                   key={k}
                   aria-pressed={status === k}
@@ -708,7 +980,11 @@ export function InvoicePage({ live }: { live: boolean }) {
             <div className="iv-flex">
               <input
                 type="search"
-                placeholder={t("رقم أو مورد أو صنف أو تاريخ", "Number, supplier, item or date", "تلاش")}
+                placeholder={t(
+                  "رقم أو مورد أو صنف أو تاريخ أو مبلغ",
+                  "Number, supplier, item, date or amount",
+                  "تلاش"
+                )}
                 value={term}
                 onChange={e => {
                   go(1);
@@ -728,8 +1004,14 @@ export function InvoicePage({ live }: { live: boolean }) {
                   <strong>{x.supplierName || x.files[0].name}</strong>
                   <span>
                     {x.reference} · {x.issuedOn?.slice(0, 10)}
+                    {x.grandTotal != null && (
+                      <>
+                        {" "}
+                        · <bdi>{x.grandTotal}</bdi>
+                      </>
+                    )}
                   </span>
-                  <span>{labels[x.status]}</span>
+                  <span>{labels[x.purchaseDraft ? "purchases" : x.status]}</span>
                 </button>
               ))
             )}
@@ -811,6 +1093,7 @@ export function InvoicePage({ live }: { live: boolean }) {
               {t("إعادة مطابقة المحفوظ", "Rematch saved JSON", "دوبارہ ملائیں")}
             </button>
           </div>
+          {doc.purchaseDraft && <PurchaseDraft draft={doc.purchaseDraft} />}
           <div className="iv-split">
             <Original files={doc.files} line={line} />
             <section className="iv-card">
@@ -911,7 +1194,11 @@ export function InvoicePage({ live }: { live: boolean }) {
                                             ? row
                                             : {
                                                 ...row,
-                                                [k]: !value ? null : k === "invoiceNumber" ? value : Number(value),
+                                                [k]: !value
+                                                  ? null
+                                                  : k === "invoiceNumber"
+                                                    ? value
+                                                    : Number(value),
                                               }
                                         ),
                                       });
@@ -949,9 +1236,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                     </div>
                     {!data.supplierId && data.supplierAlternatives?.length > 0 && (
                       <div className="iv-flex">
-                        <span>
-                          {t("موردون مقترحون للمراجعة", "Suggested suppliers", "تجویز کردہ سپلائرز")}
-                        </span>
+                        <span>{t("موردون مقترحون للمراجعة", "Suggested suppliers", "تجویز کردہ سپلائرز")}</span>
                         {data.supplierAlternatives.map((x: MapRow) => (
                           <button key={x.id} onClick={() => chooseSupplier(x)}>
                             {x.supplierName} · {x.supplierCode}
@@ -960,12 +1245,50 @@ export function InvoicePage({ live }: { live: boolean }) {
                       </div>
                     )}
                     <Lookup kind="supplier" onPick={chooseSupplier} />
+                    {data.supplierRuleId && <small>✓ {labels.memory}</small>}
+                    {data.supplierId && !data.supplierRuleId && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={!!data.proposeSupplier}
+                          disabled={!data.supplier?.trim()}
+                          onChange={e => edit({ ...data, proposeSupplier: e.target.checked })}
+                        />
+                        {t("اقتراح اسم المورد للتعلّم", "Propose supplier alias", "سپلائر کا نام تجویز کریں")}
+                      </label>
+                    )}
+                    {dirty && data.supplierId && data.supplierId !== doc.draft?.supplierId && (
+                      <button className="primary" onClick={() => action("draft")}>
+                        {t(
+                          "حفظ المورد ومطابقة البنود",
+                          "Save supplier and match lines",
+                          "سپلائر محفوظ کریں اور اشیاء ملائیں"
+                        )}
+                      </button>
+                    )}
                     <details open={!!data.history}>
                       <summary>
                         {labels.history} {data.history}
                       </summary>
-                      <Lookup kind="history" onPick={x => edit({ ...data, history: x.number })} />
-                      {data.history && <button onClick={() => edit({ ...data, history: null })}>×</button>}
+                      <Lookup kind="history" onPick={chooseHistory} />
+                      {data.history && (
+                        <>
+                          <p>
+                            {data.historyEvidence?.supplier?.name} ·{" "}
+                            {data.historyEvidence?.documentDate?.slice(0, 10)}
+                          </p>
+                          <p>
+                            {t(
+                              "هذه فاتورة تاريخية. لن تُنشأ لها مسودة شراء جديدة.",
+                              "Historical invoice. No new purchase draft.",
+                              "سابقہ انوائس کا نیا مسودہ نہیں بنے گا۔"
+                            )}
+                          </p>
+                          <button onClick={() => chooseHistory(null)}>
+                            {t("فك الربط", "Unlink", "ربط ہٹائیں")}
+                          </button>
+                        </>
+                      )}
                     </details>
                   </fieldset>
                   <h3>
@@ -984,7 +1307,9 @@ export function InvoicePage({ live }: { live: boolean }) {
                       <span>
                         {l.quantity} {l.unit} × {l.price}
                       </span>
-                      <strong>{!dirty && l.calc.problems.length === 0 ? "✓" : "○"}</strong>
+                      <strong>
+                        {!dirty && l.calc.problems.length === 0 && !data.historyIssues?.[i] ? "✓" : "○"}
+                      </strong>
                     </button>
                   ))}
                   <fieldset disabled={readonly}>
@@ -1143,86 +1468,142 @@ export function InvoicePage({ live }: { live: boolean }) {
                           <option value="true">{t("شامل الضريبة", "Inclusive", "بشمول ٹیکس")}</option>
                           <option value="false">{t("قبل الضريبة", "Exclusive", "بغیر ٹیکس")}</option>
                         </select>
-                        <h4>
-                          {line.romName || labels.item} · {labels[line.evidence] || line.evidence}{" "}
-                          {line.linked && !dirty ? t("· مرتبط بالمورد", "· linked", "· منسلک") : ""}
-                        </h4>
-                        <div className="iv-flex">
-                          {line.alternatives?.map((x: MapRow) => (
-                            <button
-                              key={x.id}
-                              onClick={() =>
+                        {data.historyEvidence && (
+                          <details open>
+                            <summary>
+                              {labels.history} · {data.history} · {line.historyPositions?.length || 0}
+                            </summary>
+                            <div className="iv-mapping">
+                              {data.historyEvidence.lines.map((l: MapRow) => {
+                                const positions: number[] = line.historyPositions ?? [];
+                                const used = data.items.some(
+                                  (other: MapRow, i: number) =>
+                                    i !== selected && other.historyPositions?.includes(l.position)
+                                );
+                                return (
+                                  <label key={l.position}>
+                                    <input
+                                      type="checkbox"
+                                      checked={positions.includes(l.position)}
+                                      disabled={used && !positions.includes(l.position)}
+                                      onChange={e =>
+                                        editLine({
+                                          historyPositions: e.target.checked
+                                            ? [...positions, l.position]
+                                            : positions.filter(p => p !== l.position),
+                                        })
+                                      }
+                                    />
+                                    #{l.position} · {l.sourceName} · {l.quantity} {l.sourceUnit} × {l.unitCost}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            {fields(["historyNote"], true)}
+                            {!dirty && data.historyIssues?.[selected] && (
+                              <p className="iv-error">{labels[data.historyIssues[selected]]}</p>
+                            )}
+                          </details>
+                        )}
+                        {!data.supplierId ? (
+                          <p role="note">
+                            {t(
+                              "حدد المورد أولًا لمطابقة الأصناف والوحدات",
+                              "Choose the supplier before matching items",
+                              "پہلے سپلائر منتخب کریں"
+                            )}
+                          </p>
+                        ) : (
+                          <>
+                            <h4>
+                              {line.romName || labels.item} · {labels[line.evidence] || line.evidence}{" "}
+                              {line.linked && !dirty ? t("· مرتبط بالمورد", "· linked", "· منسلک") : ""}
+                            </h4>
+                            <div className="iv-flex">
+                              {line.alternatives?.map((x: MapRow) => (
+                                <button
+                                  key={x.id}
+                                  onClick={() =>
+                                    editLine({
+                                      itemId: x.id,
+                                      romName: x.name,
+                                      factor: null,
+                                      base: x.units?.find((u: MapRow) => u.isBaseUnit)?.unit.nameAr ?? null,
+                                      units: x.units ?? [],
+                                      propose: false,
+                                    })
+                                  }
+                                >
+                                  {x.name} · {x.sku}
+                                  {x.purchased && !dirty
+                                    ? t(" · شراء سابق", " · purchased", " · سابقہ خریداری")
+                                    : ""}
+                                  {x.linked && !dirty ? t(" · مرتبط بالمورد", " · linked", " · منسلک") : ""}
+                                </button>
+                              ))}
+                            </div>
+                            <Lookup
+                              kind="item"
+                              onPick={x =>
                                 editLine({
                                   itemId: x.id,
-                                  romName: x.name,
+                                  romName: x.nameAr,
                                   factor: null,
-                                  base: x.units?.find((u: MapRow) => u.isBaseUnit)?.unit.nameAr ?? null,
-                                  units: x.units ?? [],
                                   propose: false,
+                                  base: x.itemUnits.find((u: MapRow) => u.isBaseUnit)?.unit.nameAr,
+                                  units: x.itemUnits,
                                 })
                               }
-                            >
-                              {x.name} · {x.sku}
-                              {x.linked && !dirty ? t(" · مرتبط بالمورد", " · linked", " · منسلک") : ""}
-                            </button>
-                          ))}
-                        </div>
-                        <Lookup
-                          kind="item"
-                          onPick={x =>
-                            editLine({
-                              itemId: x.id,
-                              romName: x.nameAr,
-                              factor: null,
-                              propose: false,
-                              base: x.itemUnits.find((u: MapRow) => u.isBaseUnit)?.unit.nameAr,
-                              units: x.itemUnits,
-                            })
-                          }
-                        />
-                        <div className="iv-flex">
-                          {(
-                            line.units ?? line.alternatives?.find((a: MapRow) => a.id === line.itemId)?.units
-                          )?.map((u: MapRow) => (
-                            <button
-                              key={u.unit.nameAr}
-                              onClick={() => editLine({ unit: u.unit.nameAr, factor: u.conversionFactorToBase })}
-                            >
-                              {u.unit.nameAr} × {u.conversionFactorToBase}
-                            </button>
-                          ))}
-                        </div>
-                        {fields(["factor"], true)}
-                        <p>
-                          {line.base} ·{" "}
-                          {!dirty && !noTotals && line.calc?.price != null && (
-                            <>
-                              {line.calc.quantity} × {line.calc.price} ·{" "}
-                              <span
-                                title={[data.romSupplier, line.lastDate, line.lastQuantity, line.base].join(" · ")}
-                              >
-                                {t("آخر سعر", "Last price", "آخری قیمت")} {line.last || "—"}{" "}
-                                {line.change != null && line.change + "%"}
-                              </span>
-                            </>
-                          )}
-                        </p>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={!!line.confirmed}
-                            onChange={e => editLine({ confirmed: e.target.checked })}
-                          />
-                          {labels.confirm}
-                        </label>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={!!line.propose}
-                            onChange={e => editLine({ propose: e.target.checked, confirmed: line.confirmed })}
-                          />
-                          {t("اقتراح قاعدة للمستقبل", "Propose rule", "قاعدہ تجویز کریں")}
-                        </label>
+                            />
+                            <div className="iv-flex">
+                              {(
+                                line.units ?? line.alternatives?.find((a: MapRow) => a.id === line.itemId)?.units
+                              )?.map((u: MapRow) => (
+                                <button
+                                  key={u.unit.nameAr}
+                                  onClick={() =>
+                                    editLine({ unit: u.unit.nameAr, factor: u.conversionFactorToBase })
+                                  }
+                                >
+                                  {u.unit.nameAr} × {u.conversionFactorToBase}
+                                </button>
+                              ))}
+                            </div>
+                            {fields(["factor"], true)}
+                            <p>
+                              {line.base} ·{" "}
+                              {!dirty && !noTotals && line.calc?.price != null && (
+                                <>
+                                  {line.calc.quantity} × {line.calc.price} ·{" "}
+                                  <span
+                                    title={[data.romSupplier, line.lastDate, line.lastQuantity, line.base].join(
+                                      " · "
+                                    )}
+                                  >
+                                    {t("آخر سعر", "Last price", "آخری قیمت")} {line.last || "—"}{" "}
+                                    {line.change != null && line.change + "%"}
+                                  </span>
+                                </>
+                              )}
+                            </p>
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={!!line.confirmed}
+                                onChange={e => editLine({ confirmed: e.target.checked })}
+                              />
+                              {labels.confirm}
+                            </label>
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={!!line.propose}
+                                onChange={e => editLine({ propose: e.target.checked, confirmed: line.confirmed })}
+                              />
+                              {t("اقتراح قاعدة للمستقبل", "Propose rule", "قاعدہ تجویز کریں")}
+                            </label>
+                          </>
+                        )}
                         {!dirty && <p className="iv-error">{line.calc?.problems.map(issue).join(" · ")}</p>}
                       </div>
                     )}
@@ -1365,7 +1746,11 @@ export function InvoicePage({ live }: { live: boolean }) {
                       </p>
                       <p>
                         {t("عدد البنود التي تحتاج مراجعة", "Lines to check", "جائزہ")} ·{" "}
-                        {data.items.filter((l: MapRow) => l.calc.problems.length).length}
+                        {
+                          data.items.filter(
+                            (l: MapRow, i: number) => l.calc.problems.length || data.historyIssues?.[i]
+                          ).length
+                        }
                       </p>
                       <p className="iv-error">
                         {data.errors.map(issue).join(" · ")} {data.duplicate}

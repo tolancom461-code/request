@@ -694,12 +694,64 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
   expect((await call(entry, path + "/version/4")).items[0].calc.quantity).toBe("72");
   await call(entry, path, { action: "review", version: 5, data });
   expect(await call(entry, path + "/version/2")).toEqual(raw);
-  expect((await call(entry, path)).status).toBe("reviewed");
+  expect(await call(entry, path)).toMatchObject({
+    status: "reviewed",
+    purchaseDraft: { version: 6, snapshot: {
+      supplierId, reference: tag, totals: { total: "360.00" },
+      lines: [{ itemId: milk.itemId, quantity: "3", baseQuantity: "72", unitCost: "5" }],
+    } },
+  });
+  const drafts = await call(entry, "/invoices?status=purchases&term=" + encodeURIComponent("٣٦٠٫٠٠"));
+  expect(drafts.rows.some((r: { id: string }) => r.id === id)).toBe(true);
+  await call(entry, path, { action: "review", version: 5, data }, 409);
+  expect(await db.invoicePurchaseDraft.count({ where: { invoiceId: id } })).toBe(1);
   await call(entry, path, { action: "draft", version: 6, data }, 409);
   const rule = (await call(warehouse, "/invoices/rules")).find((r: { invoiceId: string }) => r.invoiceId === id);
   await call(entry, "/invoices/rules/" + rule.id, { status: "approved" }, 403);
   await call(warehouse, "/invoices/rules/" + rule.id, { status: "approved" });
   await call(warehouse, "/invoices/rules/" + rule.id, { status: "rejected" }, 409);
+  const historical = await db.historicalDocument.create({ data: {
+    number: "MEM-" + tag, kind: "purchase", sourceStatus: "أمر شراء", contentHash: engine.digest(tag),
+    lines: { create: [1, 2].map(position => ({
+      position, sourceRow: position, sourceName: "حليب", quantity: position * 24, sourceUnit: "حبة",
+      issues: [], sourceData: {}, reference: "ref-" + tag,
+    })) },
+  } });
+  const [found] = await call(entry, "/invoices/lookup?kind=history&q=ref-" + tag);
+  expect(found.lines.map((l: { position: number }) => l.position)).toEqual([1, 2]);
+  const historicalDraft = {
+    ...(await call(entry, recover)).draft,
+    history: historical.number,
+    supplierId, supplier: "اسم على العبوة " + tag, supplierCode: null, proposeSupplier: true,
+    items: [{ ...data.items[0], page: 1, propose: false, historyPositions: [1, 2] }],
+  };
+  await call(entry, recover, { action: "review", version: 3, data: {
+    ...historicalDraft, supplierId: alternative, history: null,
+    items: [{ ...historicalDraft.items[0], historyPositions: [] }],
+  } }, 400);
+  await call(entry, recover, { action: "review", version: 3, data: historicalDraft }, 400);
+  historicalDraft.items[0].historyNote = "ثلاث عبوات من 24";
+  await call(entry, recover, { action: "review", version: 3, data: historicalDraft });
+  expect(await call(entry, recover)).toMatchObject({ historicalId: historical.id, purchaseDraft: null });
+  const aliasPath = "/invoices/rules?kind=supplier";
+  await call(entry, aliasPath, undefined, 403);
+  const alias = (await call(warehouse, aliasPath)).find((x: { invoiceId: string }) => x.invoiceId === interrupted.json().id);
+  const decideAlias = "/invoices/rules/" + alias.id;
+  const approve = { kind: "supplier", status: "approved" };
+  await call(entry, decideAlias, approve, 403);
+  const aliasInput = { ...raw, supplier: historicalDraft.supplier, supplierCode: null };
+  const matchAlias = (date: string) => db.$transaction(tx => engine.processInvoice(tx, { ...aliasInput, date }, false, 2));
+  expect((await matchAlias("2026-12-02")).items[0].alternatives).toEqual([]);
+  await call(warehouse, decideAlias, approve);
+  expect((await matchAlias("2026-11-30")).supplierId).toBeNull();
+  expect(await matchAlias("2026-12-02")).toMatchObject({
+    supplierId, supplierRuleId: alias.id, items: [{ itemId: milk.itemId, factor: "24", evidence: "memory" }],
+  });
+  await call(admin, decideAlias, { kind: "supplier", status: "withdrawn" });
+  expect((await matchAlias("2026-12-02")).supplierId).toBeNull();
+  expect((await call(entry, recover)).draft.supplierId).toBe(supplierId);
+  expect(await db.invoicePurchaseDraft.count({ where: { invoiceId: interrupted.json().id } })).toBe(0);
+  await call(warehouse, decideAlias, approve, 409);
   expect(await db.purchaseReceipt.count()).toBe(before);
   // Use the actual queue and provider adapter without disclosing test data or making a paid request.
   const second = await PDFDocument.create();
@@ -807,6 +859,11 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     expect(saved.items[0].calc).toMatchObject({ quantity: "72", price: "5" });
     await call(entry, route, { action: "review", version: 6, data: saved });
     expect((await call(entry, route)).status).toBe("reviewed");
+    await call(warehouse, "/invoices/rules/" + rule.id, { status: "withdrawn" });
+    const withdrawn = await db.invoiceRule.findUniqueOrThrow({ where: { id: rule.id } });
+    expect(withdrawn.decidedAt).not.toBeNull();
+    expect(withdrawn.withdrawnAt).not.toBeNull();
+    expect((await db.$transaction(tx => engine.processInvoice(tx, raw, false, 2))).items[0].evidence).not.toBe("memory");
     expect(reader).toHaveBeenCalledTimes(1);
     expect(await db.purchaseReceipt.count()).toBe(before);
   } finally {

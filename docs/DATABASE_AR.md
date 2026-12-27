@@ -10,6 +10,10 @@
 
 يتتبع `invoice_jobs` حالة القراءة والمحاولات والاستهلاك. يحفظ `invoice_revisions` الفاعل والتوقيت لكل نسخة. تسبق `raw_json` المطابقة في معاملة مستقلة ثم `processed_json` ثم نسخ `draft` والتثبيت `reviewed_json`. تُستبدل بنود البحث الحالية في `invoice_lines` ضمن معاملة حفظ النسخة المعالجة. يحفظ `invoice_rules` اقتراح الموظف ومصدره والمورد والصنف ووحدة الأساس والمعامل والسريان والقرار. لا تعدّل هذه العمليات قيود الشراء أو الملخصات. راجع [خدمة الحفظ](../apps/api/src/invoice.service.ts).
 
+يضيف [ترحيل الذاكرة ومسودات الشراء](../prisma/migrations/20261227140000_invoice_memory/migration.sql) فهرس `invoices.grand_total` ويملأ الإجمالي المطبوع من النسخة الحالية المعالجة أو المسودة أو المراجعة عند سلامة الرقم. يُترك المجهول فارغًا. لا يحوّل المستندات السابقة إلى مشتريات. ترتبط `invoice_purchase_drafts` برقم الفاتورة الداخلي وبنسخة مراجعتها عبر مفتاح مركب، وتُحفظ لقطة واحدة للمورد والأصناف والكميات الأصلية والأساسية والتكاليف والضريبة والمجاميع. لا تحمل المسودة رقم إذن خارجي. تبقى مواضع سطور الإذن وتفسيرها وشواهدها في نسخة المراجعة التاريخية.
+
+يربط `invoice_supplier_rules` المقترح بالفاتورة والنسخة والمورد. تحفظ القاعدة صورة الحقول النصية ومفتاح الهوية وتاريخ السريان. يُملأ `active_key` للقاعدة المعتمدة وحدها ويُفرّغ عند السحب. تُحفظ هوية صاحب قرار السحب ووقته في جدولي قواعد المورد والصنف دون محو الاعتماد. لا تُعدّل بطاقات الموردين أو الأصناف.
+
 تُحفظ نسخة JSON الكاملة بعد توحيد صيغة رد DeepSeek وقبل مطابقة الدليل. يبقى الملف المرفوع مرجع المراجعة. يحوي `invoice_jobs.usage` عدد إحداثيات الصور المستبعدة عند وجودها في `discardedBoxes`. يسجل حقل الخطأ رمزًا يميّز طول الرد أو تركيبه أو حقوله أو صفحاته أو غياب هوية البنود. تُحفظ اقتراحات الموردين ووحدات البدائل ضمن النسخة المعالجة ولا تغيّر بطاقات الدليل. لا يلزم ترحيل جديد.
 
 يستخدم [قالب الإصدار 3](examples/invoice-v3.json) حقول JSON القائمة دون ترحيل إضافي. يحفظ الأصل `schemaVersion` و`pages` بترتيب الملفات والترقيم المطبوع ومرجع كل صفحة. يحتفظ بعملات البنود و`currencyTotals` و`exchangeRate` والمبالغ المطبوعة. تقابل `invoiceDiscount` و`netAfterDiscount` و`grandTotal` حقول `discount` و`net` و`total` في المسودة. يحفظ روم تأكيد الصفحات والمجاني ونتائج الحساب في النسخ المعالجة دون تعديل الأصل. يمكن قراءة القالب القديم وإعادة مطابقته. يرفض الخادم خفض إصدار مستند بالإصدار 3 عبر الاستيراد أو تعديل المسودة.
@@ -110,7 +114,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-47 جدولًا · 393 عمودًا · 89 علاقة · 7 مجموعات قيم · 20 ترحيلًا في المشروع
+49 جدولًا · 413 عمودًا · 96 علاقة · 7 مجموعات قيم · 21 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -134,6 +138,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261226130000_purchase_assignments](../prisma/migrations/20261226130000_purchase_assignments/migration.sql)
 - [20261226150000_purchase_task_events](../prisma/migrations/20261226150000_purchase_task_events/migration.sql)
 - [20261226170000_invoice_workspace](../prisma/migrations/20261226170000_invoice_workspace/migration.sql)
+- [20261227140000_invoice_memory](../prisma/migrations/20261227140000_invoice_memory/migration.sql)
 
 ### القيم المتاحة
 
@@ -845,6 +850,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 | العمود | الحقل | النوع | الخصائص |
 | --- | --- | --- | --- |
+| `grand_total` | `grandTotal` | `Decimal?` | `@db.Decimal(24,6)` |
 | `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
 | `number` | `number` | `String` | `@unique @db.VarChar(40)` |
 | `fingerprint` | `fingerprint` | `String` | `@unique @db.Char(64)` |
@@ -860,7 +866,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 | `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
 | `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
 
-`@@index([status,createdAt,id])` · `@@index([supplierId,reference])` · `@@index([issuedOn])` · `@@index([creatorId])`
+`@@index([grandTotal])` · `@@index([status,createdAt,id])` · `@@index([supplierId,reference])` · `@@index([issuedOn])` · `@@index([creatorId])`
 
 - `creator` ← `users` · `@relation(fields:[creatorId],references:[id],onDelete:Restrict)`
 - `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
@@ -912,6 +918,20 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
 - `actor` ← `users` · `@relation(fields:[actorId],references:[id],onDelete:Restrict)`
 
+### invoice_purchase_drafts · InvoicePurchaseDraft
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `invoice_id` | `invoiceId` | `String` | `@id @db.Char(36)` |
+| `version` | `version` | `Int` | — |
+| `snapshot` | `snapshot` | `Json` | — |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@unique([invoiceId, version])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
+- `revision` ← `invoice_revisions` · `@relation(fields:[invoiceId, version],references:[invoiceId, version],onDelete:Restrict)`
+
 ### invoice_lines · InvoiceLine
 
 | العمود | الحقل | النوع | الخصائص |
@@ -952,6 +972,8 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 | العمود | الحقل | النوع | الخصائص |
 | --- | --- | --- | --- |
+| `withdrawn_at` | `withdrawnAt` | `DateTime?` | `@db.DateTime(3)` |
+| `withdrawn_by` | `withdrawnBy` | `String?` | `@db.Char(36)` |
 | `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
 | `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
 | `version` | `version` | `Int` | — |
@@ -967,11 +989,37 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 | `decided_by` | `decidedBy` | `String?` | `@db.Char(36)` |
 | `decided_at` | `decidedAt` | `DateTime?` | `@db.DateTime(3)` |
 
-`@@unique([invoiceId,version,position])` · `@@index([supplierId,matchKey,status,effective],map:"invoice_rules_lookup_idx")` · `@@index([status])` · `@@index([itemId])` · `@@index([baseUnitId])` · `@@index([decidedBy])`
+`@@index([withdrawnBy])` · `@@unique([invoiceId,version,position])` · `@@index([supplierId,matchKey,status,effective],map:"invoice_rules_lookup_idx")` · `@@index([status])` · `@@index([itemId])` · `@@index([baseUnitId])` · `@@index([decidedBy])`
 
+- `withdrawer` ← `users` · `@relation("ItemWithdrawer",fields:[withdrawnBy],references:[id],onDelete:Restrict)`
 - `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
 - `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
 - `item` ← `items` · `@relation(fields:[itemId],references:[id],onDelete:Restrict)`
 - `baseUnit` ← `units` · `@relation(fields:[baseUnitId],references:[id],onDelete:Restrict)`
-- `reviewer` ← `users` · `@relation(fields:[decidedBy],references:[id],onDelete:Restrict)`
+- `reviewer` ← `users` · `@relation("ItemReviewer",fields:[decidedBy],references:[id],onDelete:Restrict)`
+
+### invoice_supplier_rules · InvoiceSupplierRule
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `version` | `version` | `Int` | — |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `source` | `source` | `Json` | — |
+| `match_key` | `matchKey` | `String` | `@db.Char(64)` |
+| `active_key` | `activeKey` | `String?` | `@unique @db.Char(64)` |
+| `effective` | `effective` | `DateTime` | `@db.Date` |
+| `status` | `status` | `String` | `@default("pending") @db.VarChar(20)` |
+| `decided_by` | `decidedBy` | `String?` | `@db.Char(36)` |
+| `decided_at` | `decidedAt` | `DateTime?` | `@db.DateTime(3)` |
+| `withdrawn_at` | `withdrawnAt` | `DateTime?` | `@db.DateTime(3)` |
+| `withdrawn_by` | `withdrawnBy` | `String?` | `@db.Char(36)` |
+
+`@@unique([invoiceId,version])` · `@@index([supplierId])` · `@@index([decidedBy])` · `@@index([withdrawnBy])` · `@@index([status,id])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
+- `reviewer` ← `users` · `@relation("SellerReviewer",fields:[decidedBy],references:[id],onDelete:Restrict)`
+- `withdrawer` ← `users` · `@relation("SellerWithdrawer",fields:[withdrawnBy],references:[id],onDelete:Restrict)`
 <!-- schema:end -->

@@ -21,6 +21,37 @@
 .iv p {
   margin: 8px 0;
 }
+.iv-mapping {
+  max-height: 16rem;
+  overflow: auto;
+}
+.iv-mapping label,
+.iv-purchase small {
+  display: block;
+  font-weight: normal;
+}
+.iv-scroll {
+  overflow-x: auto;
+  margin-block: 12px;
+}
+.iv-purchase table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.iv-purchase :is(td, th) {
+  padding: 10px;
+  text-align: start;
+  border-bottom: 1px solid #d6e6e1;
+  white-space: nowrap;
+}
+.iv-purchase th[scope="row"] {
+  white-space: normal;
+  min-width: 12rem;
+}
+.iv-purchase thead {
+  background: #eef7f4;
+}
 .iv-flex {
   display: flex;
   align-items: center;

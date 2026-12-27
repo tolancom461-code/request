@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { InvoicePage } from "./invoices";
+import { InvoicePage, RuleInbox } from "./invoices";
 import { workspaceFetch, cacheable } from "../../workspace-store";
 import i18n from "../../i18n";
 vi.mock("../../workspace-store", async original => ({
@@ -15,6 +15,45 @@ it("never caches invoice searches, files, or drafts for offline display", async 
   expect(screen.getByRole("alert").textContent).toContain("اتصل");
   expect(workspaceFetch).not.toHaveBeenCalled();
 });
+it("reviews a supplier proposal separately and withdraws the approved alias", async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  await i18n.changeLanguage("ar");
+  const rule = {
+    id: "demo",
+    supplier: { supplierName: "المورد المسجل" },
+    source: { supplier: "الاسم المطبوع" },
+    invoice: { number: "QA" },
+    version: 4,
+    effective: "2026-01-01",
+  };
+  let status = "pending";
+  vi.mocked(workspaceFetch).mockImplementation(async (path, options) => {
+    if (path.endsWith("/csrf")) return Response.json({ csrfToken: "test" });
+    if (path.endsWith("/rules/demo")) {
+      const data = JSON.parse(String(options?.body));
+      expect(data.kind).toBe("supplier");
+      status = data.status;
+      return Response.json({ count: 1 });
+    }
+    return Response.json(path.includes("kind=supplier&status=" + status) ? [rule] : []);
+  });
+  render(<RuleInbox />);
+  fireEvent.click(screen.getByText("قواعد الفواتير"));
+  fireEvent.change(await screen.findByLabelText("النوع"), { target: { value: "supplier" } });
+  await screen.findByText(/الاسم المطبوع/);
+  fireEvent.click(screen.getByText("اعتماد القاعدة"));
+  await screen.findByText("لا توجد قواعد");
+  expect(status).toBe("approved");
+  fireEvent.change(screen.getByLabelText("الحالة"), { target: { value: "approved" } });
+  fireEvent.click(await screen.findByText("سحب الاعتماد"));
+  await screen.findByText("لا توجد قواعد");
+  expect(status).toBe("withdrawn");
+});
 it("opens inbox and a reviewed invoice, navigates its lines and locks writes", async () => {
   await i18n.changeLanguage("ar");
   const item = { name: "صنف", alternatives: [], calc: { problems: [] }, confirmed: true };
@@ -25,6 +64,16 @@ it("opens inbox and a reviewed invoice, navigates its lines and locks writes", a
     versions: [],
     jobs: [],
     status: "reviewed",
+    purchaseDraft: {
+      version: 5,
+      snapshot: {
+        supplier: "متجر اختبار",
+        reference: "QA-P",
+        currency: "SAR",
+        totals: { total: "360.00" },
+        lines: [{ position: 1, name: "حليب", baseQuantity: "72", base: "حبة", unitCost: "5" }],
+      },
+    },
     draft: { items: [item, { ...item, name: "ثان" }], totals: {}, errors: [], valid: true },
   };
   vi.mocked(workspaceFetch).mockImplementation(async path =>
@@ -32,6 +81,8 @@ it("opens inbox and a reviewed invoice, navigates its lines and locks writes", a
   );
   render(<InvoicePage live />);
   fireEvent.click(await screen.findByText("Inv-1"));
+  expect(await screen.findByText("مسودة شراء بانتظار الاعتماد")).toBeTruthy();
+  expect(screen.getByText("72 حبة")).toBeTruthy();
   await screen.findByText("ثان");
   fireEvent.click(screen.getByText("ثان"));
   await waitFor(() => expect((screen.getByLabelText("اسم الصنف بالأصل") as HTMLInputElement).value).toBe("ثان"));
@@ -97,9 +148,24 @@ it("lets the reviewer choose a supplier and the suggested item's unit without ke
   );
   render(<InvoicePage live />);
   fireEvent.click(await screen.findByText("Inv-demo"));
+  expect(await screen.findByText("حدد المورد أولًا لمطابقة الأصناف والوحدات")).toBeTruthy();
+  expect(screen.queryByText(/قهوة تجريبية · X1/)).toBeNull();
   fireEvent.click(await screen.findByText(/المورد التجريبي · A1/));
   expect(screen.getByText("✓ المورد التجريبي")).toBeTruthy();
   expect((screen.getByLabelText("تأكيد الربط") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByLabelText("معامل التحويل") as HTMLInputElement).value).toBe("");
+  vi.mocked(workspaceFetch).mockImplementation(async path =>
+    Response.json(
+      path.endsWith("/csrf")
+        ? { csrfToken: "test" }
+        : {
+            ...doc,
+            draft: { ...doc.draft, supplierId: "a", romSupplier: "المورد التجريبي" },
+          }
+    )
+  );
+  fireEvent.click(screen.getByText("حفظ المورد ومطابقة البنود"));
+  await screen.findByText(/قهوة تجريبية · X1/);
   fireEvent.click(screen.getByText(/قهوة تجريبية · X1/));
   expect(screen.queryByText("حبة × 42")).toBeNull();
   const factor = screen.getByLabelText("معامل التحويل") as HTMLInputElement;
@@ -118,6 +184,7 @@ it("shows V3 review controls, blocks review and invalidates stale confirmations 
     jobs: [],
     status: "attention",
     draft: {
+      supplierId: "a",
       schemaVersion: 3,
       pages: [{ page: 1, printedPageNumber: null, printedTotalPages: null }],
       currencyTotals: [{ currency: "USD", total: "5" }],
@@ -230,7 +297,7 @@ it("shows only a conditional quantity hint and keeps local edits on a version co
   fireEvent.click(await screen.findByText("Inv-conflict"));
   await screen.findByText(/أُوقف حساب الإجمالي/);
   expect(screen.queryByText(/-7\.00/)).toBeNull();
-  expect(screen.getByRole("note").textContent).toContain("0.25 kg");
+  expect(screen.getAllByRole("note").some(note => note.textContent?.includes("0.25 kg"))).toBe(true);
   expect((screen.getByLabelText("الكمية") as HTMLInputElement).value).toBe("0");
   expect(screen.getByText(/راجع عمود الخصم/)).toBeTruthy();
   const date = screen.getByLabelText("التاريخ") as HTMLInputElement;

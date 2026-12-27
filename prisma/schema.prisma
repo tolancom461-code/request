@@ -42,10 +42,13 @@ enum ApprovalDecision {
 }
 
 model User {
+  supplierRuleDecisions InvoiceSupplierRule[] @relation("SellerReviewer")
+  supplierRuleWithdrawals InvoiceSupplierRule[] @relation("SellerWithdrawer")
+  itemRuleWithdrawals InvoiceRule[] @relation("ItemWithdrawer")
   invoices Invoice[]
   invoiceRevisions InvoiceRevision[]
   invoiceJobs InvoiceJob[]
-  invoiceRules InvoiceRule[]
+  invoiceRules InvoiceRule[] @relation("ItemReviewer")
   purchaseAssignments PurchaseAssignment[]
   warehouseRuns WarehouseRun[]
   id                String             @id @default(uuid()) @db.Char(36)
@@ -157,6 +160,7 @@ model UserBranchScope {
 }
 
 model Supplier {
+  invoiceSupplierRules InvoiceSupplierRule[]
   invoices Invoice[]
   invoiceRules InvoiceRule[]
   warehouseSheets WarehouseSheet[]
@@ -831,6 +835,9 @@ model HistoricalDocumentLine {
 }
 
 model Invoice {
+  supplierRules InvoiceSupplierRule[]
+  grandTotal Decimal? @map("grand_total") @db.Decimal(24,6)
+  @@index([grandTotal])
   id String @id @default(uuid()) @db.Char(36)
   number String @unique @db.VarChar(40)
   fingerprint String @unique @db.Char(64)
@@ -853,6 +860,7 @@ model Invoice {
   lines InvoiceLine[]
   jobs InvoiceJob[]
   rules InvoiceRule[]
+  purchaseDraft InvoicePurchaseDraft?
   @@index([status,createdAt,id])
   @@index([supplierId,reference])
   @@index([issuedOn])
@@ -887,6 +895,7 @@ model InvoicePart {
 }
 
 model InvoiceRevision {
+  purchaseDraft InvoicePurchaseDraft?
   invoiceId String @map("invoice_id") @db.Char(36)
   invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
   version Int
@@ -899,6 +908,17 @@ model InvoiceRevision {
   @@index([actorId])
   @@index([invoiceId,kind,version])
   @@map("invoice_revisions")
+}
+
+model InvoicePurchaseDraft {
+  invoiceId String @id @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
+  version Int
+  revision InvoiceRevision @relation(fields:[invoiceId, version],references:[invoiceId, version],onDelete:Restrict)
+  snapshot Json
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  @@unique([invoiceId, version])
+  @@map("invoice_purchase_drafts")
 }
 
 model InvoiceLine {
@@ -935,6 +955,10 @@ model InvoiceJob {
 }
 
 model InvoiceRule {
+  withdrawnAt DateTime? @map("withdrawn_at") @db.DateTime(3)
+  withdrawnBy String? @map("withdrawn_by") @db.Char(36)
+  withdrawer User? @relation("ItemWithdrawer",fields:[withdrawnBy],references:[id],onDelete:Restrict)
+  @@index([withdrawnBy])
   id String @id @default(uuid()) @db.Char(36)
   invoiceId String @map("invoice_id") @db.Char(36)
   invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
@@ -952,7 +976,7 @@ model InvoiceRule {
   effective DateTime @db.Date
   status String @default("pending") @db.VarChar(20)
   decidedBy String? @map("decided_by") @db.Char(36)
-  reviewer User? @relation(fields:[decidedBy],references:[id],onDelete:Restrict)
+  reviewer User? @relation("ItemReviewer",fields:[decidedBy],references:[id],onDelete:Restrict)
   decidedAt DateTime? @map("decided_at") @db.DateTime(3)
   @@unique([invoiceId,version,position])
   @@index([supplierId,matchKey,status,effective],map:"invoice_rules_lookup_idx")
@@ -961,4 +985,30 @@ model InvoiceRule {
   @@index([baseUnitId])
   @@index([decidedBy])
   @@map("invoice_rules")
+}
+
+model InvoiceSupplierRule {
+  id String @id @default(uuid()) @db.Char(36)
+  invoiceId String @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
+  version Int
+  supplierId String @map("supplier_id") @db.Char(36)
+  supplier Supplier @relation(fields:[supplierId],references:[id],onDelete:Restrict)
+  source Json
+  matchKey String @map("match_key") @db.Char(64)
+  activeKey String? @unique @map("active_key") @db.Char(64)
+  effective DateTime @db.Date
+  status String @default("pending") @db.VarChar(20)
+  decidedBy String? @map("decided_by") @db.Char(36)
+  reviewer User? @relation("SellerReviewer",fields:[decidedBy],references:[id],onDelete:Restrict)
+  decidedAt DateTime? @map("decided_at") @db.DateTime(3)
+  withdrawnAt DateTime? @map("withdrawn_at") @db.DateTime(3)
+  withdrawnBy String? @map("withdrawn_by") @db.Char(36)
+  withdrawer User? @relation("SellerWithdrawer",fields:[withdrawnBy],references:[id],onDelete:Restrict)
+  @@unique([invoiceId,version])
+  @@index([supplierId])
+  @@index([decidedBy])
+  @@index([withdrawnBy])
+  @@index([status,id])
+  @@map("invoice_supplier_rules")
 }

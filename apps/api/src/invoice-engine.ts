@@ -110,6 +110,8 @@ const manualRow = signedRow
     itemId: uid,
     factor: dec,
     propose: z.boolean().optional(),
+    historyPositions: z.array(z.number().int().positive()).max(200).optional(),
+    historyNote: text.optional(),
     confirmed: z.boolean().optional(),
     freeConfirmed: z.boolean().optional(),
   })
@@ -119,6 +121,7 @@ export const draftSchema = header
     ...amounts,
     ...variant.partial().shape,
     supplierId: uid,
+    proposeSupplier: z.boolean().optional(),
     reason: text,
     history: text,
     pagesConfirmed: z.boolean().optional(),
@@ -147,7 +150,11 @@ export const norm = (v: string | null) =>
     .replace(/[\sـً-ْ]+/g, " ")
     .trim() || "";
 export const ruleKey = (l: Row) =>
-  digest(JSON.stringify([l.name, l.code, l.barcode, l.brand, l.pack, l.unit].map(norm)));
+  digest(
+    JSON.stringify(
+      [l.name, l.code, l.barcode || l.additionalBarcodes?.[0] || null, l.brand, l.pack, l.unit].map(norm)
+    )
+  );
 export function emptyRaw(): z.infer<typeof legacyRaw> {
   return legacyRaw.parse({
     ...Object.fromEntries(Object.keys(header.shape).map(k => [k, null])),
@@ -343,7 +350,9 @@ export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
       bad("subtotalBeforeDiscount");
     if (d.lineDiscountTotal != null && !sum("discount").eq(d.lineDiscountTotal)) bad("lineDiscountTotal");
   }
-  const discount = blocked ? zero : discountFor(base, d.discount, d.invoiceDiscountPercent, () => bad("discount"));
+  const discount = blocked
+    ? zero
+    : discountFor(base, d.discount, d.invoiceDiscountPercent, () => bad("discount"));
   if (discount.gt(base)) bad("discount");
   if (v3 && discount.gt(0) && !d.discountBasis) bad("discountBasis");
   if (
@@ -389,7 +398,9 @@ export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
       returned: r.returned,
       invoiceShare: withhold ? null : allocated.toFixed(2),
       price:
-        qty.gt(0) && !withhold && !r.problems.includes("lineTotal") ? actual.net.div(qty).toDP(6).toFixed() : null,
+        qty.gt(0) && !withhold && !r.problems.includes("lineTotal")
+          ? actual.net.div(qty).toDP(6).toFixed()
+          : null,
       net: withhold ? null : actual.net.toFixed(2),
       tax: withhold ? null : actual.tax.toFixed(2),
       total: withhold ? null : actual.total.toFixed(2),
@@ -398,7 +409,8 @@ export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
   const total = net.add(tax).add(val(d.rounding));
   if (!withhold) {
     if (total.lt(0)) bad("rounding");
-    if (d.paid != null && d.balanceDue != null && !val(d.paid).add(d.balanceDue).eq(total)) bad("paymentMismatch");
+    if (d.paid != null && d.balanceDue != null && !val(d.paid).add(d.balanceDue).eq(total))
+      bad("paymentMismatch");
     if (d.currencyTotals?.some(v => v.total == null || !total.eq(v.total))) bad("currencyTotals");
     if (d.net == null || !net.eq(d.net)) bad("net");
     if (d.tax == null || !tax.eq(d.tax)) bad("tax");
@@ -438,6 +450,17 @@ const sellerName = (s: string | null) =>
     .replace(/\s+/g, " ")
     .trim();
 const taxId = (s: string | null) => digits(norm(s)).replace(/\s/g, "");
+type SellerSource = Pick<Draft, "supplier" | "taxNumber" | "supplierCode">;
+export const supplierRuleKey = (s: SellerSource) =>
+  digest(JSON.stringify([sellerName(s.supplier), taxId(s.taxNumber), norm(s.supplierCode)]));
+
+// An alias never supersedes a different current owner of any printed identifier.
+export function safeAlias(source: SellerSource, suppliers: InvoiceSupplier[], id: string) {
+  const name = sellerName(source.supplier);
+  if (!name || suppliers.some(s => s.id !== id && sellerName(s.supplierName) === name)) return false;
+  const selected = matchSupplier(source, suppliers, id);
+  return !!selected.supplier && !selected.supplierConflict;
+}
 const commonSellerWords = new Set([
   "شركة",
   "مؤسسة",
@@ -632,7 +655,8 @@ export function matchRow(
   items: CatalogItem[],
   learned: { itemId: string; baseUnitId: string; factor: Prisma.Decimal }[],
   linked: ReadonlySet<string> = new Set(),
-  index = indexCatalog(items)
+  index = indexCatalog(items),
+  purchased: ReadonlySet<string> = new Set()
 ) {
   const unique = [
     ...new Map(learned.map(r => [JSON.stringify([r.itemId, r.baseUnitId, r.factor.toFixed()]), r])).values(),
@@ -668,7 +692,8 @@ export function matchRow(
       if (score > 0 && score <= 40) {
         if (numbers.length && catalogNumbers.length)
           score += numbers.every(n => catalogNumbers.includes(n)) ? 10 : -Math.min(10, score / 2);
-        if (linked.has(i.id)) score += 6;
+        if (purchased.has(i.id)) score += 9;
+        else if (linked.has(i.id)) score += 6;
         if (matchingUnits(i, l.unit).length === 1) score += 3;
       }
       return { i, score, barcode, memory, exact, weighed, kgName, byCode };
@@ -677,6 +702,7 @@ export function matchRow(
     .sort(
       (a, b) =>
         b.score - a.score ||
+        Number(purchased.has(b.i.id)) - Number(purchased.has(a.i.id)) ||
         Number(linked.has(b.i.id)) - Number(linked.has(a.i.id)) ||
         a.i.sku.localeCompare(b.i.sku)
     );
@@ -714,6 +740,7 @@ export function matchRow(
       id: i.id,
       name: i.nameAr,
       sku: i.sku,
+      purchased: purchased.has(i.id),
       linked: linked.has(i.id),
       units: i.itemUnits.map(u => ({
         unit: { nameAr: u.unit.nameAr },
@@ -730,38 +757,78 @@ export async function processInvoice(
   manual: boolean,
   pageCount: number
 ) {
-  const input = normalizeInvoice(source);
+  const input: Omit<Draft, "items" | "supplierId" | "history" | "reason"> & { items: Row[] } =
+    normalizeInvoice(source);
   const typed = input as Draft;
   const suppliers = await tx.supplier.findMany({
     where: { status: "active", deletedAt: null },
     select: { id: true, supplierName: true, taxNumber: true, supplierCode: true },
   });
-  const { supplier, supplierConflict } = matchSupplier(input, suppliers, manual ? typed.supplierId : null);
-  const supplierId = supplier?.id ?? null;
-  const catalog = await tx.item.findMany({
-    where: { status: "active", deletedAt: null },
-    select: {
-      id: true,
-      sku: true,
-      barcode: true,
-      nameAr: true,
-      nameEn: true,
-      nameUr: true,
-      itemUnits: {
-        where: { status: "active", unit: { status: "active" } },
+  const selectedId = manual ? typed.supplierId : null;
+  let { supplier, supplierConflict } = matchSupplier(input, suppliers, selectedId);
+  let supplierRuleId: string | null = null;
+  if (input.date && sellerName(input.supplier)) {
+    const alias = await tx.invoiceSupplierRule.findUnique({
+      where: { activeKey: supplierRuleKey(input) },
+      select: { id: true, status: true, effective: true, supplierId: true },
+    });
+    if (
+      alias?.status === "approved" &&
+      alias.effective <= new Date(input.date) &&
+      (!selectedId || selectedId === alias.supplierId)
+    ) {
+      if (safeAlias(input, suppliers, alias.supplierId)) {
+        supplier = suppliers.find(s => s.id === alias.supplierId);
+        supplierConflict = false;
+        supplierRuleId = alias.id;
+      } else {
+        supplier = undefined;
+        supplierConflict = true;
+      }
+    }
+  }
+  const supplierId = supplierConflict ? null : (supplier?.id ?? null);
+  const catalog = !supplierId
+    ? []
+    : await tx.item.findMany({
+        where: { status: "active", deletedAt: null },
         select: {
-          unitId: true,
-          isBaseUnit: true,
-          conversionFactorToBase: true,
-          unit: { select: { nameAr: true, nameEn: true, code: true } },
+          id: true,
+          sku: true,
+          barcode: true,
+          nameAr: true,
+          nameEn: true,
+          nameUr: true,
+          itemUnits: {
+            where: { status: "active", unit: { status: "active" } },
+            select: {
+              unitId: true,
+              isBaseUnit: true,
+              conversionFactorToBase: true,
+              unit: { select: { nameAr: true, nameEn: true, code: true } },
+            },
+          },
         },
-      },
-    },
-  });
+      });
   const links = supplierId
     ? await tx.itemSupplier.findMany({ where: { supplierId }, select: { itemId: true } })
     : [];
   const linked = new Set(links.map(x => x.itemId));
+  const revision = supplierId ? await tx.purchasePriceState.findUnique({ where: { id: 1 } }) : null;
+  const prices =
+    supplierId && revision
+      ? await tx.purchasePriceSummary.findMany({
+          where: { supplierId, historyRevision: revision.revision, purchaseCount: { gt: 0 } },
+          select: {
+            itemId: true,
+            baseUnitId: true,
+            lastCost: true,
+            lastPurchasedOn: true,
+            lastBaseQuantity: true,
+          },
+        })
+      : [];
+  const purchased = new Set(prices.map(x => x.itemId));
   const rules =
     supplierId && input.date
       ? await tx.invoiceRule.findMany({
@@ -779,32 +846,38 @@ export async function processInvoice(
     const key = ruleKey(l);
     const eligible = rules.filter(r => r.matchKey === key);
     const extra = (l as Row).additionalBarcodes ?? [];
-    const codes = [l.barcode, ...extra].filter((v): v is string => !!v);
+    const codes = [...new Set([l.barcode, ...extra].filter((v): v is string => !!v))];
     const m = matchRow(
       codes.length === 1 && !l.barcode ? { ...l, barcode: codes[0] } : l,
       catalog,
       eligible.filter(r => +r.effective === +eligible[0].effective),
       linked,
-      index
+      index,
+      purchased
     );
-    if (new Set(codes).size > 1) {
+    if (codes.length > 1) {
       m.itemId = null;
       m.factor = null;
       m.evidence = "conflict";
     }
-    const choice = manual ? typed.items[i] : m;
+    const useManual = manual && !!typed.items[i].itemId;
+    const choice = useManual ? typed.items[i] : m;
     const item = catalog.find(v => v.id === choice.itemId);
     const base = item?.itemUnits.find(u => u.isBaseUnit);
     return {
       ...l,
       ...m,
-      confirmed: manual ? typed.items[i].confirmed === true : !!(m.itemId && m.factor),
+      confirmed: !!item && (useManual ? typed.items[i].confirmed === true : !!m.factor),
       propose: manual && typed.items[i].propose === true,
+      historyPositions: manual ? (typed.items[i].historyPositions ?? []) : [],
+      historyNote: manual ? typed.items[i].historyNote?.trim() || null : null,
       itemId: item?.id ?? null,
       factor: base ? choice.factor : null,
       baseId: base?.unitId ?? null,
       base: base?.unit.nameAr ?? null,
       romName: item?.nameAr ?? null,
+      sku: item?.sku ?? null,
+      purchased: !!item && purchased.has(item.id),
     };
   });
   const draft = {
@@ -813,32 +886,21 @@ export async function processInvoice(
     items: matches,
     reason: typed.reason || null,
     history: typed.history || null,
+    proposeSupplier: manual && typed.proposeSupplier === true,
+    supplierRuleId,
   };
   const result = calculate(draft, pageCount);
   if (supplierConflict) result.errors.push("supplierConflict");
-  const revision = await tx.purchasePriceState.findUnique({ where: { id: 1 } });
-  const prices =
-    supplierId && revision
-      ? await tx.purchasePriceSummary.findMany({
-          where: {
-            supplierId,
-            historyRevision: revision.revision,
-            itemId: { in: matches.flatMap(m => (m.itemId ? [m.itemId] : [])) },
-          },
-          select: {
-            itemId: true,
-            baseUnitId: true,
-            lastCost: true,
-            lastPurchasedOn: true,
-            lastBaseQuantity: true,
-          },
-        })
-      : [];
+  if (draft.proposeSupplier && (!supplierId || !safeAlias(input, suppliers, supplierId)))
+    result.errors.push("aliasConflict");
   const items = matches.map((m, i) => {
     const p = prices.find(x => x.itemId === m.itemId && x.baseUnitId === m.baseId);
     const c = result.lines[i];
     const codes = new Set([m.barcode, ...((m as Row).additionalBarcodes ?? [])].filter(Boolean));
-    if (m.propose && (codes.size > 1 || catalog.some(x => x.id !== m.itemId && x.barcode && codes.has(x.barcode))))
+    if (
+      m.propose &&
+      (codes.size > 1 || catalog.some(x => x.id !== m.itemId && x.barcode && codes.has(x.barcode)))
+    )
       c.problems.push("conflict");
     if (m.itemId && !m.confirmed) c.problems.push("confirm");
     const item = catalog.find(v => v.id === m.itemId);
@@ -859,7 +921,8 @@ export async function processInvoice(
   });
   return {
     ...draft,
-    romSupplier: supplier?.supplierName ?? null,
+    romSupplier: supplierId ? (supplier?.supplierName ?? null) : null,
+    romSupplierCode: supplierId ? (supplier?.supplierCode ?? null) : null,
     supplierAlternatives: supplier || supplierConflict ? [] : suggestSuppliers(input, suppliers),
     items,
     errors: result.errors,
