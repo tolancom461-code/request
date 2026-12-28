@@ -112,6 +112,24 @@ it("sends one inline image and validates JSON before matching", async () => {
     expect(body.messages[0].content).toContain(term);
 });
 const compact = { name: "تجريبي", page: 1, quantity: "٢", unit: "حبة", price: "1,200.50" };
+it("asks for two passes over the same pages in one extraction and archives only one response", async () => {
+  const raw = { ...emptyRaw(2), reference: "INV-001", items: [compact, { ...compact, page: 2 }] };
+  const archive = vi.fn(async (_body: string) => {});
+  http.mockResolvedValueOnce(complete(JSON.stringify(raw)));
+  const result = await source.extract([image, image], flash, archive, "310000000000099");
+  expect(http).toHaveBeenCalledTimes(1);
+  expect(archive).toHaveBeenCalledTimes(1);
+  expect(result.raw.reference).toBe("INV-001");
+  expect(result.raw.items.map(i => i.page)).toEqual([1, 2]);
+  const { messages } = JSON.parse(String(http.mock.calls[0][1]?.body));
+  expect(messages.map((m: {role: string}) => m.role)).toEqual(["system", "user"]);
+  const prompt = messages[0].content;
+  expect(prompt).toMatch(/Pass 1[\s\S]+Pass 2[\s\S]+final verified JSON object[\s\S]+JSON Schema:/);
+  for (const term of ["Reread every original page", "seller and buyer VAT IDs", "pages[].invoiceNumber",
+    "preserve actual repeated", "without recalculating", "top-level tax field", "If still uncertain, use null"]) {
+    expect(prompt).toContain(term);
+  }
+});
 it("expands a compact 60-line result into the full strict contract, with no extra request", async () => {
   const items = Array.from({ length: 60 }, (_, i) => ({
     ...compact,
