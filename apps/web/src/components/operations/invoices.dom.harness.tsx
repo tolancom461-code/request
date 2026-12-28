@@ -171,6 +171,59 @@ it("previews raw matches without overwriting corrections and submits only saved 
   expect(screen.queryByText("نتيجة تجريبية")).toBeNull();
   expect(screen.queryByText(/إرسال مقترحات التعلّم/)).toBeNull();
 });
+it.each(["recorded", "different", "refresh-failed"] as const)(
+  "checks the saved proposal receipt without another write (%s)",
+  async scenario => {
+    await i18n.changeLanguage("ar");
+    const doc = {
+      id: "doc", number: "Inv-receipt", version: 4, status: "attention", jobs: [],
+      files: [{ id: "file", name: "test.pdf", mime: "application/pdf", pages: 1 }],
+      versions: [{ version: 4, kind: "draft", actor: { username: "test" } }],
+      draft: {
+        date: "2026-01-01", supplierId: "a", supplier: "مصدر", romSupplier: "محفوظ",
+        proposeSupplier: false, errors: [], totals: {}, valid: false,
+        items: [{ name: "زيت", unit: "PCS", factor: "1", itemId: "oil", propose: true,
+          confirmed: true, alternatives: [], calc: { problems: [] } }],
+      },
+    };
+    let writes = 0;
+    let failed = false;
+    vi.mocked(workspaceFetch).mockImplementation(async (path, options) => {
+      if (path.endsWith("/csrf")) return Response.json({ csrfToken: "test" });
+      if (options?.method === "POST") {
+        writes++;
+        return scenario === "refresh-failed"
+          ? Response.json({ version: 5 })
+          : Response.json({}, { status: 409 });
+      }
+      if (path.includes("?")) return Response.json({ settings: { enabled: false }, rows: [doc], counts: [] });
+      if (!writes) return Response.json(doc);
+      if (scenario === "refresh-failed" && !failed) {
+        failed = true;
+        return Response.json({}, { status: 409 });
+      }
+      return Response.json({
+        ...doc, version: 5, versions: [{ ...doc.versions[0], version: 5 }],
+        draft: {
+          ...doc.draft, items: [{ ...doc.draft.items[0], propose: false }],
+          submittedRules: { supplier: false, positions: scenario === "different" ? [2] : [1] },
+        },
+      });
+    });
+    render(<InvoicePage live />);
+    fireEvent.click(await screen.findByText("Inv-receipt"));
+    fireEvent.click(await screen.findByText(/إرسال مقترحات التعلّم/));
+    if (scenario === "recorded") {
+      await screen.findByText(/دون تكرار الإرسال/);
+    } else {
+      await screen.findByText(scenario === "different" ? /تغيرت النسخة/ : /نجحت العملية/);
+      expect((screen.getByText(/إرسال مقترحات التعلّم/) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByText("تحميل آخر نسخة"));
+    }
+    await waitFor(() => expect(screen.queryByText(/إرسال مقترحات التعلّم/)).toBeNull());
+    expect(writes).toBe(1);
+  }
+);
 it("keeps evaluation samples out of training and shows coverage separately from precision", async () => {
   await i18n.changeLanguage("ar");
   const doc = {
@@ -299,6 +352,14 @@ it("lets the reviewer choose a supplier and the suggested item's unit without ke
   expect(factor.value).toBe("");
   fireEvent.click(screen.getByText("كيلوجرام × 1"));
   expect(factor.value).toBe("1");
+  const unit = screen.getByLabelText("الوحدة") as HTMLInputElement;
+  expect(unit.value).toBe("كيلوجرام");
+  fireEvent.change(unit, { target: { value: "KG" } });
+  expect(factor.value).toBe("");
+  fireEvent.click(screen.getByText("كيلوجرام × 1"));
+  expect(unit.value).toBe("KG");
+  expect(factor.value).toBe("1");
+  expect((screen.getByLabelText("تأكيد الربط") as HTMLInputElement).checked).toBe(false);
   expect(screen.queryByText("invalid")).toBeNull();
 });
 it("shows V3 review controls, blocks review and invalidates stale confirmations on edit", async () => {

@@ -1068,7 +1068,7 @@ export function InvoicePage({ live }: { live: boolean }) {
         )
       )
         return;
-      await send(path, {
+      const payload = {
         version: doc.version,
         action: name,
         data:
@@ -1079,8 +1079,54 @@ export function InvoicePage({ live }: { live: boolean }) {
               : ["draft", "review"].includes(name)
                 ? data
                 : undefined,
-      });
-      apply(await get(path));
+      };
+      let saved: MapRow;
+      try {
+        saved = await send(path, payload);
+      } catch (error) {
+        // Proposals refer to an immutable saved draft. Check its receipt, never repeat the write.
+        if (name !== "propose" || dirty || !data || !(error instanceof Error && error.message === "409"))
+          throw error;
+        const latest = await get(path).catch(() => null);
+        const receipt = latest?.draft?.submittedRules;
+        const positions = data.items.flatMap((l: MapRow, i: number) => (l.propose ? [i + 1] : []));
+        if (
+          !latest ||
+          latest.id !== doc.id ||
+          latest.version !== doc.version + 1 ||
+          latest.versions[0]?.kind !== "draft" ||
+          latest.versions[0]?.version !== latest.version ||
+          !receipt ||
+          receipt.supplier !== !!data.proposeSupplier ||
+          JSON.stringify(receipt.positions) !== JSON.stringify(positions)
+        )
+          throw error;
+        apply(latest);
+        msg(
+          t(
+            "سُجّل إرسال مقترحات هذه النسخة مسبقًا. حُمّلت آخر نسخة دون تكرار الإرسال.",
+            "These proposals were already submitted. Loaded the latest version without resending.",
+            "یہ تجاویز پہلے ہی بھیجی جا چکی تھیں۔ دوبارہ بھیجے بغیر تازہ نسخہ کھول دیا گیا۔"
+          )
+        );
+        return;
+      }
+      try {
+        const latest = await get(path);
+        if (saved.version != null && !(latest.version >= saved.version)) throw new Error("Stale invoice");
+        apply(latest);
+      } catch {
+        setConflicted(true);
+        change(false);
+        msg(
+          t(
+            "نجحت العملية، وتعذر عرض النسخة المحدّثة. اختر «تحميل آخر نسخة» دون تكرار العملية.",
+            "Operation succeeded. Reload the latest version without repeating the action.",
+            "کارروائی کامیاب ہوئی۔ اسے دہرائے بغیر تازہ نسخہ کھولیں۔"
+          )
+        );
+        return;
+      }
       msg(
         name === "read"
           ? ""
@@ -1093,7 +1139,7 @@ export function InvoicePage({ live }: { live: boolean }) {
             : t("تم الحفظ", "Saved", "محفوظ")
       );
     });
-  const readonly = busy || doc?.status === "reviewed" || doc?.status === "queued";
+  const readonly = busy || conflicted || doc?.status === "reviewed" || doc?.status === "queued";
   const isSample = doc?.versions.some((v: MapRow) => v.kind === "sample");
   const proposals =
     (data?.proposeSupplier ? 1 : 0) + (data?.items.filter((l: MapRow) => l.propose).length ?? 0);
@@ -1887,13 +1933,26 @@ export function InvoicePage({ live }: { live: boolean }) {
                                 <button
                                   key={u.unit.nameAr}
                                   onClick={() =>
-                                    editLine({ unit: u.unit.nameAr, factor: u.conversionFactorToBase })
+                                    editLine({
+                                      unit: line.unit?.trim() ? line.unit : u.unit.nameAr,
+                                      factor: u.conversionFactorToBase,
+                                      propose: false,
+                                    })
                                   }
                                 >
                                   {u.unit.nameAr} × {u.conversionFactorToBase}
                                 </button>
                               ))}
                             </div>
+                            {!!line.unit?.trim() && !!line.units?.length && (
+                              <small>
+                                {t(
+                                  "اختر معاملًا يطابق وحدة الفاتورة. يبقى نص الوحدة كما هو.",
+                                  "Choose the factor for the printed unit. Its text is preserved.",
+                                  "انوائس کی اکائی کے مطابق شرح منتخب کریں۔ اصل عبارت برقرار رہے گی۔"
+                                )}
+                              </small>
+                            )}
                             {fields(["factor"], true)}
                             <p>
                               {line.base} ·{" "}
