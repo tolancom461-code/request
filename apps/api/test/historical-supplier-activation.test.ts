@@ -113,6 +113,7 @@ function fixture(inventory = empty()) {
     value && typeof value === "object" && "in" in value ? value.in.includes(row[key]) : row[key] === value);
   const tx = {
     itemSearchTerm: { createMany: async ({ data }: any) => ({ count: data.length }) },
+    invoiceBuyerSettings: { findUniqueOrThrow: async () => ({ taxNumber: null, revision: 0 }) },
     supplierSearchTerm: { createMany: async ({ data }: any) => ({ count: data.length }) },
     category: {
       createMany: async ({ data }: any) => { let count = 0; for (const row of data) if (!state.categories.some(before => before.id === row.id || before.code === row.code)) { state.categories.push({ deletedAt: null, ...row }); count++; } return { count }; },

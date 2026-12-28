@@ -1,3 +1,4 @@
+import { buyerSettings } from "./invoice-buyer.js";
 import { matchTargets, prepareInvoiceSearch } from "./invoice-search.js";
 import {
   BadRequestException,
@@ -95,7 +96,7 @@ export class InvoiceService {
     actorId: string,
     input: Raw | Draft,
     action: "import" | "process" | "draft" | "review" | "propose" | "rematch",
-    job?: { id: string; attempt: number; usage: Prisma.InputJsonObject }
+    job?: { id: string; attempt: number; usage: Prisma.InputJsonObject; buyer: string | null }
   ) {
     // Commit the source before matching. A catalog failure must never require a second paid read.
     if (action === "import") {
@@ -178,7 +179,7 @@ export class InvoiceService {
               })),
             };
           }
-          const d = await processInvoice(tx, candidate, manual, count);
+          const d = await processInvoice(tx, candidate, manual, count, job?.buyer);
           if (action === "rematch" && (previousSupplier || !d.supplierId || !d.supplierAliasId))
             throw new ConflictException("No safe new alias");
           if (review && d.supplierId !== previousSupplier)
@@ -573,14 +574,15 @@ export class InvoiceService {
           where: { invoiceId },
           orderBy: { position: "asc" },
         });
+        const { taxNumber: buyer } = await buyerSettings(this.db);
         const { raw, usage } = await this.source.extract(files, job.readerModel, async providerResponse => {
           const archived = await this.db.invoiceJob.updateMany({
             where: { id: job.id, attempt, state: "running", providerResponse: null },
             data: { providerResponse },
           });
           if (archived.count !== 1) throw new ConflictException();
-        });
-        await this.save(invoiceId, version, actorId, raw, "import", { id: job.id, attempt, usage });
+        }, buyer);
+        await this.save(invoiceId, version, actorId, raw, "import", { id: job.id, attempt, usage, buyer });
       } catch (e) {
         const error =
           e instanceof Error &&

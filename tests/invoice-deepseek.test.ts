@@ -162,6 +162,20 @@ it("never treats a truncated response as a complete document even if its JSON pa
   await expect(source.extract([image], flash)).rejects.toThrow("invalid_length");
   expect(http).toHaveBeenCalledTimes(1);
 });
+it("adds only the configured buyer number to the instructions and keeps the raw supplier value intact", async () => {
+  const raw = emptyRaw();
+  raw.items[0].name = "sample";
+  raw.taxNumber = "310000000000099";
+  for (const buyer of [raw.taxNumber, "310000000000098"]) {
+    http.mockResolvedValueOnce(complete(JSON.stringify(raw)));
+    const result = await source.extract([image], flash, undefined, buyer);
+    expect(result.raw.taxNumber).toBe(raw.taxNumber);
+    const prompt = JSON.parse(String(http.mock.calls.at(-1)?.[1]?.body)).messages[0].content;
+    expect(prompt).toContain("owns VAT ID " + buyer);
+    expect(prompt).toContain("buyerTaxNumber");
+    expect(prompt).toContain("set taxNumber to null");
+  }
+});
 it("keeps a fixed extraction prompt and excludes file identifiers and business context", async () => {
   const raw = emptyRaw();
   raw.items[0].barcode = "00042";

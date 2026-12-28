@@ -1,3 +1,4 @@
+import { buyerSettings, configureBuyer, rejectBuyerAsSeller } from "./invoice-buyer.js";
 import { liveAlias, requestMatches, learnedAlias, sellerCandidates, supplierSearch } from "./invoice-search.js";
 import {
   Body,
@@ -63,6 +64,7 @@ async function checkProposal(
     return draftSchema.parse(revision.payload);
   };
   const current = await load(doc.version);
+  await rejectBuyerAsSeller(tx, current.taxNumber);
   if (current.supplierId !== rule.supplierId || current.date !== rule.effective.toISOString().slice(0, 10))
     throw new ConflictException();
   if (!item) {
@@ -143,7 +145,7 @@ export class InvoiceController {
         }
       : {};
     const purchaseFilter = { ...filter, purchaseDraft: { isNot: null } };
-    const [counts, rows, purchases] = await Promise.all([
+    const [counts, rows, purchases, buyer] = await Promise.all([
       db.invoice.groupBy({ by: ["status"], where: filter, _count: true }),
       db.invoice.findMany({
         where: status === "purchases" ? purchaseFilter : { ...filter, status: status || undefined },
@@ -163,13 +165,14 @@ export class InvoiceController {
         },
       }),
       db.invoice.count({ where: purchaseFilter }),
+      admin(req) ? buyerSettings(db) : null,
     ]);
     const config = invoiceSettings();
     return {
       counts,
       purchases,
       rows,
-      settings: admin(req) ? config : { enabled: config.enabled, provider: config.provider },
+      settings: admin(req) ? { ...config, buyer } : { enabled: config.enabled, provider: config.provider },
       admin: admin(req),
     };
   }
@@ -206,6 +209,12 @@ export class InvoiceController {
         evaluation: (versions[0]?.payload as Prisma.JsonObject)?.evaluation ?? null,
       })),
     };
+  }
+  @Post("buyer")
+  @Permissions("admin.manage", "invoice.workspace")
+  updateBuyer(@Req() req: Request, @Body() body: unknown) {
+    if (!admin(req)) throw new ForbiddenException();
+    return this.service.db.$transaction(tx => configureBuyer(tx, body, req.restaurantSession.userId));
   }
   @Post("probe")
   @Permissions("admin.manage", "invoice.workspace")
@@ -331,6 +340,7 @@ export class InvoiceController {
             const source = z
               .object({ supplier: field, supplierCode: field, taxNumber: field })
               .parse(rule.source);
+            await rejectBuyerAsSeller(tx, source.taxNumber);
             const suppliers = await sellerCandidates(tx, source, [rule.supplierId]);
             if (!safeAlias(source, suppliers, rule.supplierId)) throw new ConflictException();
             activeKey = rule.matchKey;
@@ -418,8 +428,14 @@ export class InvoiceController {
             where: { invoiceId_version: { invoiceId: doc.id, version: current.version } },
           })
         : null;
+    const confirmed = doc.supplierId && await this.service.db.auditLog.findFirst({
+      where: { entityType: "invoice", entityId: doc.id, action: "supplier_confirmed" },
+      orderBy: { occurredAt: "desc" }, select: { afterData: true },
+    });
+    const proof = confirmed ? confirmed.afterData as Prisma.JsonObject : null;
     return {
       ...doc,
+      supplierConfirmed: !!proof && proof.version === doc.version && proof.supplierId === doc.supplierId,
       draft: revision?.payload ?? null,
       template: emptyV3(doc.files.reduce((n, f) => n + f.pages, 0)),
     };
@@ -458,6 +474,7 @@ export class InvoiceController {
           version,
           rawVersion: raw.version,
           supplier: result.romSupplier,
+          buyerTaxNumber: result.buyerTaxNumber,
           alias: !!result.supplierAliasId,
           items: result.items.map(l => ({
             name: l.name,

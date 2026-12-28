@@ -838,6 +838,15 @@ model HistoricalDocumentLine {
   @@map("historical_document_lines")
 }
 
+model InvoiceBuyerSettings {
+  id Int @id
+  taxNumber String? @map("tax_number") @db.Char(15)
+  revision Int @default(0)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@map("invoice_buyer_settings")
+}
+
 model Invoice {
   matchTargets InvoiceMatchTarget[]
   supplierRules InvoiceSupplierRule[]

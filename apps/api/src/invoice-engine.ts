@@ -1,3 +1,4 @@
+import { buyerSettings, compactTax, separateBuyer } from "./invoice-buyer.js";
 import { aliasKey } from "./invoice-keys.js";
 import { aliasOwners, productCandidates, sellerCandidates, sellerParts } from "./invoice-search.js";
 import { broadWords, digits, sellerName, taxId, sellerWords, productWords, productName, norm } from "./invoice-keys.js";
@@ -35,6 +36,7 @@ const row = z
 const header = z.object({
   supplier: text,
   taxNumber: text,
+  buyerTaxNumber: text.optional(),
   supplierCode: text,
   reference: z.string().max(150).nullable(),
   date: z.string().date().nullable(),
@@ -180,6 +182,7 @@ export function outputSchema(version: 2 | 3 = 3) {
         properties: Object.fromEntries(Object.entries(shape).map(([key, v]) => [key, describe(v)])),
       };
     }
+    if (s instanceof z.ZodOptional) return describe(s.unwrap());
     if (s instanceof z.ZodNullable) return { anyOf: [describe(s.unwrap()), { type: "null" }] };
     if (s instanceof z.ZodArray) return { type: "array", items: describe(s.element) };
     if (s instanceof z.ZodLiteral) return { type: "integer", enum: [s.value] };
@@ -707,14 +710,22 @@ export async function processInvoice(
   tx: Prisma.TransactionClient,
   source: Raw | Draft,
   manual: boolean,
-  pageCount: number
+  pageCount: number,
+  buyerAtRead?: string | null
 ) {
+  const { taxNumber: buyer } = await buyerSettings(tx);
   const input: Omit<Draft, "items" | "supplierId" | "history" | "reason"> & { items: Row[] } =
-    normalizeInvoice(source);
+    separateBuyer(normalizeInvoice(source), buyer, buyerAtRead);
   const typed = input as Draft;
   const selectedId = manual ? typed.supplierId : null;
-  const owners = sellerName(input.supplier) ? await aliasOwners(tx, input, input.date) : [];
+  const owners = sellerName(input.supplier)
+    ? (await aliasOwners(tx, input, input.date)).filter(a => {
+        const tax = (a.rule?.source as Prisma.JsonObject | undefined)?.taxNumber;
+        return typeof tax !== "string" || !buyer || compactTax(tax) !== buyer;
+      })
+    : [];
   const suppliers = await sellerCandidates(tx, input, [...(selectedId ? [selectedId] : []), ...owners.map(a => a.supplierId)]);
+  for (const s of suppliers) if (buyer && compactTax(s.taxNumber) === buyer) s.taxNumber = null;
   const decision = resolveSupplier(input, suppliers, owners, selectedId);
   const { supplier, supplierConflict, supplierRuleId, supplierAliasId } = decision;
   const supplierId = supplierConflict ? null : (supplier?.id ?? null);

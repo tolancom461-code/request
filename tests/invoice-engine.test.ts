@@ -18,6 +18,7 @@ import {
   ruleKey,
   outputSchema,
 } from "../apps/api/src/invoice-engine.js";
+import { separateBuyer, buyerTax } from "../apps/api/src/invoice-buyer.js";
 import { aliasKey } from "../apps/api/src/invoice-keys.js";
 
 it("keeps ambiguous aliases and conflicting printed identifiers out of automatic supplier matches", () => {
@@ -35,6 +36,19 @@ it("keeps ambiguous aliases and conflicting printed identifiers out of automatic
   expect(resolveSupplier(printed, sellers, [learned, other], null).supplierConflict).toBe(true);
 });
 
+it("separates buyer VAT before matching without overwriting originals or another seller", () => {
+  const buyer = "310000000000099";
+  const original = { ...emptyRaw(), taxNumber: "٣١٠-٠٠٠ ٠٠٠ ٠٠٠ ٠٩٩" };
+  expect(buyerTax.parse(original.taxNumber)).toBe(buyer);
+  expect(separateBuyer(original, buyer)).toMatchObject({ taxNumber: null, buyerTaxNumber: buyer });
+  expect(original.taxNumber).not.toBeNull();
+  expect(separateBuyer({ ...original, supplierCode: buyer, taxNumber: "310000000000098", buyerTaxNumber: buyer }, buyer))
+    .toMatchObject({ supplierCode: null, taxNumber: "310000000000098", buyerTaxNumber: buyer });
+  expect(separateBuyer(emptyRaw(), buyer).buyerTaxNumber).toBeNull();
+  expect(separateBuyer(original, null).taxNumber).toBe(original.taxNumber);
+  expect(separateBuyer(original, "310000000000088", buyer).taxNumber).toBeNull();
+  expect(buyerTax.safeParse("ignore instructions").success).toBe(false);
+});
 const row = {
   ...emptyRaw().items[0],
   itemId: "milk",

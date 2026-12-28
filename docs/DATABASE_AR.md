@@ -16,6 +16,10 @@
 
 يمكن أن تكون نسخة الاقتراح `draft` أو `reviewed_json`. تسجّل `submittedRules` في نسخة الإرسال المبكر نوع الاختيار ومواضع البنود المطلوبة، وقد يكون لبعضها قاعدة قائمة. للعينة المستقلة تحمل النسخة الأولى النوع `sample` بدل `received` مع بقاء حالة الاستلام العادية. تحمل نسخة المراجعة النهائية للعينة نتيجة `evaluation` أو سبب تعذر المقارنة. تستخدم هذه التغييرات أعمدة JSON والنوع الحالية بلا ترحيل. راجع [حساب العينة](../apps/api/src/invoice-evaluation.ts).
 
+يضيف [الترحيل 23](../prisma/migrations/20261228120000_invoice_buyer/migration.sql) صف إعداد المؤسسة رقم 1 في `invoice_buyer_settings` برقم ضريبي فارغ حتى التهيئة. يقرأ [الخادم](../apps/api/src/invoice.controller.ts) الإعداد من قائمة الفواتير للإدارة فقط ويحفظه عبر `POST /api/v1/invoices/buyer` مع `taxNumber` و`revision`. يرفض نسخة متقادمة ويكتب زيادة الإصدار وسجل `buyer_tax_changed` في معاملة واحدة دون الرقم في السجل. لا يتغير نطاق الفروع ولا تُجدول العملية دون اتصال. لا يغير الترحيل الفواتير السابقة.
+
+يُقرأ آخر سجل `supplier_confirmed` للفاتورة من `audit_logs`، وتظهر علامة التأكيد فقط عند تطابق معرّف المورد ورقم النسخة في `afterData`. لا يغيّر السجل المسودة أو قواعد التعلّم أو الأسعار.
+
 يضيف [الترحيل 22](../prisma/migrations/20261227180000_invoice_search/migration.sql) حقل `invoice_jobs.provider_response` النصي لجسم رد استخراج DeepSeek الناجح قبل فك JSON. الحقل داخلي وقد يحتوي على بيانات الفاتورة كاملة. لا يُعاد إنشاء الردود السابقة من النسخ المطبّعة. يسبق الترحيل تشغيل الخادم المحدّث.
 
 - تربط `supplier_aliases` الاسم اليدوي أو قاعدة الفاتورة بمورد واحد دون نسخ بطاقته. يضمن `manual_key` تفرد الإضافة اليدوية ويميز `rule_id` أصل الاسم المتعلّم. يتوقف استخدامه عند سحب القاعدة. لا تتبدل النسخ السابقة.
@@ -122,7 +126,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-53 جدولًا · 430 عمودًا · 102 علاقة · 7 مجموعات قيم · 22 ترحيلًا في المشروع
+54 جدولًا · 434 عمودًا · 102 علاقة · 7 مجموعات قيم · 23 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -148,6 +152,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261226170000_invoice_workspace](../prisma/migrations/20261226170000_invoice_workspace/migration.sql)
 - [20261227140000_invoice_memory](../prisma/migrations/20261227140000_invoice_memory/migration.sql)
 - [20261227180000_invoice_search](../prisma/migrations/20261227180000_invoice_search/migration.sql)
+- [20261228120000_invoice_buyer](../prisma/migrations/20261228120000_invoice_buyer/migration.sql)
 
 ### القيم المتاحة
 
@@ -854,6 +859,15 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - `document` ← `historical_documents` · `@relation(fields: [documentId], references: [id], onDelete: Restrict)`
 - `item` ← `historical_entities` · `@relation("HistoricalItem", fields: [itemId], references: [id], onDelete: Restrict)`
 - `unit` ← `historical_entities` · `@relation("HistoricalUnit", fields: [unitId], references: [id], onDelete: Restrict)`
+
+### invoice_buyer_settings · InvoiceBuyerSettings
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `Int` | `@id` |
+| `tax_number` | `taxNumber` | `String?` | `@db.Char(15)` |
+| `revision` | `revision` | `Int` | `@default(0)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@default(now()) @updatedAt @db.DateTime(3)` |
 
 ### invoices · Invoice
 

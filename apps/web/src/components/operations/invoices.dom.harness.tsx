@@ -54,6 +54,30 @@ it("reviews a supplier proposal separately and withdraws the approved alias", as
   await screen.findByText("لا توجد قواعد");
   expect(status).toBe("withdrawn");
 });
+it("saves the buyer VAT setting with the current revision from the admin reader settings", async () => {
+  await i18n.changeLanguage("ar");
+  const taxNumber = "310000000000099";
+  const requests: unknown[] = [];
+  vi.mocked(workspaceFetch).mockImplementation(async (path, opts) => {
+    if (path.endsWith("/csrf")) return Response.json({ csrfToken: "demo" });
+    if (path.endsWith("/buyer")) {
+      requests.push(JSON.parse(String(opts?.body)));
+      return Response.json({ taxNumber, revision: 2 });
+    }
+    return Response.json({ admin: true, settings: { enabled: false, buyer: { revision: 1, taxNumber: null } },
+      rows: [], counts: [] });
+  });
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("تهيئة القراءة"));
+  const field = screen.getByLabelText("الرقم الضريبي للمؤسسة المشترية");
+  const save = screen.getByText("حفظ رقم المشتري") as HTMLButtonElement;
+  fireEvent.change(field, { target: { value: "12" } });
+  expect(save.disabled).toBe(true);
+  fireEvent.change(field, { target: { value: taxNumber } });
+  fireEvent.click(save);
+  await screen.findByText("حُفظ الرقم الضريبي للمشتري");
+  expect(requests).toEqual([{ taxNumber, revision: 1 }]);
+});
 it("opens inbox and a reviewed invoice, navigates its lines and locks writes", async () => {
   await i18n.changeLanguage("ar");
   const item = { name: "صنف", alternatives: [], calc: { problems: [] }, confirmed: true };

@@ -611,6 +611,15 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
   });
   expect(downloaded.rawPayload.equals(bytes)).toBe(true);
   const before = await db.purchaseReceipt.count();
+  const buyer = "310000000000099";
+  const buyerState = (await call(admin, "/invoices")).settings.buyer;
+  const body = { taxNumber: buyer, revision: buyerState.revision };
+  await call(entry, "/invoices/buyer", body, 403);
+  await call(admin, "/invoices/buyer", { ...body, taxNumber: "123" }, 400);
+  await call(admin, "/invoices/buyer", { ...body, taxNumber: "310 000 000 000 099" });
+  expect((await call(admin, "/invoices")).settings.buyer.taxNumber).toBe(buyer);
+  await call(admin, "/invoices/buyer", body, 409);
+  await call(admin, "/admin/suppliers/" + supplierId, { taxNumber: buyer }, 400, "PATCH");
   const raw = {
     ...emptyRaw(),
     date: "2026-12-01",
@@ -643,15 +652,16 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
   const trainingId = (await upload(Buffer.from(await partialFile.save()))).json().id;
   const trainingPath = "/invoices/" + trainingId;
   const printed = {
-    ...raw, reference: tag + "-training", supplier: "مصدر للتدريب " + tag, supplierCode: null,
+    ...raw, taxNumber: buyer, reference: tag + "-training", supplier: "مصدر للتدريب " + tag, supplierCode: null,
     items: [
       { ...raw.items[0], name: "صندوق تدريبي " + tag, page: 1 },
       { ...raw.items[0], name: "بند ناقص", unit: null, page: 1 },
     ],
   };
   await call(entry, trainingPath, { action: "import", version: 1, data: printed });
+  expect((await call(entry, trainingPath)).draft).toMatchObject({ taxNumber: null, buyerTaxNumber: buyer });
   const mapped = {
-    ...(await call(entry, trainingPath)).draft, supplierId, proposeSupplier: true,
+    ...(await call(entry, trainingPath)).draft, supplierId, proposeSupplier: true, taxNumber: buyer,
     items: [
       { ...printed.items[0], itemId: milk.itemId, factor: "24", confirmed: true, propose: true },
       { ...printed.items[1], itemId: null, factor: null },
@@ -665,6 +675,9 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
   await call(entry, trainingPath, { action: "propose", version: 5 });
   await call(entry, trainingPath, { action: "propose", version: 5 }, 409);
   const draftAfter = await call(entry, trainingPath);
+  const sellerProposal = await db.invoiceSupplierRule.findFirstOrThrow({ where: { invoiceId: trainingId } });
+  expect(sellerProposal.source).toMatchObject({ taxNumber: null });
+  expect(draftAfter.draft).toMatchObject({ buyerTaxNumber: buyer, taxNumber: null });
   expect(draftAfter).toMatchObject({
     version: 6, status: "attention", purchaseDraft: null,
     draft: { proposeSupplier: false, submittedRules: { supplier: true, positions: [1] } },
@@ -898,6 +911,7 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
       { timeout: 7000 }
     );
     expect(reader.mock.calls.map(c => c[0])).toEqual(["https://api.deepseek.com/chat/completions"]);
+    expect(JSON.parse(String(reader.mock.calls[0][1]?.body)).messages[0].content).toContain(buyer);
     const visual = JSON.parse(String(reader.mock.calls[0][1]?.body)).messages[1].content[1];
     expect(visual.image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     expect(await call(entry, route + "/version/3")).toEqual(pageOne);
@@ -906,6 +920,8 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     expect(archived.providerResponse).toBe(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(pageOne) } }] }));
     expect(extracted.jobs[0]).not.toHaveProperty("providerResponse");
     expect(extracted.draft.supplierId).toBe(supplierId);
+    expect(extracted.draft).toMatchObject({ taxNumber: null, buyerTaxNumber: buyer });
+    expect((await call(entry, route + "/preview?version=4")).buyerTaxNumber).toBe(buyer);
     expect(extracted.version).toBe(extracted.versions[0].version);
     expect(extracted.draft.items[0]).toMatchObject({ itemId: milk.itemId, factor: "24", evidence: "memory" });
     expect(String(reader.mock.calls[0][1]?.body)).not.toContain(milk.itemId);
@@ -960,6 +976,8 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
 });
 
 it("SP-004 indexes aliases, refreshes only open unmatched drafts and never changes the primary name", async () => {
+  // Model a separate workstation for this scenario. Keep the real per-IP limit active.
+  for (const [index, role] of roles.entries()) sessions[role].ip = "127.0.1." + (index + 2);
   const { emptyRaw, processInvoice } = await import("../apps/api/src/invoice-engine.js");
   const { InvoiceService } = await import("../apps/api/src/invoice.service.js");
   const { prepareInvoiceSearch, productCandidates } = await import("../apps/api/src/invoice-search.js");
@@ -990,6 +1008,10 @@ it("SP-004 indexes aliases, refreshes only open unmatched drafts and never chang
   const doc = await call(admin, "/invoices/" + invoice.id);
   expect(doc).toMatchObject({ version: 3, supplierId, draft: { reference: tag + "-corrected", supplierAliasId: alias.id } });
   expect((await call(admin, base)).supplierName).toBe(original);
+  expect(doc.supplierConfirmed).toBe(false);
+  await db.auditLog.create({ data: { actorType: "system", action: "supplier_confirmed", entityType: "invoice",
+    entityId: doc.id, afterData: { version: doc.version, supplierId } } });
+  expect((await call(admin, "/invoices/" + doc.id)).supplierConfirmed).toBe(true);
   expect((await call("data_entry", "/invoices/lookup?kind=supplier&q=" + encodeURIComponent(name)))[0].id).toBe(supplierId);
   const test = (supplier: string) => db.$transaction(tx => processInvoice(tx,
     { ...emptyRaw(), supplier, date: "2026-12-21" }, false, 1));

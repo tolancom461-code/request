@@ -101,7 +101,7 @@ function useLabels() {
     purchases: t("مسودات الشراء", "Purchase drafts", "خریداری کے مسودے"),
     supplier: t("اسم المورد بالأصل", "Supplier", "سپلائر"),
     supplierCode: t("رمز المورد", "Supplier code", "کوڈ"),
-    taxNumber: t("الرقم الضريبي", "Tax ID", "ٹیکس نمبر"),
+    taxNumber: t("الرقم الضريبي للمورد", "Supplier VAT ID", "سپلائر کا ٹیکس نمبر"),
     reference: t("رقم الفاتورة", "Reference", "نمبر"),
     date: t("التاريخ", "Date", "تاریخ"),
     deliveryDate: t("تاريخ التوريد", "Delivery date", "فراہمی"),
@@ -759,6 +759,7 @@ export function InvoicePage({ live }: { live: boolean }) {
     [page, go] = useState(1),
     [reload, bump] = useState(0),
     [list, put] = useState<MapRow>(),
+    [buyerEdit, setBuyerEdit] = useState<{ taxNumber: string; revision: number }>(),
     [doc, open] = useState<MapRow>(),
     [preview, showPreview] = useState<MapRow>(),
     [sample, markSample] = useState(false),
@@ -1188,6 +1189,36 @@ export function InvoicePage({ live }: { live: boolean }) {
                   {list.settings.provider || "—"} · {list.settings.model || "—"} · {list.settings.storage} ·{" "}
                   {t("المحاولات", "Attempts", "کوششیں")} {list.settings.attempts}
                 </p>
+                {list.settings.buyer && (
+                  <div>
+                    <label>
+                      {t("الرقم الضريبي للمؤسسة المشترية", "Buyer VAT ID", "خریدار کا ٹیکس نمبر")}
+                      <input dir="ltr" inputMode="numeric" maxLength={40} disabled={busy || !live}
+                        value={buyerEdit?.taxNumber ?? list.settings.buyer.taxNumber ?? ""}
+                        onChange={e => setBuyerEdit({
+                          taxNumber: e.target.value, revision: buyerEdit?.revision ?? list.settings.buyer.revision,
+                        })} />
+                    </label>
+                    <small>{t("١٥ رقمًا. يُرسل مع كل قراءة عبر DeepSeek ويُستبعد من مطابقة المورد.",
+                      "15 digits. Sent to DeepSeek for each read and excluded from supplier matching.",
+                      "۱۵ ہندسے۔ ہر بار ڈیپ سیک کو بھیجا جاتا ہے اور سپلائر سے مماثلت میں استعمال نہیں ہوتا۔")}</small>
+                    <button type="button" disabled={busy || !live || !buyerEdit ||
+                      !/^[0-9٠-٩۰-۹]{15}$/.test(buyerEdit.taxNumber.replace(/[\s-]/g, ""))}
+                      onClick={() => run(async () => {
+                        try {
+                          const buyer = await send("/buyer", buyerEdit);
+                          put(old => old && ({ ...old, settings: { ...old.settings, buyer } }));
+                          setBuyerEdit(undefined);
+                          msg(t("حُفظ الرقم الضريبي للمشتري", "Buyer VAT ID saved", "خریدار کا ٹیکس نمبر محفوظ ہو گیا"));
+                        } catch (e) {
+                          if (!String(e).includes("409")) throw e;
+                          setBuyerEdit(undefined);
+                          bump(v => v + 1);
+                          msg(t("تغير إعداد المؤسسة، راجع الرقم الحالي", "Buyer settings changed. Check the current number.", "موجودہ نمبر دوبارہ دیکھیں"));
+                        }
+                      })}>{t("حفظ رقم المشتري", "Save buyer VAT ID", "خریدار کا نمبر محفوظ کریں")}</button>
+                  </div>
+                )}
                 <button
                   disabled={busy || !list.settings.enabled}
                   onClick={() =>
@@ -1434,6 +1465,8 @@ export function InvoicePage({ live }: { live: boolean }) {
               {doc.status === "queued" && <progress />}
               {data && (
                 <>
+                  {doc.supplierConfirmed && !dirty && <p>✓ {t("تم تأكيد هوية المورد لهذه النسخة", "Supplier identity confirmed for this version", "اس ورژن کے سپلائر کی تصدیق ہو گئی")}</p>}
+                  {data.buyerTaxNumber && <p>{t("الرقم الضريبي للمشتري", "Buyer VAT ID", "خریدار کا ٹیکس نمبر")} · <bdi>{data.buyerTaxNumber}</bdi></p>}
                   <fieldset disabled={readonly}>
                     {fields([
                       "supplier",

@@ -1,3 +1,4 @@
+import { rejectBuyerAsSeller } from "./invoice-buyer.js";
 import { indexSellers, requestMatches, liveAlias, supplierSearch } from "./invoice-search.js";
 import { sellerName, aliasKey } from "./invoice-keys.js";
 import { readBranchPos, validateLogo, type PosInput } from "./branch-pos.js";
@@ -238,6 +239,7 @@ export class AdminService {
   async createSupplier(input: SupplierInput, actorUserId: string) {
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await rejectBuyerAsSeller(tx, input.taxNumber);
         await this.checkSupplierName(tx, input.supplierName);
         const supplier = await tx.supplier.create({ data: { ...input, taxNumber: input.taxNumber ?? null } });
         await indexSellers(tx, [supplier], false);
@@ -252,6 +254,7 @@ export class AdminService {
       return await this.prisma.$transaction(async (tx) => {
         const before = await tx.supplier.findUnique({ where: { id } });
         if (!before) throw new NotFoundException("Supplier was not found.");
+        await rejectBuyerAsSeller(tx, input.taxNumber);
         if (input.supplierName && input.supplierName !== before.supplierName)
           await this.checkSupplierName(tx, input.supplierName, id);
         const supplier = await tx.supplier.update({ where: { id, ...(offlineBefore && { AND: offlineBefore }) }, data: input });

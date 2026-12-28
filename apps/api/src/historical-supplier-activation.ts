@@ -1,3 +1,4 @@
+import { buyerSettings, compactTax } from "./invoice-buyer.js";
 import { indexProducts, indexSellers } from "./invoice-search.js";
 import { invalidatePurchaseHistory } from "./purchase-price-summaries.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -27,7 +28,7 @@ export type HistoricalSupplierActivationPlan = {
 };
 export type HistoricalSupplierActivationCounts = { categoriesCreated: number; suppliersCreated: number;
   itemsCreated: number; linksCreated: number; defaultsAssigned: number; itemsSkipped: number };
-type ActivationPrisma = Pick<Prisma.TransactionClient, "itemSearchTerm" | "supplierSearchTerm" | "item" | "supplier" | "category" | "itemSupplier" | "auditLog" | "$queryRaw" | "$executeRaw">;
+type ActivationPrisma = Pick<Prisma.TransactionClient, "invoiceBuyerSettings" | "itemSearchTerm" | "supplierSearchTerm" | "item" | "supplier" | "category" | "itemSupplier" | "auditLog" | "$queryRaw" | "$executeRaw">;
 type ActivationClient = { $transaction<T>(work: (tx: ActivationPrisma) => Promise<T>, options?: {
   maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel;
 }): Promise<T> };
@@ -181,8 +182,9 @@ export class HistoricalSupplierActivationService {
       counts.categoriesCreated = category.count;
       const suppliers = plan.suppliers.filter(supplier => supplier.create);
       if (suppliers.length) {
+        const { taxNumber: buyer } = await buyerSettings(tx);
         const result = await tx.supplier.createMany({ data: suppliers.map(supplier => ({ id: supplier.id, supplierCode: supplier.supplierCode,
-          supplierName: supplier.supplierName, taxNumber: supplier.taxNumber, status: "active" as const })), skipDuplicates: true });
+          supplierName: supplier.supplierName, taxNumber: buyer && compactTax(supplier.taxNumber) === buyer ? null : supplier.taxNumber, status: "active" as const })), skipDuplicates: true });
         counts.suppliersCreated = result.count;
         await indexSellers(tx, await tx.supplier.findMany({ where: { id: { in: suppliers.map(s => s.id) } } }), false);
       }
