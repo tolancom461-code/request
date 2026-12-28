@@ -11,12 +11,30 @@ import {
   calculate,
   matchRow,
   matchSupplier,
+  resolveSupplier,
   safeAlias,
   supplierRuleKey,
   suggestSuppliers,
   ruleKey,
   outputSchema,
 } from "../apps/api/src/invoice-engine.js";
+import { aliasKey } from "../apps/api/src/invoice-keys.js";
+
+it("keeps ambiguous aliases and conflicting printed identifiers out of automatic supplier matches", () => {
+  const sellers = [
+    { id: "a", supplierName: "متجر محلي", supplierCode: "A", taxNumber: null },
+    { id: "b", supplierName: "متجر آخر", supplierCode: "B", taxNumber: "222" },
+  ];
+  const printed = { supplier: "Local Shop", supplierCode: null, taxNumber: null };
+  const learned = { id: "one", supplierId: "a", nameKey: aliasKey(printed.supplier),
+    ruleId: "rule", rule: { source: { ...printed, taxNumber: "111" } } };
+  expect(resolveSupplier(printed, sellers, [learned], null).supplier?.id).toBe("a");
+  for (const change of [{ taxNumber: "222" }, { taxNumber: "333" }, { supplierCode: "B" }])
+    expect(resolveSupplier({ ...printed, ...change }, sellers, [learned], null).supplierConflict).toBe(true);
+  const other = { ...learned, supplierId: "b", id: "two", rule: null, ruleId: null };
+  expect(resolveSupplier(printed, sellers, [learned, other], null).supplierConflict).toBe(true);
+});
+
 const row = {
   ...emptyRaw().items[0],
   itemId: "milk",

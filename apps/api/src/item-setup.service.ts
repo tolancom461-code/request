@@ -1,3 +1,4 @@
+import { indexProducts } from "./invoice-search.js";
 import {
   BadRequestException,
   ConflictException,
@@ -171,8 +172,10 @@ export class ItemSetupService {
           ...(nextImageKey ? { imageObjectKey: nextImageKey } : {}),
           ...(removeImage ? { imageObjectKey: null } : {}),
         };
-        if (before) await tx.item.update({ where: { id }, data });
-        else await tx.item.create({ data: { id, ...data } });
+        const savedItem = before
+          ? await tx.item.update({ where: { id }, data })
+          : await tx.item.create({ data: { id, ...data } });
+        await indexProducts(tx, [savedItem], !!before);
         const currentBase = await tx.itemUnit.findFirst({
           where: { itemId: id, isBaseUnit: true },
           orderBy: { status: "asc" },

@@ -1,3 +1,5 @@
+import { indexSellers, requestMatches, liveAlias, supplierSearch } from "./invoice-search.js";
+import { sellerName, aliasKey } from "./invoice-keys.js";
 import { readBranchPos, validateLogo, type PosInput } from "./branch-pos.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, Prisma, RecordStatus } from "@prisma/client";
@@ -17,6 +19,7 @@ export type ListQuery = {
 
 type StatusInput = { status: RecordStatus };
 type BranchInput = { code: string; nameAr: string; nameEn: string; nameUr?: string | null };
+const aliasList = { where: liveAlias, select: { id: true, name: true, ruleId: true }, orderBy: { name: "asc" } } as const;
 type SupplierInput = { supplierCode: string; supplierName: string; taxNumber?: string | null };
 type UnitInput = { code: string; nameAr: string; nameEn?: string | null };
 type CategoryInput = { code: string; nameAr: string; nameEn?: string | null; nameUr?: string | null };
@@ -181,27 +184,63 @@ export class AdminService {
     const where: Prisma.SupplierWhereInput = {
       ...(query.status === "active" && { deletedAt: null }),
       ...(query.status ? { status: query.status } : {}),
-      ...(query.search ? { OR: [{ supplierCode: { contains: query.search } }, { supplierName: { contains: query.search } }, { taxNumber: { contains: query.search } }] } : {}),
+      ...(query.search ? supplierSearch(query.search) : {}),
     };
     const sortable = new Set(["supplierCode", "supplierName", "taxNumber", "status"]);
     const sortBy = sortable.has(query.sortBy) ? query.sortBy : "supplierCode";
     const [total, items] = await this.prisma.$transaction([
       this.prisma.supplier.count({ where }),
-      this.prisma.supplier.findMany({ where, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+      this.prisma.supplier.findMany({ where, include: { aliases: aliasList }, orderBy: [{ [sortBy]: query.sortDir }, { id: "asc" }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
     ]);
     return this.pagination(query, total, items);
   }
 
   async getSupplier(id: string) {
-    const supplier = await this.prisma.supplier.findUnique({ where: { id } });
+    const supplier = await this.prisma.supplier.findUnique({ where: { id }, include: { aliases: aliasList } });
     if (!supplier) throw new NotFoundException("Supplier was not found.");
     return supplier;
+  }
+
+  async changeSupplierAlias(id: string, input: { name: string } | { remove: string }, actor: string) {
+    try {
+      return await this.prisma.$transaction(async tx => {
+        const supplier = await tx.supplier.findFirst({ where: { id, status: "active", deletedAt: null } });
+        if (!supplier) throw new NotFoundException();
+        if ("remove" in input) {
+          const where = { id: input.remove, supplierId: id, ruleId: null };
+          const alias = await tx.supplierAlias.findFirst({ where });
+          if (!alias || !(await tx.supplierAlias.deleteMany({ where })).count) throw new ConflictException();
+          await this.audit(tx, actor, "supplier", id, "alias_removed", { name: alias.name });
+        } else {
+          const name = input.name.trim(), nameKey = aliasKey(name);
+          if (!sellerName(name) || !/[\p{L}]/u.test(name)) throw new BadRequestException();
+          const taken = await tx.supplier.findFirst({ where: {
+            OR: [{ searchTerms: { some: { term: nameKey } } }, { aliases: { some: { ...liveAlias, nameKey } } }]
+          }, select: { id: true } });
+          if (taken) throw new ConflictException("Supplier name already registered");
+          await tx.supplierAlias.create({ data: { supplierId: id, name, nameKey, manualKey: nameKey } });
+          await requestMatches(tx, nameKey, actor);
+          await this.audit(tx, actor, "supplier", id, "alias_added", undefined, { name });
+        }
+        return tx.supplierAlias.findMany({ where: { ...liveAlias, supplierId: id }, select: aliasList.select, orderBy: aliasList.orderBy });
+      }, txOptions);
+    } catch (error) { return this.duplicate(error, "Supplier alias"); }
+  }
+
+  private async checkSupplierName(tx: Prisma.TransactionClient, name: string, id?: string) {
+    const occupied = await tx.supplierAlias.findFirst({
+      where: { ...liveAlias, nameKey: aliasKey(name), ...(id && { supplierId: { not: id } }) },
+      select: { id: true },
+    });
+    if (occupied) throw new ConflictException("Supplier alias already in use");
   }
 
   async createSupplier(input: SupplierInput, actorUserId: string) {
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await this.checkSupplierName(tx, input.supplierName);
         const supplier = await tx.supplier.create({ data: { ...input, taxNumber: input.taxNumber ?? null } });
+        await indexSellers(tx, [supplier], false);
         await this.audit(tx, actorUserId, "supplier", supplier.id, "created", undefined, { supplierCode: supplier.supplierCode, supplierName: supplier.supplierName, taxNumber: supplier.taxNumber, status: supplier.status });
         return supplier;
       }, txOptions);
@@ -213,7 +252,10 @@ export class AdminService {
       return await this.prisma.$transaction(async (tx) => {
         const before = await tx.supplier.findUnique({ where: { id } });
         if (!before) throw new NotFoundException("Supplier was not found.");
+        if (input.supplierName && input.supplierName !== before.supplierName)
+          await this.checkSupplierName(tx, input.supplierName, id);
         const supplier = await tx.supplier.update({ where: { id, ...(offlineBefore && { AND: offlineBefore }) }, data: input });
+        await indexSellers(tx, [supplier]);
         await this.audit(tx, actorUserId, "supplier", id, "updated", { supplierCode: before.supplierCode, supplierName: before.supplierName, taxNumber: before.taxNumber, status: before.status }, { supplierCode: supplier.supplierCode, supplierName: supplier.supplierName, taxNumber: supplier.taxNumber, status: supplier.status });
         return supplier;
       }, txOptions);

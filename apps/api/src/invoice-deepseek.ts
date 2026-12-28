@@ -170,7 +170,7 @@ type SourcePageFile = {
   read: () => Promise<Buffer>;
 };
 
-export async function extractDeepSeek(files: readonly SourcePageFile[]) {
+export async function extractDeepSeek(files: readonly SourcePageFile[], archive?: (response: string) => Promise<void>) {
   // The entire job (including OCR) must finish before the queue lease expires.
   const signal = AbortSignal.timeout(180000);
   const headers = auth();
@@ -246,7 +246,11 @@ export async function extractDeepSeek(files: readonly SourcePageFile[]) {
   // Never replay chargeable OCR calls automatically to retry the final step.
   if (!response.ok)
     throw Error(!pdf && (response.status === 429 || response.status >= 500) ? "temporary" : "provider");
-  const result = completion.safeParse(await response.json());
+  const text = await response.text();
+  await archive?.(text);
+  let body: unknown;
+  try { body = JSON.parse(text); } catch { throw Error("invalid_json"); }
+  const result = completion.safeParse(body);
   if (!result.success) throw Error("invalid");
   if (result.data.choices[0].finish_reason === "length") throw Error("invalid_length");
   let payload: unknown;

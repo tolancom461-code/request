@@ -211,3 +211,12 @@ it("does not replay OCR or switch vendor on a temporary analysis failure", async
   expect(JSON.parse(String(http.mock.calls[1][1]?.body)).messages[1].content[2].text).toContain('"page":2');
   expect(http).toHaveBeenCalledTimes(2);
 });
+
+it("archives the verbatim successful response before validating malformed content", async () => {
+  const body = '  { "choices": [{ "finish_reason": "stop","message":{"content":"bad-json"}}] }  ';
+  const archive = vi.fn(async (_text: string) => {});
+  http.mockResolvedValueOnce(new Response(body));
+  await expect(source.extract([image], flash, archive)).rejects.toThrow("invalid_json");
+  expect(archive).toHaveBeenCalledTimes(1);
+  expect(archive).toHaveBeenCalledWith(body);
+});

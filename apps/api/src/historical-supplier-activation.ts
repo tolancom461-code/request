@@ -1,3 +1,4 @@
+import { indexProducts, indexSellers } from "./invoice-search.js";
 import { invalidatePurchaseHistory } from "./purchase-price-summaries.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -26,7 +27,7 @@ export type HistoricalSupplierActivationPlan = {
 };
 export type HistoricalSupplierActivationCounts = { categoriesCreated: number; suppliersCreated: number;
   itemsCreated: number; linksCreated: number; defaultsAssigned: number; itemsSkipped: number };
-type ActivationPrisma = Pick<Prisma.TransactionClient, "item" | "supplier" | "category" | "itemSupplier" | "auditLog" | "$queryRaw" | "$executeRaw">;
+type ActivationPrisma = Pick<Prisma.TransactionClient, "itemSearchTerm" | "supplierSearchTerm" | "item" | "supplier" | "category" | "itemSupplier" | "auditLog" | "$queryRaw" | "$executeRaw">;
 type ActivationClient = { $transaction<T>(work: (tx: ActivationPrisma) => Promise<T>, options?: {
   maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel;
 }): Promise<T> };
@@ -183,6 +184,7 @@ export class HistoricalSupplierActivationService {
         const result = await tx.supplier.createMany({ data: suppliers.map(supplier => ({ id: supplier.id, supplierCode: supplier.supplierCode,
           supplierName: supplier.supplierName, taxNumber: supplier.taxNumber, status: "active" as const })), skipDuplicates: true });
         counts.suppliersCreated = result.count;
+        await indexSellers(tx, await tx.supplier.findMany({ where: { id: { in: suppliers.map(s => s.id) } } }), false);
       }
       const [categories, existingSuppliers] = await Promise.all([
         tx.category.findMany({ where: { id: plan.category.id }, select: { id: true } }),
@@ -215,6 +217,9 @@ export class HistoricalSupplierActivationService {
       }
       const itemIds = batch.map(item => item.id).sort();
       await tx.$queryRaw`SELECT id FROM items WHERE id IN (${Prisma.join(itemIds)}) ORDER BY id FOR UPDATE`;
+      if (creates.length) await indexProducts(tx, await tx.item.findMany({
+        where: { id: { in: creates.map(i => i.id) } }, select: { id: true, nameAr: true, nameEn: true, nameUr: true }
+      }), false);
       const currentItems = await tx.item.findMany({ where: { id: { in: itemIds } }, select: { id: true, defaultSupplierId: true, deletedAt: true } });
       if (currentItems.length !== batch.length) throw new Error("Operational item setup changed. Rebuild the plan before resuming.");
       const supplierIds = [...new Set(batch.flatMap(item => item.supplierIds))].sort();

@@ -1,3 +1,4 @@
+import { indexProducts } from "./invoice-search.js";
 import { requestableItem } from "./branch-pos.js";
 import { createHash } from "node:crypto";
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
@@ -92,6 +93,7 @@ export class ItemsService {
         await this.category(tx, input.categoryId, input.status !== RecordStatus.inactive);
         const item = await tx.item.create({ data: { sku: input.sku, barcode: clean(input.barcode), categoryId: input.categoryId, nameAr: input.nameAr, nameEn: clean(input.nameEn), nameUr: clean(input.nameUr), status: input.status ?? RecordStatus.active } });
         if (item.status === RecordStatus.active) throw new BadRequestException("Create the item inactive, add exactly one base unit, then activate it.");
+        await indexProducts(tx, [item], false);
         await this.audit(tx, actorUserId, "item", item.id, "created", undefined, { sku: item.sku, barcode: item.barcode, categoryId: item.categoryId, nameAr: item.nameAr, nameEn: item.nameEn, nameUr: item.nameUr, status: item.status });
         return item;
       }, txOptions);
@@ -108,6 +110,7 @@ export class ItemsService {
           await this.assertOperationalBase(tx, id);
         }
         const item = await tx.item.update({ where: { id }, data: { ...next, ...(next.status === RecordStatus.active ? { deletedAt: null } : next.status === RecordStatus.inactive ? { deletedAt: new Date() } : {}) } });
+        if (item.nameAr !== before.nameAr || item.nameEn !== before.nameEn || item.nameUr !== before.nameUr) await indexProducts(tx, [item]);
         await this.audit(tx, actorUserId, "item", id, item.status === RecordStatus.inactive ? "deactivated" : "updated", { sku: before.sku, barcode: before.barcode, categoryId: before.categoryId, status: before.status }, { sku: item.sku, barcode: item.barcode, categoryId: item.categoryId, status: item.status });
         return item;
       }, txOptions);

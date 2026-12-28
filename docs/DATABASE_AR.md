@@ -16,6 +16,12 @@
 
 يمكن أن تكون نسخة الاقتراح `draft` أو `reviewed_json`. تسجّل `submittedRules` في نسخة الإرسال المبكر نوع الاختيار ومواضع البنود المطلوبة، وقد يكون لبعضها قاعدة قائمة. للعينة المستقلة تحمل النسخة الأولى النوع `sample` بدل `received` مع بقاء حالة الاستلام العادية. تحمل نسخة المراجعة النهائية للعينة نتيجة `evaluation` أو سبب تعذر المقارنة. تستخدم هذه التغييرات أعمدة JSON والنوع الحالية بلا ترحيل. راجع [حساب العينة](../apps/api/src/invoice-evaluation.ts).
 
+يضيف [الترحيل 22](../prisma/migrations/20261227180000_invoice_search/migration.sql) حقل `invoice_jobs.provider_response` النصي لجسم رد استخراج DeepSeek الناجح قبل فك JSON. الحقل داخلي وقد يحتوي على بيانات الفاتورة كاملة. لا يُعاد إنشاء الردود السابقة من النسخ المطبّعة. يسبق الترحيل تشغيل الخادم المحدّث.
+
+- تربط `supplier_aliases` الاسم اليدوي أو قاعدة الفاتورة بمورد واحد دون نسخ بطاقته. يضمن `manual_key` تفرد الإضافة اليدوية ويميز `rule_id` أصل الاسم المتعلّم. يتوقف استخدامه عند سحب القاعدة. لا تتبدل النسخ السابقة.
+- تحفظ `supplier_search_terms` و`item_search_terms` مفاتيح بحث مركبة من بصمة نوع الحقل وقيمته بعد التطبيع ومعرّف البطاقة. يحدثها روم في معاملة حفظ البطاقة أو تفعيل بيانات الاستيراد. عند الإقلاع يفحص [مُعدّ الفهارس](../apps/api/src/invoice-search.ts) البطاقات والقواعد المعتمدة والمسودات التي تفتقد سجلات البحث على دفعات تصل إلى 100 لكل نوع. لا يعيد بناء الموجود تلقائيًا عند تعديل الاسم مباشرة خارج التطبيق.
+- يفهرس `invoice_match_targets` الاسم، بما فيه أجزاء الرأس ثنائي اللغة، مع معرّف الفاتورة ونسختها. يُسجَّل معرّف صاحب قرار الاسم ووقت طلب إعادة الفحص. يُستبدل الهدف عند حفظ نسخة جديدة ويُزال عند حسم المورد. لا تنتقل قيمة شراء إلى الملخصات بهذه الخطوة.
+
 تُحفظ نسخة JSON الكاملة بعد توحيد صيغة رد DeepSeek وقبل مطابقة الدليل. يبقى الملف المرفوع مرجع المراجعة. يحوي `invoice_jobs.usage` عدد إحداثيات الصور المستبعدة عند وجودها في `discardedBoxes`. يسجل حقل الخطأ رمزًا يميّز طول الرد أو تركيبه أو حقوله أو صفحاته أو غياب هوية البنود. تُحفظ اقتراحات الموردين ووحدات البدائل ضمن النسخة المعالجة ولا تغيّر بطاقات الدليل. لا يلزم ترحيل جديد.
 
 يستخدم [قالب الإصدار 3](examples/invoice-v3.json) حقول JSON القائمة دون ترحيل إضافي. يحفظ الأصل `schemaVersion` و`pages` بترتيب الملفات والترقيم المطبوع ومرجع كل صفحة. يحتفظ بعملات البنود و`currencyTotals` و`exchangeRate` والمبالغ المطبوعة. تقابل `invoiceDiscount` و`netAfterDiscount` و`grandTotal` حقول `discount` و`net` و`total` في المسودة. يحفظ روم تأكيد الصفحات والمجاني ونتائج الحساب في النسخ المعالجة دون تعديل الأصل. يمكن قراءة القالب القديم وإعادة مطابقته. يرفض الخادم خفض إصدار مستند بالإصدار 3 عبر الاستيراد أو تعديل المسودة.
@@ -116,7 +122,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-49 جدولًا · 413 عمودًا · 96 علاقة · 7 مجموعات قيم · 21 ترحيلًا في المشروع
+53 جدولًا · 430 عمودًا · 102 علاقة · 7 مجموعات قيم · 22 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -141,6 +147,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261226150000_purchase_task_events](../prisma/migrations/20261226150000_purchase_task_events/migration.sql)
 - [20261226170000_invoice_workspace](../prisma/migrations/20261226170000_invoice_workspace/migration.sql)
 - [20261227140000_invoice_memory](../prisma/migrations/20261227140000_invoice_memory/migration.sql)
+- [20261227180000_invoice_search](../prisma/migrations/20261227180000_invoice_search/migration.sql)
 
 ### القيم المتاحة
 
@@ -953,6 +960,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 | العمود | الحقل | النوع | الخصائص |
 | --- | --- | --- | --- |
+| `provider_response` | `providerResponse` | `String?` | `@db.LongText` |
 | `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
 | `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
 | `actor_id` | `actorId` | `String` | `@db.Char(36)` |
@@ -1024,4 +1032,58 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
 - `reviewer` ← `users` · `@relation("SellerReviewer",fields:[decidedBy],references:[id],onDelete:Restrict)`
 - `withdrawer` ← `users` · `@relation("SellerWithdrawer",fields:[withdrawnBy],references:[id],onDelete:Restrict)`
+
+### supplier_search_terms · SupplierSearchTerm
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `term` | `term` | `String` | `@db.Char(64)` |
+
+`@@id([term, supplierId])` · `@@index([supplierId])`
+
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Cascade)`
+
+### item_search_terms · ItemSearchTerm
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `term` | `term` | `String` | `@db.Char(64)` |
+
+`@@id([term, itemId])` · `@@index([itemId])`
+
+- `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Cascade)`
+
+### supplier_aliases · SupplierAlias
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `name` | `name` | `String` | `@db.VarChar(250)` |
+| `name_key` | `nameKey` | `String` | `@db.Char(64)` |
+| `manual_key` | `manualKey` | `String?` | `@unique @db.Char(64)` |
+| `rule_id` | `ruleId` | `String?` | `@unique @db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([supplierId])` · `@@index([nameKey])`
+
+- `supplier` ← `suppliers` · `@relation(fields: [supplierId], references: [id], onDelete: Cascade)`
+- `rule` ← `invoice_supplier_rules` · `@relation(fields: [ruleId], references: [id], onDelete: Cascade)`
+
+### invoice_match_targets · InvoiceMatchTarget
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `version` | `version` | `Int` | — |
+| `name_key` | `nameKey` | `String` | `@db.Char(64)` |
+| `requested_by` | `requestedBy` | `String?` | `@db.Char(36)` |
+| `requested_at` | `requestedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+`@@id([invoiceId, nameKey])` · `@@index([nameKey])` · `@@index([requestedAt])` · `@@index([requestedBy])`
+
+- `invoice` ← `invoices` · `@relation(fields: [invoiceId], references: [id], onDelete: Cascade)`
+- `actor` ← `users` · `@relation(fields: [requestedBy], references: [id], onDelete: Restrict)`
 <!-- schema:end -->

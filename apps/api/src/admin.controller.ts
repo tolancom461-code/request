@@ -58,6 +58,11 @@ export class AdminController {
   @Post("suppliers") createSupplier(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createSupplier(supplierSchema.parse(body), this.actor(request)); }
   @Get("suppliers/:id") supplier(@Param("id") id: string) { return this.admin.getSupplier(this.id(id)); }
   @Patch("suppliers/:id") updateSupplier(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateSupplier(this.id(id), nonEmptyPatch(supplierSchema.shape).parse(body), this.actor(request), z.object({ offlineBefore: supplierSchema.extend({status: recordStatus}).optional() }).parse(body).offlineBefore); }
+  @Post("suppliers/:id/aliases")
+  changeAlias(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) {
+    const input = z.union([z.object({ name: z.string().trim().min(1).max(250) }).strict(), z.object({ remove: idSchema }).strict()]).parse(body);
+    return this.admin.changeSupplierAlias(this.id(id), input, this.actor(request));
+  }
   @Post("suppliers/:id/status") supplierStatus(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.setSupplierStatus(this.id(id), statusSchema.parse(body), this.actor(request)); }
 
   @Get("units") units(@Query() query: unknown) { return this.admin.listUnits(this.query(query)); }

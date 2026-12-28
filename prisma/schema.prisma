@@ -42,6 +42,7 @@ enum ApprovalDecision {
 }
 
 model User {
+  matchRequests InvoiceMatchTarget[]
   supplierRuleDecisions InvoiceSupplierRule[] @relation("SellerReviewer")
   supplierRuleWithdrawals InvoiceSupplierRule[] @relation("SellerWithdrawer")
   itemRuleWithdrawals InvoiceRule[] @relation("ItemWithdrawer")
@@ -160,6 +161,8 @@ model UserBranchScope {
 }
 
 model Supplier {
+  searchTerms SupplierSearchTerm[]
+  aliases SupplierAlias[]
   invoiceSupplierRules InvoiceSupplierRule[]
   invoices Invoice[]
   invoiceRules InvoiceRule[]
@@ -211,6 +214,7 @@ model Category {
 }
 
 model Item {
+  searchTerms ItemSearchTerm[]
   invoiceLines InvoiceLine[]
   invoiceRules InvoiceRule[]
   id             String       @id @default(uuid()) @db.Char(36)
@@ -835,6 +839,7 @@ model HistoricalDocumentLine {
 }
 
 model Invoice {
+  matchTargets InvoiceMatchTarget[]
   supplierRules InvoiceSupplierRule[]
   grandTotal Decimal? @map("grand_total") @db.Decimal(24,6)
   @@index([grandTotal])
@@ -935,6 +940,7 @@ model InvoiceLine {
 }
 
 model InvoiceJob {
+  providerResponse String? @map("provider_response") @db.LongText
   id String @id @default(uuid()) @db.Char(36)
   invoiceId String @map("invoice_id") @db.Char(36)
   invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
@@ -988,6 +994,7 @@ model InvoiceRule {
 }
 
 model InvoiceSupplierRule {
+  alias SupplierAlias?
   id String @id @default(uuid()) @db.Char(36)
   invoiceId String @map("invoice_id") @db.Char(36)
   invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
@@ -1011,4 +1018,56 @@ model InvoiceSupplierRule {
   @@index([withdrawnBy])
   @@index([status,id])
   @@map("invoice_supplier_rules")
+}
+
+model SupplierSearchTerm {
+  supplierId String @map("supplier_id") @db.Char(36)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  term String @db.Char(64)
+
+  @@id([term, supplierId])
+  @@index([supplierId])
+  @@map("supplier_search_terms")
+}
+
+model ItemSearchTerm {
+  itemId String @map("item_id") @db.Char(36)
+  item Item @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  term String @db.Char(64)
+
+  @@id([term, itemId])
+  @@index([itemId])
+  @@map("item_search_terms")
+}
+
+model SupplierAlias {
+  id String @id @default(uuid()) @db.Char(36)
+  supplierId String @map("supplier_id") @db.Char(36)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  name String @db.VarChar(250)
+  nameKey String @map("name_key") @db.Char(64)
+  manualKey String? @unique @map("manual_key") @db.Char(64)
+  ruleId String? @unique @map("rule_id") @db.Char(36)
+  rule InvoiceSupplierRule? @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@index([supplierId])
+  @@index([nameKey])
+  @@map("supplier_aliases")
+}
+
+model InvoiceMatchTarget {
+  invoiceId String @map("invoice_id") @db.Char(36)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  version Int
+  nameKey String @map("name_key") @db.Char(64)
+  requestedBy String? @map("requested_by") @db.Char(36)
+  actor User? @relation(fields: [requestedBy], references: [id], onDelete: Restrict)
+  requestedAt DateTime? @map("requested_at") @db.DateTime(3)
+
+  @@id([invoiceId, nameKey])
+  @@index([nameKey])
+  @@index([requestedAt])
+  @@index([requestedBy])
+  @@map("invoice_match_targets")
 }

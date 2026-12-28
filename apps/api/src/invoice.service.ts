@@ -1,3 +1,4 @@
+import { matchTargets, prepareInvoiceSearch } from "./invoice-search.js";
 import {
   BadRequestException,
   ConflictException,
@@ -93,7 +94,7 @@ export class InvoiceService {
     v: number,
     actorId: string,
     input: Raw | Draft,
-    action: "import" | "process" | "draft" | "review" | "propose",
+    action: "import" | "process" | "draft" | "review" | "propose" | "rematch",
     job?: { id: string; attempt: number; usage: Prisma.InputJsonObject }
   ) {
     // Commit the source before matching. A catalog failure must never require a second paid read.
@@ -137,7 +138,7 @@ export class InvoiceService {
       v++;
     }
     const proposing = action === "propose";
-    const manual = action === "draft" || action === "review" || proposing;
+    const manual = action === "rematch" || action === "draft" || action === "review" || proposing;
     const review = action === "review";
     return this.db
       .$transaction(
@@ -178,6 +179,8 @@ export class InvoiceService {
             };
           }
           const d = await processInvoice(tx, candidate, manual, count);
+          if (action === "rematch" && (previousSupplier || !d.supplierId || !d.supplierAliasId))
+            throw new ConflictException("No safe new alias");
           if (review && d.supplierId !== previousSupplier)
             throw new BadRequestException("Save supplier and rematch first");
           const historical = d.history
@@ -348,6 +351,10 @@ export class InvoiceService {
               },
             });
           }
+          await tx.invoiceMatchTarget.deleteMany({ where: { invoiceId: id } });
+          if (!review && !duplicate && !d.supplierId && d.supplier) {
+            await tx.invoiceMatchTarget.createMany({ data: matchTargets(id, version, d.supplier) });
+          }
           await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
           await tx.invoiceLine.createMany({
             data: d.items.map((l, i) => ({
@@ -492,14 +499,54 @@ export class InvoiceService {
       action
     );
   }
+  private rematching = false;
+  private refreshTimer?: NodeJS.Timeout;
+  // A decision only schedules unresolved, open drafts. Re-read the latest saved values,
+  // never replace them with the provider text, and use the normal optimistic lock.
+  async refreshMatches() {
+    if (this.rematching) return;
+    this.rematching = true;
+    try {
+      const tasks = await this.db.invoiceMatchTarget.findMany({
+        where: { requestedAt: { not: null } }, orderBy: { requestedAt: "asc" }, take: 10,
+      });
+      for (const { invoiceId, version, requestedBy, requestedAt, nameKey } of tasks) {
+        if (!requestedBy || !requestedAt) continue;
+        try {
+          const current = await this.db.invoiceRevision.findFirst({
+            where: { invoiceId, version, kind: { in: ["processed_json", "draft"] },
+              invoice: { version, supplierId: null, status: { in: ["draft", "attention"] },
+                versions: { none: { kind: "sample" } } } },
+            select: { payload: true },
+          });
+          const parsed = draftSchema.safeParse(current?.payload);
+          if (parsed.success && !parsed.data.supplierId && !parsed.data.proposeSupplier &&
+              !parsed.data.items.some(i => i.itemId || i.propose || i.confirmed)) {
+            await this.save(invoiceId, version, requestedBy, parsed.data, "rematch");
+            continue;
+          }
+        } catch (error) {
+          if (!(error instanceof ConflictException)) throw error;
+        }
+        await this.db.invoiceMatchTarget.updateMany({
+          where: { invoiceId, version, nameKey, requestedAt }, data: { requestedAt: null, requestedBy: null },
+        });
+      }
+    } finally { this.rematching = false; }
+  }
   private timer?: NodeJS.Timeout;
   private busy = false;
-  onModuleInit() {
+  async onModuleInit() {
+    await prepareInvoiceSearch(this.db);
+    if (process.env.NODE_ENV !== "test")
+      this.refreshTimer = setInterval(() => void this.refreshMatches().catch(() =>
+        console.warn("Invoice rematch temporarily unavailable")), 30000).unref();
     if (process.env.NODE_ENV !== "test" && invoiceSettings().enabled)
       this.timer = setInterval(() => void this.tick(), 12000).unref();
   }
   onModuleDestroy() {
     clearInterval(this.timer);
+    clearInterval(this.refreshTimer);
   }
   async tick() {
     if (this.busy) return;
@@ -526,7 +573,13 @@ export class InvoiceService {
           where: { invoiceId },
           orderBy: { position: "asc" },
         });
-        const { raw, usage } = await this.source.extract(files, job.readerModel);
+        const { raw, usage } = await this.source.extract(files, job.readerModel, async providerResponse => {
+          const archived = await this.db.invoiceJob.updateMany({
+            where: { id: job.id, attempt, state: "running", providerResponse: null },
+            data: { providerResponse },
+          });
+          if (archived.count !== 1) throw new ConflictException();
+        });
         await this.save(invoiceId, version, actorId, raw, "import", { id: job.id, attempt, usage });
       } catch (e) {
         const error =

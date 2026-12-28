@@ -110,13 +110,55 @@ export function MasterDataPage({ spec, online, live = online }: { spec: ModuleSp
           setPosBranch(null);
           await invalidatePages("master", "catalog");
         }} />}
-      {dialog && <MasterDataDialog item={dialog.item} online={online} onClose={() => setDialog(null)} onSaved={async () => { setDialog(null); await invalidatePages("master","reference","catalog"); }} spec={spec} />}
+      {dialog && <MasterDataDialog item={dialog.item} online={online} live={live} onClose={() => setDialog(null)} onSaved={async () => { setDialog(null); await invalidatePages("master","reference","catalog"); }} spec={spec} />}
       <Dialog fullWidth maxWidth="xs" onClose={() => setConfirm(null)} open={Boolean(confirm)}><DialogTitle>{confirm?.status === "active" ? t("confirmDeactivate") : t("confirmActivate")}</DialogTitle><DialogContent><Typography>{t("statusChangeDescription")}</Typography></DialogContent><DialogActions><Button onClick={() => setConfirm(null)}>{t("cancel")}</Button><Button color={confirm?.status === "active" ? "warning" : "success"} onClick={() => void changeStatus()} variant="contained">{t("confirm")}</Button></DialogActions></Dialog>
     </Box>
   );
 }
 
-function MasterDataDialog({ spec, item, online, onClose, onSaved }: { spec: ModuleSpec; item: Item | null; online: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
+type SupplierAlias = { id: string; name: string; ruleId: string | null };
+
+function SupplierAliases({ item, enabled }: { item: Item; enabled: boolean }) {
+  const { t } = useTranslation();
+  const [aliases, setAliases] = useState((item.aliases ?? []) as SupplierAlias[]);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [remove, setRemove] = useState("");
+  const change = async (body: { name: string } | { remove: string }) => {
+    if (!enabled || busy) return;
+    setBusy(true);
+    setError(false);
+    try {
+      const result = await mutation<SupplierAlias[]>("/api/v1/admin/suppliers/" + item.id + "/aliases", "POST", body);
+      setAliases(result);
+      setName("");
+      setRemove("");
+      await invalidatePages("master");
+    } catch { setError(true); }
+    finally { setBusy(false); }
+  };
+  return <Box sx={{ display: "grid", gap: 1 }}>
+    <Typography component="h3" variant="subtitle1">{t("supplierAliases")}</Typography>
+    {aliases.map(a => <Box key={a.id} sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+      <Typography dir="auto" sx={{ flex: 1, overflowWrap: "anywhere" }}>{a.name}</Typography>
+      {a.ruleId ? <Chip size="small" label={t("learnedAlias")} /> :
+        remove === a.id ? <>
+          <Button type="button" disabled={!enabled || busy} color="error" onClick={() => void change({ remove: a.id })}>{t("confirm")}</Button>
+          <Button type="button" disabled={busy} onClick={() => setRemove("")}>{t("cancel")}</Button>
+        </> : <Button type="button" disabled={!enabled || busy} color="warning" onClick={() => setRemove(a.id)}>{t("removeAlias")}</Button>}
+    </Box>)}
+    <TextField label={t("newAlias")} value={name} disabled={!enabled || busy}
+      slotProps={{ htmlInput: { maxLength: 250, dir: "auto" } }}
+      onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
+      onChange={e => setName(e.target.value)} />
+    <Button type="button" variant="outlined" disabled={!enabled || busy || !name.trim()}
+      onClick={() => void change({ name: name.trim() })}>{t("saveAlias")}</Button>
+    {error && <Alert severity="error">{t("aliasFailure")}</Alert>}
+  </Box>;
+}
+
+function MasterDataDialog({ spec, item, online, live, onClose, onSaved }: { live: boolean; spec: ModuleSpec; item: Item | null; online: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
   const { t } = useTranslation();
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(spec.fields.map((field) => [field.key, item?.[field.key] ? String(item[field.key]) : ""])));
   const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null);
@@ -138,7 +180,9 @@ function MasterDataDialog({ spec, item, online, onClose, onSaved }: { spec: Modu
       await onSaved();
     } catch (caught) { setError(errorMessage(caught, t("saveFailed"))); } finally { setBusy(false); }
   };
-  return <Dialog fullWidth maxWidth="sm" onClose={onClose} open><Box component="form" onSubmit={save}><DialogTitle>{item ? t("editRecord", { name: t(spec.title) }) : t("createRecord", { name: t(spec.title) })}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}>{error && <Alert severity="error">{error}</Alert>}{spec.fields.map((field) => <TextField disabled={busy || !online} key={field.key} label={t(field.label)} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} required={field.required} type={field.type ?? "text"} value={values[field.key] ?? ""} />)}</Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
+  return <Dialog fullWidth maxWidth="sm" onClose={onClose} open><Box component="form" onSubmit={save}><DialogTitle>{item ? t("editRecord", { name: t(spec.title) }) : t("createRecord", { name: t(spec.title) })}</DialogTitle><DialogContent><Box sx={{ display: "grid", gap: 2, pt: 1 }}>{error && <Alert severity="error">{error}</Alert>}{spec.fields.map((field) => <TextField disabled={busy || !online} key={field.key} label={t(field.label)} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} required={field.required} type={field.type ?? "text"} value={values[field.key] ?? ""} />)}
+    {item && spec.key === "suppliers" && <SupplierAliases item={item} enabled={live && !busy && item.status === "active"} />}
+    </Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
 }
 
 type Role = { id: string; code: string; name: string; description?: string | null; _count?: { userRoles: number; permissions: number } };

@@ -12,6 +12,7 @@ const input = {
 };
 function fixture() {
   const tx = {
+    itemSearchTerm: { deleteMany: vi.fn(), createMany: vi.fn() },
     $queryRaw: vi.fn().mockResolvedValue([{ id: "locked" }]),
     category: { findFirst: vi.fn().mockResolvedValue({ id: "category" }) },
     unit: { findFirst: vi.fn().mockResolvedValue({ id: "kg" }) },
@@ -22,8 +23,8 @@ function fixture() {
         imageObjectKey: null,
       }),
       findUniqueOrThrow: vi.fn().mockResolvedValue({ id: "rice" }),
-      create: vi.fn(),
-      update: vi.fn(),
+      create: vi.fn(async ({ data }) => data),
+      update: vi.fn(async ({ data }) => ({ ...input, id: "rice", ...data })),
       findFirst: vi.fn().mockImplementation(async ({ where }) => ({
         id: where.id,
         defaultSupplierId: "supplier",
@@ -83,6 +84,7 @@ describe("Item-first setup business operations", () => {
         status: "active",
       }),
     });
+    expect(tx.itemSearchTerm.createMany).toHaveBeenCalledOnce();
     expect(tx.itemUnit.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({

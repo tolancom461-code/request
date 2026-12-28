@@ -941,7 +941,7 @@ export function InvoicePage({ live }: { live: boolean }) {
       ...data,
       romSupplier: x.supplierName,
       supplierId: x.id,
-      supplierRuleId: null,
+      supplierRuleId: null, supplierAliasId: null,
       proposeSupplier: false,
       items: data.supplierId === x.id ? data.items : data.items.map(resetMatch),
     });
@@ -995,16 +995,16 @@ export function InvoicePage({ live }: { live: boolean }) {
                   ...(["supplier", "supplierCode", "taxNumber"].includes(k)
                     ? {
                         supplierId: null,
-                        supplierRuleId: null,
+                        supplierRuleId: null, supplierAliasId: null,
                         proposeSupplier: false,
                         romSupplier: null,
                         supplierAlternatives: [],
                         items: data.items.map(resetMatch),
                       }
-                    : k === "date" && data.supplierRuleId
+                    : k === "date" && (data.supplierRuleId || data.supplierAliasId)
                       ? {
                           supplierId: null,
-                          supplierRuleId: null,
+                          supplierRuleId: null, supplierAliasId: null,
                           romSupplier: null,
                           items: data.items.map(resetMatch),
                         }
@@ -1529,8 +1529,8 @@ export function InvoicePage({ live }: { live: boolean }) {
                       </div>
                     )}
                     <Lookup kind="supplier" onPick={chooseSupplier} />
-                    {data.supplierRuleId && <small>✓ {labels.memory}</small>}
-                    {!isSample && data.supplierId && !data.supplierRuleId && (
+                    {(data.supplierRuleId || data.supplierAliasId) && <small>✓ {labels.memory}</small>}
+                    {!isSample && data.supplierId && !data.supplierRuleId && !data.supplierAliasId && (
                       <label>
                         <input
                           type="checkbox"

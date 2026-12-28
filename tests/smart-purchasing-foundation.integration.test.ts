@@ -814,6 +814,9 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
   expect(await matchAlias("2026-12-02")).toMatchObject({
     supplierId, supplierRuleId: alias.id, items: [{ itemId: milk.itemId, factor: "24", evidence: "memory" }],
   });
+  const learnedSeller = (await call(admin, "/admin/suppliers/" + supplierId)).aliases.find((x: any) => x.ruleId === alias.id);
+  expect(learnedSeller.name).toBe(historicalDraft.supplier);
+  await call(admin, "/admin/suppliers/" + supplierId + "/aliases", { remove: learnedSeller.id }, 409);
   await call(admin, decideAlias, { kind: "supplier", status: "withdrawn" });
   expect((await matchAlias("2026-12-02")).supplierId).toBeNull();
   expect((await call(entry, recover)).draft.supplierId).toBe(supplierId);
@@ -899,6 +902,9 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     expect(visual.image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     expect(await call(entry, route + "/version/3")).toEqual(pageOne);
     const extracted = await call(entry, route);
+    const archived = await db.invoiceJob.findFirstOrThrow({ where: { invoiceId: single.id } });
+    expect(archived.providerResponse).toBe(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(pageOne) } }] }));
+    expect(extracted.jobs[0]).not.toHaveProperty("providerResponse");
     expect(extracted.draft.supplierId).toBe(supplierId);
     expect(extracted.version).toBe(extracted.versions[0].version);
     expect(extracted.draft.items[0]).toMatchObject({ itemId: milk.itemId, factor: "24", evidence: "memory" });
@@ -951,4 +957,50 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     reader.mockRestore();
     vi.unstubAllEnvs();
   }
+});
+
+it("SP-004 indexes aliases, refreshes only open unmatched drafts and never changes the primary name", async () => {
+  const { emptyRaw, processInvoice } = await import("../apps/api/src/invoice-engine.js");
+  const { InvoiceService } = await import("../apps/api/src/invoice.service.js");
+  const { prepareInvoiceSearch, productCandidates } = await import("../apps/api/src/invoice-search.js");
+  const base = "/admin/suppliers/" + supplierId;
+  const name = "Sample Foods " + tag;
+  const original = (await call(admin, base)).supplierName;
+  const invoice = await db.invoice.create({ data: {
+    status: "attention", creatorId: sessions[admin].id, supplierName: name, version: 2,
+    number: "Search-" + tag, fingerprint: randomUUID(),
+    files: { create: { position: 1, name: "sample.png", mime: "image/png", pages: 1, size: 1, digest: "0".repeat(64) } },
+    versions: { create: [{ version: 1, actorId: sessions[admin].id, kind: "received", payload: {} },
+      { version: 2, actorId: sessions[admin].id, kind: "draft", payload: {
+        ...emptyRaw(), supplier: name, supplierId: null, date: "2026-12-21", reference: tag + "-corrected",
+        reason: null, history: null, items: [{ ...emptyRaw().items[0], name: "حليب", unit: "حبة", itemId: null, factor: null }]
+      } }] }
+  } });
+  await prepareInvoiceSearch(db);
+  await prepareInvoiceSearch(db);
+  await call("data_entry", base + "/aliases", { name }, 403);
+  await call(admin, base + "/aliases", { name: original }, 409);
+  const entries = await call(admin, base + "/aliases", { name });
+  const alias = entries.find((a: any) => a.name === name);
+  await call(admin, "/admin/suppliers/" + alternative + "/aliases", { name: name.toUpperCase() }, 409);
+  await call(admin, "/admin/suppliers/" + alternative, { supplierName: name }, 409, "PATCH");
+  const service = app.get(InvoiceService);
+  await service.refreshMatches();
+  await service.refreshMatches();
+  const doc = await call(admin, "/invoices/" + invoice.id);
+  expect(doc).toMatchObject({ version: 3, supplierId, draft: { reference: tag + "-corrected", supplierAliasId: alias.id } });
+  expect((await call(admin, base)).supplierName).toBe(original);
+  expect((await call("data_entry", "/invoices/lookup?kind=supplier&q=" + encodeURIComponent(name)))[0].id).toBe(supplierId);
+  const test = (supplier: string) => db.$transaction(tx => processInvoice(tx,
+    { ...emptyRaw(), supplier, date: "2026-12-21" }, false, 1));
+  const undated = await db.$transaction(tx => processInvoice(tx, { ...emptyRaw(), supplier: name }, false, 1));
+  expect(undated.supplierId).toBe(supplierId);
+  expect((await test(original + " / " + name)).supplierId).toBe(supplierId);
+  expect((await test("اسم مجهول / " + name)).supplierId).toBeNull();
+  const hits = await db.$transaction(tx => productCandidates(tx, supplierId, [{ names: ["حليب"], code: null, barcode: [] }], []));
+  expect(hits.map(i => i.id)).toContain(milk.itemId);
+  expect(hits.map(i => i.id)).not.toContain(oil.itemId);
+  await call(admin, base + "/aliases", { remove: alias.id });
+  expect((await test(name)).supplierId).toBeNull();
+  expect((await call(admin, "/invoices/" + invoice.id)).version).toBe(3);
 });

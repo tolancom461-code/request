@@ -1,3 +1,7 @@
+import { aliasKey } from "./invoice-keys.js";
+import { aliasOwners, productCandidates, sellerCandidates, sellerParts } from "./invoice-search.js";
+import { broadWords, digits, sellerName, taxId, sellerWords, productWords, productName, norm } from "./invoice-keys.js";
+export { norm } from "./invoice-keys.js";
 import { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -142,13 +146,6 @@ export function normalizeInvoice(value: Raw | Draft) {
   const { invoiceDiscount, netAfterDiscount, grandTotal, ...other } = value;
   return { ...other, discount: invoiceDiscount, net: netAfterDiscount, total: grandTotal };
 }
-export const norm = (v: string | null) =>
-  v
-    ?.normalize("NFKC")
-    .toLowerCase()
-    .replace(/[أإآ]/g, "ا")
-    .replace(/[\sـً-ْ]+/g, " ")
-    .trim() || "";
 export const ruleKey = (l: Row) =>
   digest(
     JSON.stringify(
@@ -442,14 +439,6 @@ type CatalogItem = {
   }[];
 };
 type InvoiceSupplier = { id: string; supplierName: string; supplierCode: string; taxNumber: string | null };
-// Keep rule and document keys stable. These folds are for catalog lookup only.
-const digits = (s: string) => s.replace(/[٠-٩۰-۹]/g, c => String(c.charCodeAt(0) & 15));
-const sellerName = (s: string | null) =>
-  digits(norm(s))
-    .replace(/[.،,]+(?!\d)/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-const taxId = (s: string | null) => digits(norm(s)).replace(/\s/g, "");
 type SellerSource = Pick<Draft, "supplier" | "taxNumber" | "supplierCode">;
 export const supplierRuleKey = (s: SellerSource) =>
   digest(JSON.stringify([sellerName(s.supplier), taxId(s.taxNumber), norm(s.supplierCode)]));
@@ -460,30 +449,6 @@ export function safeAlias(source: SellerSource, suppliers: InvoiceSupplier[], id
   if (!name || suppliers.some(s => s.id !== id && sellerName(s.supplierName) === name)) return false;
   const selected = matchSupplier(source, suppliers, id);
   return !!selected.supplier && !selected.supplierConflict;
-}
-const commonSellerWords = new Set([
-  "شركة",
-  "مؤسسة",
-  "للتجارة",
-  "التجارية",
-  "المحدودة",
-  "العالمية",
-  "الغذائية",
-  "للتوزيع",
-  "مساهمة",
-  "مقفلة",
-  "co",
-  "llc",
-  "trading",
-  "company",
-  "for",
-]);
-function sellerWords(s: string | null) {
-  return [
-    ...new Set(
-      (sellerName(s).match(/[\p{L}\d]+/gu) ?? []).filter(w => w.length >= 3 && !commonSellerWords.has(w))
-    ),
-  ];
 }
 export function suggestSuppliers(
   source: Pick<Draft, "supplier" | "taxNumber" | "supplierCode">,
@@ -556,63 +521,6 @@ export function matchSupplier(
   };
 }
 
-// Only meaningful words contribute to suggestions. Never use this normalization for automatic links.
-const unitsAndFillers = new Set([
-  "شد",
-  "وزن",
-  "عدد",
-  "حبات",
-  "بالحبة",
-  "بالكيلو",
-  "كيلوجرام",
-  "كيلوغرام",
-  "كج",
-  "ctn",
-  "carton",
-  "ملي",
-  "kg",
-  "gm",
-  "mg",
-  "ml",
-  "pcs",
-  "pc",
-  "ltr",
-  "pack",
-  "box",
-  "الحبه",
-  "حبة",
-  "حبه",
-  "كيلو",
-  "كجم",
-  "كغ",
-  "جرام",
-  "جم",
-  "مل",
-  "لتر",
-  "علبة",
-  "علبه",
-  "كرتون",
-  "new",
-]);
-const broadWords = new Set(["قهوة", "قهوه", "coffee", "شاي", "tea", "حليب", "milk", "مياه", "ماء", "water"]);
-// Spelling variants only influence the order of review options. Never use for identity or rule keys.
-const suggestionSpelling = new Map([
-  ["طماط", "طماطم"],
-  ["نعنع", "نعناع"],
-  ["فروله", "فراوله"],
-  ["شكولاته", "شوكولاته"],
-  ["شوكولا", "شوكولاته"],
-]);
-function productWords(s: string) {
-  return [
-    ...new Set(
-      (s.match(/[\p{L}\p{M}]+/gu) ?? [])
-        .filter(w => w.length > 1 && !unitsAndFillers.has(w))
-        .map(w => (w.length > 4 ? w.replace(/^ال/, "") : w).replace(/ة$/, "ه").replace(/ى$/, "ي"))
-        .map(w => suggestionSpelling.get(w) ?? w)
-    ),
-  ];
-}
 function wordScore(words: string[], names: string[]) {
   if (!words.length) return 0;
   const matches = words.filter(w => names.includes(w));
@@ -638,9 +546,6 @@ function matchingUnits(item: CatalogItem, unit: string | null) {
     ? []
     : item.itemUnits.filter(u => [u.unit.code, u.unit.nameAr, u.unit.nameEn].some(v => unitKey(v) === key));
 }
-function productName(s: string | null) {
-  return digits(norm(s)).replace(/\s*[*×]\s*/gu, "×");
-}
 function sizes(s: string) {
   return s.match(/\d+(?:\.\d+)?/g) ?? [];
 }
@@ -649,6 +554,12 @@ function indexCatalog(items: CatalogItem[]) {
     const names = [i.nameAr, i.nameEn, i.nameUr].map(productName).filter(Boolean);
     return { i, names, words: [...new Set(names.flatMap(productWords))], numbers: names.flatMap(sizes) };
   });
+}
+function weightNames(l: Row) {
+  const name = productName(l.name), words = productWords(name), numbers = sizes(name);
+  const kg = unitKey(l.unit) === "كيلوجرام" && !l.pack && !l.brand && !numbers.length;
+  const stem = kg ? name.replace(/\s+(?:بالكيلو|كيلو|كجم|كيلوجرام)$/u, "") : "";
+  return new Set(stem && words.length ? [stem + " بالكيلو", stem + " 1 كيلو", stem + " 1 كجم"] : []);
 }
 export function matchRow(
   l: Row,
@@ -667,9 +578,7 @@ export function matchRow(
   const name = productName(l.name),
     words = productWords(name),
     numbers = sizes(name);
-  const kg = unitKey(l.unit) === "كيلوجرام" && !l.pack && !l.brand && !numbers.length;
-  const stem = kg ? name.replace(/\s+(?:بالكيلو|كيلو|كجم|كيلوجرام)$/u, "") : "";
-  const kgNames = new Set(stem && words.length ? [stem + " بالكيلو", stem + " 1 كيلو", stem + " 1 كجم"] : []);
+  const kgNames = weightNames(l);
   const ranked = index
     .map(({ i, names, words: tokens, numbers: catalogNumbers }) => {
       const exact = words.length > 0 && names.includes(name);
@@ -751,6 +660,49 @@ export function matchRow(
   };
 }
 
+// Only exact, approved spellings can decide identity. Similarities remain suggestions.
+export function resolveSupplier(
+  source: SellerSource, suppliers: InvoiceSupplier[],
+  aliases: Awaited<ReturnType<typeof aliasOwners>>, selectedId: string | null
+) {
+  const direct = matchSupplier(source, suppliers, selectedId);
+  const none = { supplierRuleId: null, supplierAliasId: null };
+  const conflict = { ...none, supplier: undefined, supplierConflict: true };
+  if (!source.supplier || !aliases.length) return { ...direct, ...none };
+  const key = aliasKey(source.supplier);
+  const exact = aliases.filter(a => a.nameKey === key);
+  const parts = sellerParts(source.supplier);
+  const evidence = exact.length ? exact : aliases;
+  const owners = new Set(evidence.map(a => a.supplierId));
+  if (parts.length) {
+    for (const part of parts) {
+      const official = suppliers.filter(s => sellerName(s.supplierName) === sellerName(part));
+      for (const s of official) owners.add(s.id);
+      const approved = aliases.filter(a => a.nameKey === aliasKey(part));
+      for (const a of approved) owners.add(a.supplierId);
+      if (!exact.length && !official.length && !approved.length) return conflict;
+    }
+  }
+  const id = evidence[0].supplierId;
+  if (owners.size !== 1 || !safeAlias(source, suppliers, id)) return conflict;
+  if (selectedId && selectedId !== id) return { ...direct, ...none };
+  const supplier = suppliers.find(s => s.id === id)!;
+  const tax = taxId(source.taxNumber), code = norm(source.supplierCode);
+  const usable = evidence.filter(a => {
+    const original = a.rule?.source as SellerSource | undefined;
+    const ruleTax = taxId(original?.taxNumber ?? null);
+    const ruleCode = norm(original?.supplierCode ?? null);
+    return !(tax && ruleTax && tax !== ruleTax) &&
+      !(code && code !== norm(supplier.supplierCode) && code !== ruleCode);
+  });
+  if (!usable.length || (!exact.length && parts.some(p =>
+    !usable.some(a => a.nameKey === aliasKey(p)) && sellerName(p) !== sellerName(supplier.supplierName)
+  ))) return conflict;
+  const chosen = usable.find(a => a.rule && supplierRuleKey(a.rule.source as SellerSource) === supplierRuleKey(source))
+    ?? usable.find(a => a.ruleId) ?? usable[0];
+  return { supplier, supplierConflict: false, supplierRuleId: chosen.ruleId, supplierAliasId: chosen.id };
+}
+
 export async function processInvoice(
   tx: Prisma.TransactionClient,
   source: Raw | Draft,
@@ -760,75 +712,12 @@ export async function processInvoice(
   const input: Omit<Draft, "items" | "supplierId" | "history" | "reason"> & { items: Row[] } =
     normalizeInvoice(source);
   const typed = input as Draft;
-  const suppliers = await tx.supplier.findMany({
-    where: { status: "active", deletedAt: null },
-    select: { id: true, supplierName: true, taxNumber: true, supplierCode: true },
-  });
   const selectedId = manual ? typed.supplierId : null;
-  let { supplier, supplierConflict } = matchSupplier(input, suppliers, selectedId);
-  let supplierRuleId: string | null = null;
-  if (input.date && sellerName(input.supplier)) {
-    const alias = await tx.invoiceSupplierRule.findUnique({
-      where: { activeKey: supplierRuleKey(input) },
-      select: { id: true, status: true, effective: true, supplierId: true },
-    });
-    if (
-      alias?.status === "approved" &&
-      alias.effective <= new Date(input.date) &&
-      (!selectedId || selectedId === alias.supplierId)
-    ) {
-      if (safeAlias(input, suppliers, alias.supplierId)) {
-        supplier = suppliers.find(s => s.id === alias.supplierId);
-        supplierConflict = false;
-        supplierRuleId = alias.id;
-      } else {
-        supplier = undefined;
-        supplierConflict = true;
-      }
-    }
-  }
+  const owners = sellerName(input.supplier) ? await aliasOwners(tx, input, input.date) : [];
+  const suppliers = await sellerCandidates(tx, input, [...(selectedId ? [selectedId] : []), ...owners.map(a => a.supplierId)]);
+  const decision = resolveSupplier(input, suppliers, owners, selectedId);
+  const { supplier, supplierConflict, supplierRuleId, supplierAliasId } = decision;
   const supplierId = supplierConflict ? null : (supplier?.id ?? null);
-  const catalog = !supplierId
-    ? []
-    : await tx.item.findMany({
-        where: { status: "active", deletedAt: null },
-        select: {
-          id: true,
-          sku: true,
-          barcode: true,
-          nameAr: true,
-          nameEn: true,
-          nameUr: true,
-          itemUnits: {
-            where: { status: "active", unit: { status: "active" } },
-            select: {
-              unitId: true,
-              isBaseUnit: true,
-              conversionFactorToBase: true,
-              unit: { select: { nameAr: true, nameEn: true, code: true } },
-            },
-          },
-        },
-      });
-  const links = supplierId
-    ? await tx.itemSupplier.findMany({ where: { supplierId }, select: { itemId: true } })
-    : [];
-  const linked = new Set(links.map(x => x.itemId));
-  const revision = supplierId ? await tx.purchasePriceState.findUnique({ where: { id: 1 } }) : null;
-  const prices =
-    supplierId && revision
-      ? await tx.purchasePriceSummary.findMany({
-          where: { supplierId, historyRevision: revision.revision, purchaseCount: { gt: 0 } },
-          select: {
-            itemId: true,
-            baseUnitId: true,
-            lastCost: true,
-            lastPurchasedOn: true,
-            lastBaseQuantity: true,
-          },
-        })
-      : [];
-  const purchased = new Set(prices.map(x => x.itemId));
   const rules =
     supplierId && input.date
       ? await tx.invoiceRule.findMany({
@@ -841,6 +730,31 @@ export async function processInvoice(
           orderBy: { effective: "desc" },
         })
       : [];
+  const catalog = supplierId ? await productCandidates(tx, supplierId, input.items.map(l => ({
+    names: [productName(l.name), ...weightNames(l)],
+    code: l.code,
+    barcode: [...(l.barcode ? [l.barcode] : []), ...(l.additionalBarcodes ?? [])],
+  })), [...rules.map(r => r.itemId), ...(manual ? typed.items.flatMap(l => l.itemId ? [l.itemId] : []) : [])]) : [];
+  const candidates = catalog.map(i => i.id);
+  const links = supplierId
+    ? await tx.itemSupplier.findMany({ where: { supplierId, itemId: { in: candidates } }, select: { itemId: true } })
+    : [];
+  const linked = new Set(links.map(x => x.itemId));
+  const revision = supplierId ? await tx.purchasePriceState.findUnique({ where: { id: 1 } }) : null;
+  const prices =
+    supplierId && revision
+      ? await tx.purchasePriceSummary.findMany({
+          where: { supplierId, itemId: { in: candidates }, historyRevision: revision.revision, purchaseCount: { gt: 0 } },
+          select: {
+            itemId: true,
+            baseUnitId: true,
+            lastCost: true,
+            lastPurchasedOn: true,
+            lastBaseQuantity: true,
+          },
+        })
+      : [];
+  const purchased = new Set(prices.map(x => x.itemId));
   const index = indexCatalog(catalog);
   const matches = input.items.map((l, i) => {
     const key = ruleKey(l);
@@ -890,6 +804,8 @@ export async function processInvoice(
     history: typed.history || null,
     proposeSupplier: manual && typed.proposeSupplier === true,
     supplierRuleId,
+    supplierAliasId,
+    matchingVersion: 2,
   };
   const result = calculate(draft, pageCount);
   if (supplierConflict) result.errors.push("supplierConflict");

@@ -1,3 +1,4 @@
+import { liveAlias, requestMatches, learnedAlias, sellerCandidates, supplierSearch } from "./invoice-search.js";
 import {
   Body,
   Controller,
@@ -123,7 +124,7 @@ export class InvoiceController {
             { number: { contains: term } },
             { reference: { contains: term } },
             { supplierName: { contains: term } },
-            { supplier: { supplierName: { contains: term } } },
+            { supplier: supplierSearch(term) },
             {
               lines: {
                 some: {
@@ -223,7 +224,7 @@ export class InvoiceController {
         where: {
           deletedAt: null,
           status: "active",
-          OR: [{ supplierCode: { contains: q } }, { supplierName: { contains: q } }, { taxNumber: q }],
+          ...supplierSearch(q),
         },
         select: { id: true, supplierName: true, supplierCode: true, taxNumber: true },
         take: 15,
@@ -330,12 +331,17 @@ export class InvoiceController {
             const source = z
               .object({ supplier: field, supplierCode: field, taxNumber: field })
               .parse(rule.source);
-            const suppliers = await tx.supplier.findMany({
-              where: { status: "active", deletedAt: null },
-              select: { id: true, supplierName: true, supplierCode: true, taxNumber: true },
-            });
+            const suppliers = await sellerCandidates(tx, source, [rule.supplierId]);
             if (!safeAlias(source, suppliers, rule.supplierId)) throw new ConflictException();
             activeKey = rule.matchKey;
+            const alias = learnedAlias(rule);
+            const occupied = await tx.supplierAlias.findFirst({
+              where: { ...liveAlias, nameKey: alias.nameKey, supplierId: { not: rule.supplierId } },
+              select: { id: true },
+            });
+            if (occupied) throw new ConflictException("Supplier alias already in use");
+            await tx.supplierAlias.create({ data: alias });
+            await requestMatches(tx, alias.nameKey, actor);
           }
           result = await tx.invoiceSupplierRule.updateMany({ where, data: { ...data, activeKey } });
         } else {
@@ -452,7 +458,7 @@ export class InvoiceController {
           version,
           rawVersion: raw.version,
           supplier: result.romSupplier,
-          alias: !!result.supplierRuleId,
+          alias: !!result.supplierAliasId,
           items: result.items.map(l => ({
             name: l.name,
             unit: l.unit,

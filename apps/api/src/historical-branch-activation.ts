@@ -1,3 +1,4 @@
+import { indexProducts } from "./invoice-search.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { historicalCardMappings } from "./historical-item-purchases.js";
@@ -32,7 +33,7 @@ export type HistoricalBranchActivationPlan = {
 };
 export type HistoricalBranchActivationCounts = { categoriesCreated: number; branchesCreated: number; itemsCreated: number;
   linksCreated: number; linksPreserved: number };
-type ActivationPrisma = Pick<Prisma.TransactionClient, "item" | "branch" | "category" | "branchItem" | "auditLog" | "$queryRaw">;
+type ActivationPrisma = Pick<Prisma.TransactionClient, "itemSearchTerm" | "item" | "branch" | "category" | "branchItem" | "auditLog" | "$queryRaw">;
 type ActivationClient = { $transaction<T>(work: (tx: ActivationPrisma) => Promise<T>, options?: {
   maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel;
 }): Promise<T> };
@@ -213,6 +214,9 @@ export class HistoricalBranchActivationService {
       if (creates.length) counts.itemsCreated = (await tx.item.createMany({ data: creates.map(item => ({ id: item.id, sku: item.sku,
         nameAr: item.nameAr, nameEn: null, nameUr: null, barcode: null, categoryId: plan.category.id, status: "inactive" as const })), skipDuplicates: true })).count;
       await tx.$queryRaw`SELECT id FROM items WHERE id IN (${Prisma.join(itemIds)}) ORDER BY id FOR UPDATE`;
+      if (creates.length) await indexProducts(tx, await tx.item.findMany({
+        where: { id: { in: creates.map(i => i.id) } }, select: { id: true, nameAr: true, nameEn: true, nameUr: true }
+      }), false);
       const currentItems = await tx.item.findMany({ where: { id: { in: itemIds } }, select: { id: true, sku: true, barcode: true, nameAr: true, deletedAt: true } });
       if (currentItems.length !== items.length || items.some(item => !currentItems.some(current => current.id === item.id && !current.deletedAt
         && current.sku === item.sku && current.barcode === item.barcode && current.nameAr === item.nameAr)))
