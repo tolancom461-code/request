@@ -1,3 +1,4 @@
+import { recordCatalog } from "./catalog-changes.js";
 import { indexProducts } from "./invoice-search.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -33,7 +34,7 @@ export type HistoricalBranchActivationPlan = {
 };
 export type HistoricalBranchActivationCounts = { categoriesCreated: number; branchesCreated: number; itemsCreated: number;
   linksCreated: number; linksPreserved: number };
-type ActivationPrisma = Pick<Prisma.TransactionClient, "itemSearchTerm" | "item" | "branch" | "category" | "branchItem" | "auditLog" | "$queryRaw">;
+type ActivationPrisma = Pick<Prisma.TransactionClient, "catalogRevision" | "catalogChange" | "itemSearchTerm" | "item" | "branch" | "category" | "branchItem" | "auditLog" | "$queryRaw">;
 type ActivationClient = { $transaction<T>(work: (tx: ActivationPrisma) => Promise<T>, options?: {
   maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel;
 }): Promise<T> };
@@ -232,6 +233,7 @@ export class HistoricalBranchActivationService {
         select: { id: true, branchId: true, itemId: true, status: true, deletedAt: true } });
       const byKey = new Map(currentLinks.map(link => [linkKey(link.branchId, link.itemId), link]));
       if (batch.some(link => !byKey.has(linkKey(link.branchId, link.itemId)))) throw new Error("Some restaurant assignments were not inserted; the batch was rolled back.");
+      if (counts.linksCreated) await recordCatalog(tx, itemIds);
       counts.linksPreserved = batch.length - counts.linksCreated;
       await this.audit(tx, plan, actor, String(offset), { offset, nextOffset: offset + batch.length, counts,
         items: items.map(item => ({ itemId: item.id, sourceIdentity: item.key, sourceCode: item.sourceCode,

@@ -27,19 +27,23 @@ describe("Phase 2C selected T3 + I1 production foundation", () => {
   });
 
   it("uses real Material UI shell, login, responsive drawer, and shared-state primitives", async () => {
-    const app = await read("../apps/web/src/App.tsx");
+    const app = await read("../apps/web/src/application-shell.tsx");
+    const login = await read("../apps/web/src/login-screen.tsx");
+    const session = await read("../apps/web/src/App.tsx");
     const foundation = await read("../apps/web/src/components/foundation.tsx");
     const main = await read("../apps/web/src/main.tsx");
     expect(main).toContain("ThemeProvider");
     expect(main).toContain("CssBaseline");
-    expect(app).toContain("/api/v1/auth/login");
+    expect(session).toContain("/api/v1/auth/login");
+    expect(session).toContain('import("./application-shell")');
+    expect(session).toContain('import("./login-screen")');
     expect(app).toContain('variant={compact ? "temporary" : "permanent"}');
     expect(app).toContain('const compact = useMediaQuery(theme.breakpoints.down("lg")');
     expect(app).toContain('anchor="left"');
     expect(app).toContain('marginLeft: { lg: `${drawerWidth}px` }');
     expect(app).toContain("<AppBar");
     expect(app).toContain("<Toolbar");
-    expect(app).toContain("<TextField");
+    expect(login).toContain("<TextField");
     expect(app).toContain("<Table");
     expect(foundation).toContain("function LoadingState");
     expect(foundation).toContain("function ErrorState");
@@ -48,7 +52,7 @@ describe("Phase 2C selected T3 + I1 production foundation", () => {
   });
 
   it("does not expose dead future-module navigation or introduce a competing UI framework", async () => {
-    const app = await read("../apps/web/src/App.tsx");
+    const app = await read("../apps/web/src/application-shell.tsx");
     const manifest = await read("../apps/web/package.json");
     expect(resolveWorkspaceAccess("", ["reports.view"]).path).toBe("#dashboard");
     expect(app).not.toContain("Requests");

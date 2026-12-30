@@ -1,3 +1,4 @@
+import "../purchasing-translations";
 import { workspaceFetch, Queued, withQueue } from "../workspace-store";
 import { branchName, type BranchNames } from "../branch-name";
 import { PosSettingsDialog } from "./pos";

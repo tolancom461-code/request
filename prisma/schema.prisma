@@ -326,6 +326,23 @@ model ItemUnit {
   @@map("item_units")
 }
 
+// Serialize catalog writes so a cursor can never skip a later commit with a lower id.
+model CatalogRevision {
+  id       Int    @id
+  revision BigInt @default(0)
+
+  @@map("catalog_revision")
+}
+
+model CatalogChange {
+  revision  BigInt   @id
+  branchId  String?  @map("branch_id") @db.Char(36)
+  itemIds   Json?    @map("item_ids")
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@map("catalog_changes")
+}
+
 model BranchItem {
   id        String       @id @default(uuid()) @db.Char(36)
   branchId  String       @map("branch_id") @db.Char(36)

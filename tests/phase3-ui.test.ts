@@ -8,7 +8,7 @@ const read = (relative: string) => readFile(path.join(root, relative), "utf8");
 
 describe("Phase 3 administration UI contracts", () => {
   it("exposes permission-gated navigation for all six administrative surfaces", async () => {
-    const app = await read("apps/web/src/App.tsx");
+    const app = await read("apps/web/src/application-shell.tsx");
     expect(app).toContain("AdministrationWorkspace");
     const links = resolveWorkspaceAccess("", ["admin.manage"]).allowedRoutes.map(route => route.path);
     expect(links).toEqual(expect.arrayContaining(["#/admin/branches", "#/admin/suppliers", "#/admin/units", "#/admin/categories", "#/admin/users", "#/admin/roles"]));

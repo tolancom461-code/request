@@ -1,3 +1,4 @@
+import { recordCatalog } from "./catalog-changes.js";
 import { Injectable, Inject } from "@nestjs/common";
 import type { ImageJob, Prisma } from "@prisma/client";
 import { archiveLogo, imageHash, logoWebp } from "./image-archive.js";
@@ -102,7 +103,10 @@ export class ImageWorker {
       const bytes = Buffer.from(row.logoDataUrl.split(",")[1]!, "base64");
       const webp = await logoWebp(bytes);
       const logoDataUrl = "data:image/webp;base64," + webp.toString("base64");
-      return tx => tx.branchPosSettings.updateMany({where:{branchId,revision},data:{logoDataUrl}});
+      return async tx => {
+        const result = await tx.branchPosSettings.updateMany({where:{branchId,revision},data:{logoDataUrl}});
+        if (result.count) await recordCatalog(tx, [], branchId);
+      };
     }
     if (!uploadKey(source) || !source.startsWith("items/"+id+"/") || !["item","chef"].includes(kind))
       throw Error("Invalid image job");
@@ -113,8 +117,11 @@ export class ImageWorker {
     const key = await this.storage.convertUpload(source);
     if (key !== readyKey(source)) throw Error("Unexpected output key");
     // An operator may have replaced or removed this photo while conversion was running.
-    return tx => kind === "item"
-      ? tx.item.updateMany({where:{id,imageObjectKey:source},data:{imageObjectKey:key}})
-      : tx.chefPhoto.updateMany({where:{id,objectKey:source},data:{objectKey:key}});
+    return async tx => {
+      if (kind === "item") {
+        const result = await tx.item.updateMany({where:{id,imageObjectKey:source},data:{imageObjectKey:key}});
+        if (result.count) await recordCatalog(tx, [id]);
+      } else await tx.chefPhoto.updateMany({where:{id,objectKey:source},data:{objectKey:key}});
+    };
   }
 }

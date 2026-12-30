@@ -104,6 +104,21 @@ beforeAll(async () => {
 afterAll(async () => { await cleanup(); await app?.close(); await prisma.$disconnect(); });
 
 describe("Phase 5 branch requisition workflow", () => {
+  it("keeps offline cursors private to the authenticated employee and branch", async () => {
+    const get = (cookie: string, cursor = "") => request(app.getHttpServer())
+      .get(url("/requisition/offline")).set("Cookie", cookie).set("X-ROM-Catalog", cursor).expect(200);
+    const {body:{catalog}} = await get(ownerCookie);
+    expect(catalog.cursor).toMatch(/^[0-9a-f]{64}$/);
+    expect(catalog.items.map((row: {branchItemId:string})=>row.branchItemId)).toEqual([branchItemId]);
+    const unchanged = await get(ownerCookie,catalog.cursor);
+    expect(unchanged.body.delta).toEqual({from:catalog.cursor,removed:[],total:1});
+    expect(unchanged.body.catalog.items).toEqual([]);
+    const other = await get(otherCookie,catalog.cursor);
+    expect(other.body.delta).toBeUndefined();
+    expect(other.body.catalog.branch.id).toBe(otherBranchId);
+    expect(other.body.catalog.items).toEqual([]);
+  });
+
   it("TC-P5-01 enforces authentication, permission, branch scope, requestable catalog and supplier secrecy", async () => {
     expect((await request(app.getHttpServer()).get(url(`/requisition/branches/${branchId}/categories`))).status).toBe(401);
     expect((await request(app.getHttpServer()).get(url(`/requisition/branches/${branchId}/categories`)).set("Cookie", otherCookie)).status).toBe(403);

@@ -1,3 +1,4 @@
+import "../report-translations";
 import { current, workspaceFetch } from "../workspace-store";
 import { endSession, notifyApiAccess } from "../session-events";
 import { supplierDisplayCode } from "../request-display";

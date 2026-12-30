@@ -1,3 +1,5 @@
+import { addTranslations } from "./i18n";
+
 export const purchasingTranslations = {
   ar: {
     permission_purchase_prepare: "توزيع كميات الشراء على الموردين",
@@ -189,3 +191,5 @@ export const purchasingTranslations = {
     },
   },
 } as const;
+
+addTranslations(purchasingTranslations);

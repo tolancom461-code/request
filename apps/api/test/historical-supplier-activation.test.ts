@@ -112,6 +112,8 @@ function fixture(inventory = empty()) {
   const matches = (row: any, where: any) => Object.entries(where || {}).every(([key, value]: [string, any]) =>
     value && typeof value === "object" && "in" in value ? value.in.includes(row[key]) : row[key] === value);
   const tx = {
+    catalogRevision: { update: async () => ({revision:1n}) },
+    catalogChange: { create: async () => ({}) },
     itemSearchTerm: { createMany: async ({ data }: any) => ({ count: data.length }) },
     invoiceBuyerSettings: { findUniqueOrThrow: async () => ({ taxNumber: null, revision: 0 }) },
     supplierSearchTerm: { createMany: async ({ data }: any) => ({ count: data.length }) },

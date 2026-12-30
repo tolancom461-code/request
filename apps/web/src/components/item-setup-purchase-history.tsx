@@ -1,3 +1,5 @@
+import "../purchasing-translations";
+import "../setup-translations";
 import { DataGrid } from "./data-grid";
 import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";

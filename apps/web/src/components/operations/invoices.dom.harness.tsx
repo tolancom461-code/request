@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { InvoicePage, RuleInbox } from "./invoices";
+import { InvoicePage } from "./invoices";
+import { RuleInbox } from "./invoice-rules";
 import { workspaceFetch, cacheable } from "../../workspace-store";
 import i18n from "../../i18n";
 vi.mock("../../workspace-store", async original => ({

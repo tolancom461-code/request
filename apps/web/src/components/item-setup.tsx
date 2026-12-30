@@ -1,3 +1,4 @@
+import "../setup-translations";
 import { current, Queued, withQueue } from "../workspace-store";
 import { ProductPhoto } from "./catalog-image";
 import { encodePhoto, PhotoPicker } from "./photo-picker";

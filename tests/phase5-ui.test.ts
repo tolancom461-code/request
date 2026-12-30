@@ -7,7 +7,7 @@ const read = (path: string) => readFile(new URL(path, root), "utf8");
 
 describe("Phase 5 requisition UI contract", () => {
   it("registers the protected requisition route and navigation entry", async () => {
-    const app = await read("apps/web/src/App.tsx");
+    const app = await read("apps/web/src/application-shell.tsx");
     expect(app).toContain("RequisitionPage");
     expect(resolveWorkspaceAccess("", ["branch.read", "request.submit"]).path).toBe("#/requisitions");
     expect(resolveWorkspaceAccess("#/requisitions", ["request.submit"]).path).toBeUndefined();

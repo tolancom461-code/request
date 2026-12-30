@@ -12,6 +12,8 @@ const input = {
 };
 function fixture() {
   const tx = {
+    catalogRevision: { update: async () => ({revision:1n}) },
+    catalogChange: { create: async () => ({}) },
     itemSearchTerm: { deleteMany: vi.fn(), createMany: vi.fn() },
     $queryRaw: vi.fn().mockResolvedValue([{ id: "locked" }]),
     category: { findFirst: vi.fn().mockResolvedValue({ id: "category" }) },

@@ -1,8 +1,6 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { brand, brandTitle } from "./brand";
-import { purchasingTranslations } from "./purchasing-translations";
-import { historicalTranslations } from "./historical-translations";
 
 const phase6Translations = {
   ar: {
@@ -37,50 +35,20 @@ const phase8Translations = {
   ur: { notifications: "اطلاعات", notificationCenter: "اطلاعات مرکز", notificationUnread: "{{count}} غیر پڑھی", notificationAll: "سب", notificationUnreadOnly: "غیر پڑھی", notificationReadOnly: "پڑھی گئی", notificationFilter: "اطلاعات فلٹر", notificationRead: "پڑھی گئی", notificationUnreadLabel: "نئی", markAllRead: "سب کو پڑھا ہوا کریں", notificationEmpty: "کوئی اطلاع نہیں", notificationEmptyDescription: "آپ کے اکاؤنٹ کی ملکیت والی نئی عملی اطلاعات یہاں نظر آئیں گی۔", notificationOffline: "اطلاعات اپ ڈیٹ کرنے کے لیے کنکشن ضروری ہے۔", notificationLoadFailed: "اطلاعات لوڈ یا اپ ڈیٹ نہیں ہو سکیں۔", notificationPending: "ریکوزیشن جائزے کے لیے زیر التوا", notificationReturned: "ریکوزیشن واپس کی گئی", notificationRejected: "ریکوزیشن مسترد کی گئی", notificationApproved: "ریکوزیشن منظور", notificationWarehouseAvailable: "گودام ریکوزیشن دستیاب", notificationReady: "ریکوزیشن تیار", notificationDispatched: "ریکوزیشن روانہ", notificationCompleted: "ریکوزیشن مکمل", auditLog: "آڈٹ لاگ", auditFilters: "آڈٹ فلٹرز", auditLoading: "آڈٹ تاریخ لوڈ ہو رہی ہے…", auditLoadFailed: "آڈٹ تاریخ یا سرگرمی لوڈ نہیں ہو سکی۔", auditEmpty: "کوئی مطابق واقعہ نہیں", auditEmptyDescription: "مجاز آڈٹ واقعات دیکھنے کے لیے فلٹر یا تاریخ کی حد بدلیں۔", auditDetail: "تبدیلی کی تفصیل", auditReadOnly: "صرف پڑھنے کے لیے", auditOffline: "آڈٹ اور سرگرمی دیکھنے کے لیے کنکشن ضروری ہے۔", userActivity: "صارف سرگرمی", userActivityUserId: "صارف شناخت", occurredAt: "واقعے کا وقت", actor: "فاعل", entityType: "کی قسم", entityId: "کی شناخت", action: "عمل", before: "پہلے", after: "بعد" },
 } as const;
 
-const phase9Translations = {
+const navigationLabels = {
   ar: {
-    reports: "التقارير",
+    reports: "التقارير", historicalRecords: "السجلات التاريخية",
     automaticWarehouseHandoff: "تحويل تلقائي بعد الاعتماد",
-    report: {
-      quantities: "ملخص الكميات", allMovements: "كل الحركات",
-      quantityHelp: "حسب تاريخ كل حركة بتوقيت الرياض ووحدتها الأصلية. القائمة الصادرة خطة شراء. افصل المشتريات المستوردة والافتتاحية عن الإيصالات لتجنب تكرار الفاتورة. تصفية الحالة تخص الطلبات المرتبطة فقط.",
-      movement: { requested: "طلب الفرع", approved: "اعتماد المدير", issued: "قائمة صادرة", received: "شراء مسجّل", opening: "شراء افتتاحي", imported: "شراء مستورد", transfer: "تحويل للفرع" },
-      quantitySearch: "صنف أو مورد أو فرع أو مستند", byDocument: "عرض حسب المستند", quantityLimit: "للتصدير، قلّص الفترة أو استخدم البحث حتى تظهر 5,000 نتيجة أو أقل.",
-      quantityColumns: { movementDate: "تاريخ الحركة", movement: "نوع الحركة", branchLabel: "الفرع", sku: "الكود", itemName: "الصنف", quantity: "الكمية", unit: "الوحدة", supplierName: "المورد", documents: "عدد السجلات", documentNumber: "رقم المستند" },
-      requestedBase: "المطلوب وقت التقديم (وحدة الأساس)", purchasedBase: "المشترى فعليًا (وحدة الأساس)",
-      title: "لوحة التقارير التشغيلية", filters: "فلاتر الفترة والنطاق", from: "من", to: "إلى", allAuthorizedBranches: "كل الفروع المصرح بها", search: "بحث برقم الطلب أو الفرع أو المنشئ", reset: "إعادة ضبط", loading: "جارٍ تحميل التقرير…", loadFailed: "تعذر تحميل التقرير. تحقق من الفترة أو الصلاحية أو الاتصال ثم أعد المحاولة.", offline: "يلزم الاتصال لعرض التقارير أو تصديرها.", exportCsv: "تصدير CSV", exporting: "جارٍ تجهيز الملف…", exportDenied: "لا يسمح حسابك الحالي بتصدير هذا التقرير. راجع صلاحيات عرض التقارير وتصديرها ونطاق الفروع مع مدير النظام.", exportFailed: "تعذّر تنزيل التقرير. تحقق من الاتصال وأعد المحاولة.", tabs: "مساحات التقارير", dashboard: "اللوحة", requests: "الطلبات", branches: "الفروع", items: "الأصناف", suppliers: "الموردون وقت الطلب", "status-lifecycle": "الحالة والدورة", approvals: "أداء الاعتمادات", warehouse: "معالجة المستودع", submittedRequests: "الطلبات المقدمة", activeBaseQuantity: "إجمالي كمية الأساس النشطة", workflowQuantity: "كمية طلبات وليست مخزونًا", completionRate: "نسبة الإكمال", returnRate: "نسبة الإرجاع", rejectionRate: "نسبة الرفض", avgApproval: "متوسط دورة الاعتماد", avgWarehouse: "متوسط معالجة المستودع", avgEndToEnd: "متوسط الدورة الكاملة", minutes: "دقائق", currentStatus: "توزيع الحالة الحالي", count: "العدد", metricNote: "تستخدم النسب الطلبات المقدمة أولًا خلال الفترة؛ تستخدم المدد انتقالات سجل الحالة الصالحة فقط، وتظهر N/A عند غياب سلسلة زمنية مكتملة.", empty: "لا توجد بيانات مطابقة", emptyDescription: "عدّل الفترة أو الفلاتر ضمن نطاقك المصرح به، أو انتظر وصول بيانات تشغيلية حقيقية.",
-      unavailable: "غير متاح", funnel: { submitted: "طلبات مقدمة", approvedEvents: "أحداث الاعتماد", sentToWarehouseEvents: "أحداث التحويل للمستودع", completedEvents: "أحداث الإكمال" }, warehouseMetrics: { sentToWarehouse: "تحويل للمستودع", preparingEvents: "أحداث التحضير", readyEvents: "أحداث الجاهزية", dispatchedEvents: "أحداث الإرسال", completedEvents: "أحداث الإكمال" }, decision: { approved: "معتمد", returned: "معاد", rejected: "مرفوض", total: "الإجمالي", returnRate: "نسبة الإرجاع", rejectionRate: "نسبة الرفض" }, column: { requestNumber: "رقم الطلب", branch: "الفرع", creator: "المنشئ", currentStatus: "الحالة الحالية", submittedAt: "وقت التقديم", approvedAt: "وقت الاعتماد", warehouseAvailableAt: "إتاحة المستودع", completedAt: "وقت الإكمال", activeLineCount: "أسطر نشطة", excludedLineCount: "أسطر مستبعدة", activeBaseQuantity: "كمية أساس نشطة", requestCount: "عدد الطلبات", completedCount: "مكتملة", pendingCount: "معلقة", returnedCount: "معادة", rejectedCount: "مرفوضة", completionRate: "نسبة الإكمال", totalActiveBaseQuantity: "إجمالي كمية الأساس", totalBaseQuantity: "كمية الأساس", averageEndToEndCompletionMinutes: "متوسط دورة كاملة", item: "الصنف", requestedQuantityByUnit: "الكمية حسب الوحدة", associatedRequestCount: "طلبات مرتبطة", supplierSnapshot: "المورد وقت الطلب", currentStatusDistribution: "توزيع الحالة", transitionEventCounts: "أحداث الانتقال", approvalCycleEventCount: "أحداث الاعتماد", averageApprovalCycleMinutes: "متوسط الاعتماد", averageWarehouseProcessingMinutes: "متوسط المستودع", funnel: "قمع الدورة", decisionCounts: "قرارات", byManager: "حسب المدير", byBranch: "حسب الفرع", branches: "تفصيل الفروع", counts: "العدادات", suppliers: "تفصيل الموردين", items: "تفصيل الأصناف", averageWarehouseCycleMinutes: "متوسط دورة المستودع" },
-    },
   },
   en: {
-    reports: "Reports",
+    reports: "Reports", historicalRecords: "Historical records",
     automaticWarehouseHandoff: "Automatic transfer after approval",
-    report: {
-      quantities: "Quantity summary", allMovements: "All movements",
-      quantityHelp: "Each event uses its Riyadh date and original unit. Issued lists are plans. Imported, opening and recorded purchases may overlap. Status filters only include linked requests.",
-      movement: { requested: "Branch request", approved: "Manager approval", issued: "Issued list", received: "Recorded purchase", opening: "Opening purchase", imported: "Imported purchase", transfer: "Branch transfer" },
-      quantitySearch: "Item, supplier, branch or reference", byDocument: "Show by document", quantityLimit: "Narrow the date range or search to export at most 5,000 rows.",
-      quantityColumns: { movementDate: "Movement date", movement: "Movement", branchLabel: "Branch", sku: "Code", itemName: "Item", quantity: "Quantity", unit: "Unit", supplierName: "Supplier", documents: "Records", documentNumber: "Reference" },
-      requestedBase: "Requested at submission (base units)", purchasedBase: "Purchased (base units)",
-      title: "Operational reporting", filters: "Period and scope filters", from: "From", to: "To", allAuthorizedBranches: "All authorized branches", search: "Search request number, branch, or creator", reset: "Reset", loading: "Loading report…", loadFailed: "The report could not be loaded. Check the period, permission, or connection and retry.", offline: "Connect to view or export reports.", exportCsv: "Export CSV", exporting: "Preparing file…", exportDenied: "Your current account cannot export this report. Ask your administrator to check report viewing, export and branch access.", exportFailed: "Could not download the report. Check your connection and try again.", tabs: "Report surfaces", dashboard: "Dashboard", requests: "Requests", branches: "Branches", items: "Items", suppliers: "Suppliers at submission", "status-lifecycle": "Status & lifecycle", approvals: "Approval performance", warehouse: "Warehouse processing", submittedRequests: "Submitted requests", activeBaseQuantity: "Active base quantity", workflowQuantity: "Workflow request quantity, not inventory", completionRate: "Completion rate", returnRate: "Return rate", rejectionRate: "Rejection rate", avgApproval: "Average approval cycle", avgWarehouse: "Average warehouse processing", avgEndToEnd: "Average end-to-end cycle", minutes: "minutes", currentStatus: "Current status distribution", count: "Count", metricNote: "Percentages use first-submitted requests in the period as their denominator. Durations use only valid status-history transitions; N/A appears where a complete sequence does not exist.", empty: "No matching data", emptyDescription: "Adjust the period or filters in your authorized scope, or wait for real operational data.",
-      unavailable: "Unavailable", funnel: { submitted: "Submitted requests", approvedEvents: "Approval events", sentToWarehouseEvents: "Warehouse handoff events", completedEvents: "Completion events" }, warehouseMetrics: { sentToWarehouse: "Warehouse handoffs", preparingEvents: "Preparation events", readyEvents: "Ready events", dispatchedEvents: "Dispatch events", completedEvents: "Completion events" }, decision: { approved: "Approved", returned: "Returned", rejected: "Rejected", total: "Total", returnRate: "Return rate", rejectionRate: "Rejection rate" }, column: { requestNumber: "Request number", branch: "Branch", creator: "Creator", currentStatus: "Current status", submittedAt: "Submitted", approvedAt: "Approved", warehouseAvailableAt: "Warehouse available", completedAt: "Completed", activeLineCount: "Active lines", excludedLineCount: "Excluded lines", activeBaseQuantity: "Active base quantity", requestCount: "Requests", completedCount: "Completed", pendingCount: "Pending", returnedCount: "Returned", rejectedCount: "Rejected", completionRate: "Completion rate", totalActiveBaseQuantity: "Total base quantity", totalBaseQuantity: "Base quantity", averageEndToEndCompletionMinutes: "Average end-to-end", item: "Item", requestedQuantityByUnit: "Quantity by unit", associatedRequestCount: "Associated requests", supplierSnapshot: "Supplier at submission", currentStatusDistribution: "Status distribution", transitionEventCounts: "Transition events", approvalCycleEventCount: "Approval events", averageApprovalCycleMinutes: "Average approval", averageWarehouseProcessingMinutes: "Average warehouse", funnel: "Lifecycle funnel", decisionCounts: "Decisions", byManager: "By manager", byBranch: "By branch", branches: "Branch breakdown", counts: "Counts", suppliers: "Supplier breakdown", items: "Item breakdown", averageWarehouseCycleMinutes: "Average warehouse cycle" },
-    },
   },
   ur: {
-    reports: "رپورٹس",
+    reports: "رپورٹس", historicalRecords: "تاریخی ریکارڈ",
     automaticWarehouseHandoff: "منظوری کے بعد خودکار منتقلی",
-    report: {
-      quantities: "مقدار کا خلاصہ", allMovements: "تمام حرکات",
-      quantityHelp: "ہر اندراج کی اصل اکائی اور ریاض کی تاریخ استعمال ہوتی ہے۔ جاری فہرست خریداری کا منصوبہ ہے۔ درآمدی، ابتدائی اور درج شدہ خریداری میں تکرار ہو سکتی ہے۔ حالت کا فلٹر صرف منسلک درخواستوں کے لیے ہے۔",
-      movement: { requested: "برانچ کی درخواست", approved: "منیجر کی منظوری", issued: "جاری فہرست", received: "درج شدہ خریداری", opening: "ابتدائی خریداری", imported: "درآمد شدہ خریداری", transfer: "برانچ منتقلی" },
-      quantitySearch: "آئٹم، سپلائر، برانچ یا حوالہ", byDocument: "دستاویز کے مطابق", quantityLimit: "برآمد کے لیے زیادہ سے زیادہ 5,000 قطاریں منتخب کریں۔",
-      quantityColumns: { movementDate: "تاریخ", movement: "قسم", branchLabel: "برانچ", sku: "کوڈ", itemName: "آئٹم", quantity: "مقدار", unit: "اکائی", supplierName: "سپلائر", documents: "ریکارڈ", documentNumber: "حوالہ" },
-      requestedBase: "درخواست کی مقدار (بنیادی اکائی)", purchasedBase: "خریدی گئی مقدار (بنیادی اکائی)",
-      title: "عملی رپورٹنگ", filters: "مدت اور اسکوپ فلٹرز", from: "سے", to: "تک", allAuthorizedBranches: "تمام مجاز برانچز", search: "ریکوزیشن نمبر، برانچ یا بنانے والے سے تلاش", reset: "ری سیٹ", loading: "رپورٹ لوڈ ہو رہی ہے…", loadFailed: "رپورٹ لوڈ نہیں ہو سکی۔ مدت، اجازت یا کنکشن چیک کر کے دوبارہ کوشش کریں۔", offline: "رپورٹ دیکھنے یا برآمد کرنے کے لیے کنکشن ضروری ہے۔", exportCsv: "CSV برآمد", exporting: "فائل تیار ہو رہی ہے…", exportDenied: "آپ کے موجودہ اکاؤنٹ کو یہ رپورٹ برآمد کرنے کی اجازت نہیں ہے۔ منتظم سے رپورٹ دیکھنے، برآمد کرنے اور برانچ تک رسائی کی تصدیق کروائیں۔", exportFailed: "رپورٹ ڈاؤن لوڈ نہیں ہو سکی۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔", tabs: "رپورٹ سطحیں", dashboard: "ڈیش بورڈ", requests: "ریکوزیشنز", branches: "برانچز", items: "آئٹمز", suppliers: "درخواست کے وقت سپلائرز", "status-lifecycle": "حالت اور lifecycle", approvals: "منظوری کارکردگی", warehouse: "گودام پراسیسنگ", submittedRequests: "جمع شدہ ریکوزیشنز", activeBaseQuantity: "فعال بنیادی مقدار", workflowQuantity: "workflow ریکوزیشن مقدار، انوینٹری نہیں", completionRate: "تکمیل شرح", returnRate: "واپسی شرح", rejectionRate: "مسترد شرح", avgApproval: "اوسط منظوری چکر", avgWarehouse: "اوسط گودام پراسیسنگ", avgEndToEnd: "اوسط مکمل چکر", minutes: "منٹ", currentStatus: "موجودہ حالت تقسیم", count: "تعداد", metricNote: "فیصد مدت میں پہلے جمع شدہ ریکوزیشنز کو denominator بناتے ہیں۔ مدت صرف درست status-history transitions سے بنتی ہے؛ مکمل سلسلہ نہ ہو تو N/A دکھایا جاتا ہے۔", empty: "کوئی مطابق ڈیٹا نہیں", emptyDescription: "اپنے مجاز اسکوپ میں مدت یا فلٹر تبدیل کریں، یا حقیقی عملی ڈیٹا کا انتظار کریں۔",
-      unavailable: "دستیاب نہیں", funnel: { submitted: "جمع شدہ ریکوزیشنز", approvedEvents: "منظوری واقعات", sentToWarehouseEvents: "گودام منتقلی واقعات", completedEvents: "تکمیل واقعات" }, warehouseMetrics: { sentToWarehouse: "گودام منتقلی", preparingEvents: "تیاری واقعات", readyEvents: "تیار واقعات", dispatchedEvents: "ارسال واقعات", completedEvents: "تکمیل واقعات" }, decision: { approved: "منظور", returned: "واپس", rejected: "مسترد", total: "کل", returnRate: "واپسی شرح", rejectionRate: "مسترد شرح" }, column: { requestNumber: "ریکوزیشن نمبر", branch: "برانچ", creator: "بنانے والا", currentStatus: "موجودہ حالت", submittedAt: "جمع", approvedAt: "منظور", warehouseAvailableAt: "گودام دستیاب", completedAt: "مکمل", activeLineCount: "فعال لائنیں", excludedLineCount: "خارج لائنیں", activeBaseQuantity: "فعال بنیادی مقدار", requestCount: "ریکوزیشنز", completedCount: "مکمل", pendingCount: "زیر التوا", returnedCount: "واپس", rejectedCount: "مسترد", completionRate: "تکمیل شرح", totalActiveBaseQuantity: "کل بنیادی مقدار", totalBaseQuantity: "بنیادی مقدار", averageEndToEndCompletionMinutes: "اوسط مکمل چکر", item: "آئٹم", requestedQuantityByUnit: "اکائی کے مطابق مقدار", associatedRequestCount: "وابستہ ریکوزیشنز", supplierSnapshot: "درخواست کے وقت سپلائر", currentStatusDistribution: "حالت تقسیم", transitionEventCounts: "transition events", approvalCycleEventCount: "منظوری events", averageApprovalCycleMinutes: "اوسط منظوری", averageWarehouseProcessingMinutes: "اوسط گودام", funnel: "lifecycle funnel", decisionCounts: "فیصلے", byManager: "مینیجر کے لحاظ سے", byBranch: "برانچ کے لحاظ سے", branches: "برانچ تفصیل", counts: "تعداد", suppliers: "سپلائر تفصیل", items: "آئٹم تفصیل", averageWarehouseCycleMinutes: "اوسط گودام چکر" },
-    },
   },
-} as const;
+};
 
 const resources = {
   ar: {
@@ -337,88 +305,8 @@ const resources = {
   },
 };
 
-const setupTranslations = {
-  ar: { setup: {
-    title: "تهيئة الأصناف والمطاعم",
-    restaurants: "المطاعم", itemDetails: "بيانات الأصناف", itemSupplier: "موردو الصنف", restaurantItems: "تخصيص أصناف المطعم",
-    supplierNeeded: "حدد المورد الافتراضي", chooseItem: "اختر الصنف", linkSupplier: "ربط الموردين", nextSupplier: "التالي: ربط الموردين", nextRestaurants: "التالي: تخصيص أصناف المطعم",
-    supplierNotice: "يظهر المورد الافتراضي أولًا للمستودع. يمكن للمستودع اختيار مورد بديل أو توزيع الكمية على أكثر من مورد مرتبط بالصنف.",
-    linkedSuppliers: "الموردون المرتبطون", defaultSupplier: "المورد الافتراضي", saveSupplier: "حفظ موردي الصنف", supplierSaved: "تم حفظ موردي الصنف.",
-    restaurant: "المطعم", chooseRestaurant: "اختر المطعم",
-    selectedCount: "الأصناف المحددة: {{count}}", unsaved: "تغييرات لم تحفظ", selectVisible: "تحديد الأصناف المعروضة", noReadyItems: "لا توجد أصناف جاهزة مطابقة. احفظ بيانات الأصناف وحدد مورديها أولًا.",
-    existingItemNotice: "ارتباط سابق يحتاج مراجعة التهيئة", saveRestaurant: "حفظ أصناف المطعم", restaurantSaved: "تم حفظ أصناف المطعم.",
-    saveItem: "حفظ الصنف", itemSaved: "تم حفظ الصنف ووحدته. يمكنك الآن ربط مورديه.", extraUnits: "وحدات إضافية ومعاملات التحويل",
-    purchaseHistory: "سجل مشتريات الصنف", purchaseHistoryFailed: "تعذر تحميل سجل المشتريات.", noPurchaseHistory: "لا توجد عمليات شراء مسجلة.",
-    purchaseCostComparison: "مقارنة تكاليف الشراء", costPerBaseUnit: "التكلفة لكل وحدة أساسية ({{unit}})", lastPurchaseCost: "تكلفة آخر شراء", averagePurchaseCost: "متوسط التكلفة المرجّح بالكمية",
-    purchaseDate: "تاريخ الشراء", historySupplier: "تصفية السجل حسب المورد", allHistorySuppliers: "كل الموردين", actualUnitCost: "تكلفة الوحدة عند الشراء", invoiceReference: "مرجع الفاتورة",
-    purchaseSource: "مصدر العملية", sourceOpening: "سجل افتتاحي", sourceWarehouse: "شراء المستودع", sourceHistorical: "فاتورة شراء مستوردة",
-    historyFrom: "من تاريخ", historyTo: "إلى تاريخ", historyInvalidRange: "اختر تاريخين صحيحين، على أن يسبق تاريخ البداية تاريخ النهاية أو يساويه.", selectedHistorySupplier: "المورد المحدد",
-    historyDocumentNumber: "رقم المستند", historyOpenDocument: "فتح المستند", historyReference: "المرجع: {{reference}}", historySourceRow: "صف المصدر {{row}}",
-    historyTax: "ضريبة البند", historyTaxMissing: "غير مسجلة", historyPurchaseCount: "مرات الشراء", historicalPriceSummary: "ملخص أسعار الفواتير المستوردة",
-    historicalPriceBasis: "تعرض الأسعار حسب وحدة الشراء ووصف الضريبة المسجلين. تُحسب كل وحدة وأساس ضريبة على حدة.",
-    operationalPriceSummary: "أسعار السجل الافتتاحي وشراء المستودع · كل الفترات", historyPricedCount: "منها {{count}} بسعر مسجل",
-    openingPurchases: "إدخال سجل افتتاحي", openingInstructions: "سجّل عمليات الشراء السابقة لهذا الصنف بتاريخها وكمياتها وتكلفة الوحدة الفعلية بالريال قبل الضريبة.",
-    openingRow: "عملية شراء {{row}}", openingAddRow: "إضافة عملية", openingRemoveRow: "حذف العملية", openingUnitCost: "تكلفة الوحدة (ر.س)",
-    openingSave: "حفظ السجل الافتتاحي", openingSaved: "تم حفظ السجل الافتتاحي.", openingFailed: "تعذر حفظ السجل الافتتاحي. راجع البيانات وحاول مرة أخرى.",
-    openingInvalid: "راجع المورد والوحدة والتاريخ والكمية والتكلفة ومرجع الفاتورة في العملية رقم {{row}}.", openingUncertain: "تعذر تأكيد الحفظ. أعد المحاولة بالبيانات نفسها لتأكيد تسجيل العمليات.",
-    openingPaste: "لصق من Excel", openingPasteHelp: "انسخ الأعمدة بالترتيب التالي. رمز المورد، رمز الوحدة، تاريخ الشراء (YYYY-MM-DD)، الكمية، تكلفة الوحدة، مرجع الفاتورة (اختياري). ابدأ بأول عملية شراء.",
-    openingPasteAdd: "إضافة الصفوف للمراجعة", openingPasteInvalid: "راجع ترتيب الأعمدة ورمزي المورد والوحدة في الصف الملصق رقم {{row}}.", openingLimit: "يمكن حفظ ما يصل إلى {{count}} عملية في كل دفعة.",
-  } },
-  en: { setup: {
-    title: "Item and restaurant setup",
-    restaurants: "Restaurants", itemDetails: "Item details", itemSupplier: "Item suppliers", restaurantItems: "Restaurant items",
-    supplierNeeded: "Choose a default supplier", chooseItem: "Choose an item", linkSupplier: "Link suppliers", nextSupplier: "Next: item suppliers", nextRestaurants: "Next: restaurant items",
-    supplierNotice: "The warehouse sees the default supplier first and can choose an alternative or split the quantity across linked suppliers.",
-    linkedSuppliers: "Linked suppliers", defaultSupplier: "Default supplier", saveSupplier: "Save item suppliers", supplierSaved: "Item suppliers saved.",
-    restaurant: "Restaurant", chooseRestaurant: "Choose a restaurant",
-    selectedCount: "Selected items: {{count}}", unsaved: "Unsaved changes", selectVisible: "Select visible items", noReadyItems: "No matching configured items. Save item details and choose suppliers first.",
-    existingItemNotice: "Existing assignment needs a setup review", saveRestaurant: "Save restaurant items", restaurantSaved: "Restaurant items saved.",
-    saveItem: "Save item", itemSaved: "Item and unit saved. You can now link its suppliers.", extraUnits: "Additional units and conversion factors",
-    purchaseHistory: "Item purchase history", purchaseHistoryFailed: "Could not load purchase history.", noPurchaseHistory: "No purchases recorded.",
-    purchaseCostComparison: "Purchase cost comparison", costPerBaseUnit: "Cost per base unit ({{unit}})", lastPurchaseCost: "Last purchase cost", averagePurchaseCost: "Quantity-weighted average cost",
-    purchaseDate: "Purchase date", historySupplier: "Filter history by supplier", allHistorySuppliers: "All suppliers", actualUnitCost: "Actual unit cost", invoiceReference: "Invoice reference",
-    purchaseSource: "Source", sourceOpening: "Opening history", sourceWarehouse: "Warehouse purchase", sourceHistorical: "Imported purchase invoice",
-    historyFrom: "From date", historyTo: "To date", historyInvalidRange: "Choose valid dates with the start date on or before the end date.", selectedHistorySupplier: "Selected supplier",
-    historyDocumentNumber: "Document number", historyOpenDocument: "Open document", historyReference: "Reference: {{reference}}", historySourceRow: "Source row {{row}}",
-    historyTax: "Line tax", historyTaxMissing: "Not recorded", historyPurchaseCount: "Purchases", historicalPriceSummary: "Imported invoice price summary",
-    historicalPriceBasis: "Prices use the recorded purchase unit and tax description. Each unit and tax basis is calculated separately.",
-    operationalPriceSummary: "Opening and warehouse purchase prices · All dates", historyPricedCount: "{{count}} with a recorded price",
-    openingPurchases: "Enter opening purchases", openingInstructions: "Enter past purchases for this item with their original date, quantity, and unit cost in SAR before tax.",
-    openingRow: "Purchase {{row}}", openingAddRow: "Add purchase", openingRemoveRow: "Remove purchase", openingUnitCost: "Unit cost (SAR)",
-    openingSave: "Save opening purchases", openingSaved: "Opening purchases saved.", openingFailed: "Could not save the opening purchases. Check the details and try again.",
-    openingInvalid: "Check the supplier, unit, date, quantity, cost and invoice reference in purchase {{row}}.", openingUncertain: "The save could not be confirmed. Retry with the same details to verify the purchases.",
-    openingPaste: "Paste from Excel", openingPasteHelp: "Copy these columns in order. Supplier code, unit code, purchase date (YYYY-MM-DD), quantity, unit cost, and invoice reference (optional). Start with the first purchase.",
-    openingPasteAdd: "Add rows for review", openingPasteInvalid: "Check the column order, supplier code, and unit code in pasted row {{row}}.", openingLimit: "Save up to {{count}} purchases in each batch.",
-  } },
-  ur: { setup: {
-    title: "آئٹم اور ریسٹورنٹ کی ترتیب",
-    restaurants: "ریسٹورنٹس", itemDetails: "آئٹم کی تفصیل", itemSupplier: "آئٹم کے سپلائرز", restaurantItems: "ریسٹورنٹ کے آئٹمز",
-    supplierNeeded: "طے شدہ سپلائر منتخب کریں", chooseItem: "آئٹم منتخب کریں", linkSupplier: "سپلائرز منسلک کریں", nextSupplier: "اگلا: سپلائرز", nextRestaurants: "اگلا: ریسٹورنٹ کے آئٹمز",
-    supplierNotice: "گودام کو پہلے طے شدہ سپلائر دکھائی دیتا ہے۔ وہ دوسرا سپلائر منتخب کر سکتا ہے یا مقدار کو مختلف سپلائرز میں تقسیم کر سکتا ہے۔",
-    linkedSuppliers: "منسلک سپلائرز", defaultSupplier: "طے شدہ سپلائر", saveSupplier: "آئٹم کے سپلائرز محفوظ کریں", supplierSaved: "آئٹم کے سپلائرز محفوظ ہو گئے۔",
-    restaurant: "ریسٹورنٹ", chooseRestaurant: "ریسٹورنٹ منتخب کریں",
-    selectedCount: "منتخب آئٹمز: {{count}}", unsaved: "غیر محفوظ تبدیلیاں", selectVisible: "نظر آنے والے آئٹمز منتخب کریں", noReadyItems: "مکمل آئٹمز موجود نہیں۔ پہلے تفصیل اور سپلائر محفوظ کریں۔",
-    existingItemNotice: "موجودہ تفویض کی ترتیب کا جائزہ لیں", saveRestaurant: "ریسٹورنٹ کے آئٹمز محفوظ کریں", restaurantSaved: "ریسٹورنٹ کے آئٹمز محفوظ ہو گئے۔",
-    saveItem: "آئٹم محفوظ کریں", itemSaved: "آئٹم اور اکائی محفوظ ہو گئے۔ اب سپلائرز منسلک کریں۔", extraUnits: "اضافی اکائیاں اور تبدیلی عوامل",
-    purchaseHistory: "آئٹم کی خریداری کا ریکارڈ", purchaseHistoryFailed: "خریداری کا ریکارڈ لوڈ نہیں ہو سکا۔", noPurchaseHistory: "کوئی خریداری درج نہیں۔",
-    purchaseCostComparison: "خریداری کی لاگت کا موازنہ", costPerBaseUnit: "فی بنیادی اکائی لاگت ({{unit}})", lastPurchaseCost: "آخری خریداری کی لاگت", averagePurchaseCost: "مقدار کے لحاظ سے وزنی اوسط لاگت",
-    purchaseDate: "خریداری کی تاریخ", historySupplier: "ریکارڈ میں سپلائر منتخب کریں", allHistorySuppliers: "تمام سپلائرز", actualUnitCost: "اصل فی اکائی لاگت", invoiceReference: "انوائس حوالہ",
-    purchaseSource: "ماخذ", sourceOpening: "ابتدائی ریکارڈ", sourceWarehouse: "گودام کی خریداری", sourceHistorical: "درآمد شدہ خریداری کی رسید",
-    historyFrom: "تاریخ سے", historyTo: "تاریخ تک", historyInvalidRange: "درست تاریخیں منتخب کریں؛ ابتدا کی تاریخ اختتام سے پہلے یا اسی دن ہو۔", selectedHistorySupplier: "منتخب سپلائر",
-    historyDocumentNumber: "دستاویز نمبر", historyOpenDocument: "دستاویز کھولیں", historyReference: "حوالہ: {{reference}}", historySourceRow: "اصل صف {{row}}",
-    historyTax: "سطری ٹیکس", historyTaxMissing: "درج نہیں", historyPurchaseCount: "خریداری کی تعداد", historicalPriceSummary: "درآمد شدہ رسیدوں کی قیمتوں کا خلاصہ",
-    historicalPriceBasis: "قیمتیں خریداری کی درج شدہ اکائی اور ٹیکس کی تفصیل کے مطابق ہیں۔ ہر اکائی اور ٹیکس کی بنیاد الگ حساب کی جاتی ہے۔",
-    operationalPriceSummary: "ابتدائی اور گودام کی خریداری کی قیمتیں · تمام تاریخیں", historyPricedCount: "{{count}} کی قیمت درج ہے",
-    openingPurchases: "ابتدائی خریداری درج کریں", openingInstructions: "اس آئٹم کی پچھلی خریداری کی اصل تاریخ، مقدار اور فی اکائی لاگت ٹیکس سے پہلے سعودی ریال میں درج کریں۔",
-    openingRow: "خریداری {{row}}", openingAddRow: "خریداری شامل کریں", openingRemoveRow: "خریداری ہٹائیں", openingUnitCost: "فی اکائی لاگت (سعودی ریال)",
-    openingSave: "ابتدائی خریداری محفوظ کریں", openingSaved: "ابتدائی خریداری محفوظ ہو گئی۔", openingFailed: "ابتدائی خریداری محفوظ نہیں ہو سکی۔ تفصیلات دیکھ کر دوبارہ کوشش کریں۔",
-    openingInvalid: "خریداری {{row}} کے سپلائر، اکائی، تاریخ، مقدار، لاگت اور انوائس کے حوالے کو دیکھیں۔", openingUncertain: "محفوظ ہونے کی تصدیق نہیں ہو سکی۔ اسی تفصیل سے دوبارہ کوشش کر کے خریداری کی تصدیق کریں۔",
-    openingPaste: "Excel سے پیسٹ کریں", openingPasteHelp: "ترتیب سے سپلائر کوڈ، اکائی کوڈ، تاریخ (YYYY-MM-DD)، مقدار، فی اکائی لاگت اور اختیاری انوائس حوالہ کاپی کریں۔ پہلی خریداری سے شروع کریں۔",
-    openingPasteAdd: "جائزے کے لیے قطاریں شامل کریں", openingPasteInvalid: "پیسٹ کی ہوئی قطار {{row}} میں کالموں کی ترتیب، سپلائر کوڈ اور اکائی کوڈ دیکھیں۔", openingLimit: "ہر بار {{count}} تک خریداری محفوظ کی جا سکتی ہیں۔",
-  } },
-};
-for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, phase6Translations[locale], phase7Translations[locale], phase8Translations[locale], phase9Translations[locale], setupTranslations[locale]);
-for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, purchasingTranslations[locale]);
+
+for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, phase6Translations[locale], phase7Translations[locale], phase8Translations[locale], navigationLabels[locale]);
 
 const numberingTranslations = {
   ar: { numberingCenter: "مركز الترقيم", numberingDescription: "ترقيم تلقائي مستقل لكل نوع مستند وسنة. يبدأ التسلسل من 0001 عند بداية السنة بتوقيت الرياض، ويستمر بعد 9999. الأرقام المحفوظة لا تتغير.", numberingYear: "السنة الحالية: {{year}}", numberingType: "نوع المستند", numberingPrefix: "البادئة", numberingLast: "آخر رقم صادر هذه السنة", numberingNotStarted: "لم يبدأ بعد", numberingLoadFailed: "تعذر تحميل بيانات الترقيم.", numberingTypes: { invoice: "فاتورة شراء", requisition: "طلب احتياج", purchase: "كشف شراء" } },
@@ -426,7 +314,6 @@ const numberingTranslations = {
   ur: { numberingCenter: "نمبرنگ مرکز", numberingDescription: "ہر دستاویز کی الگ سالانہ ترتیب ریاض کے وقت کے مطابق 0001 سے شروع ہوتی ہے اور 9999 کے بعد جاری رہتی ہے۔ محفوظ نمبر تبدیل نہیں ہوتے۔", numberingYear: "موجودہ سال: {{year}}", numberingType: "دستاویز کی قسم", numberingPrefix: "سابقہ", numberingLast: "اس سال کا آخری نمبر", numberingNotStarted: "ابھی شروع نہیں ہوا", numberingLoadFailed: "نمبرنگ کی معلومات لوڈ نہیں ہو سکیں۔", numberingTypes: { invoice: "خریداری کی انوائس", requisition: "ریکوزیشن", purchase: "خریداری کی فہرست" } },
 };
 for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, numberingTranslations[locale]);
-for (const locale of ["ar", "en", "ur"] as const) Object.assign(resources[locale].translation, historicalTranslations[locale]);
 
 const posTranslations = {
   ar: {
@@ -715,5 +602,10 @@ void i18n.use(initReactI18next).init({
   fallbackLng: "en",
   interpolation: { escapeValue: false },
 });
+
+// Register all three languages as each screen loads, before its first render.
+export function addTranslations(bundle: Record<"ar" | "en" | "ur", object>) {
+  for (const locale of ["ar","en","ur"] as const) i18n.addResourceBundle(locale,"translation",bundle[locale]);
+}
 
 export default i18n;

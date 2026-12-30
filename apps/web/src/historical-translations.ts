@@ -1,5 +1,7 @@
+import { addTranslations } from "./i18n";
+
 export const historicalTranslations = {
-  ar: { historicalRecords: "السجلات التاريخية", h: {
+  ar: { h: {
     importManagement: "استيراد الملفات",
     searchItem: "بحث باسم الصنف أو كوده", searchSupplier: "بحث باسم المورد أو كوده", searchBranch: "بحث باسم الفرع أو كوده",
     apply: "تطبيق", clearFilters: "مسح التصفية", results: "عدد النتائج: {{count}}", viewRecord: "عرض السجل", backToList: "العودة للقائمة", registerTitle: "سجل {{name}}",
@@ -22,7 +24,7 @@ export const historicalTranslations = {
     sourceRow: "صف المصدر", number: "رقم المستند", date: "التاريخ", name: "الاسم", code: "كود المصدر", party: "المورد أو الفرع", quantity: "الكمية", unitCost: "تكلفة الوحدة", totalCost: "إجمالي التكلفة", sourceUnit: "الوحدة", issues: "ملاحظات المصدر", state: "حالة الإدخال", sourceState: "حالة المستند", all: "الكل",
     search: "بحث بالاسم أو الكود", searchDocuments: "بحث برقم المستند أو الطرف", from: "من تاريخ", to: "إلى تاريخ", open: "عرض المستندات", clearEntity: "عرض جميع الأطراف", selectBatch: "عرض الدفعة", source: "المصدر", sourceLink: "فتح المستند في ديجيترا", close: "إغلاق", tax: "ضريبة البند", reference: "المرجع", sourceFile: "الملف والورقة", created: "تاريخ الرفع", noData: "لا توجد بيانات مطابقة", retry: "إعادة المحاولة", refresh: "تحديث", failed: "تعذر تحميل البيانات أو إتمام العملية.", offline: "تتطلب السجلات التاريخية اتصالًا بالخادم.", documentCount: "المستندات {{count}}", lineCount: "البنود {{count}}", batchCount: "الدفعات {{count}}", warning: "تُعرض القيم والوحدات كما وردت في المصدر. تظهر ملاحظات المطابقة بجانب البنود.", detail: "تفاصيل المستند", raw: "بيانات صف المصدر", noNumber: "رقم المستند مفقود", original: "القيمة المصدرية", sourceRows: "صفوف المصدر", noProgress: "توقف الإدخال دون تقدم. حدّث الدفعة ثم أعد المحاولة.",
   } },
-  en: { historicalRecords: "Historical records", h: {
+  en: { h: {
     importManagement: "Import files",
     searchItem: "Search item name or code", searchSupplier: "Search supplier name or code", searchBranch: "Search branch name or code",
     apply: "Apply", clearFilters: "Clear filters", results: "Results: {{count}}", viewRecord: "View record", backToList: "Back to list", registerTitle: "Record: {{name}}",
@@ -45,7 +47,7 @@ export const historicalTranslations = {
     sourceRow: "Source row", number: "Document number", date: "Date", name: "Name", code: "Source code", party: "Supplier or branch", quantity: "Quantity", unitCost: "Unit cost", totalCost: "Total cost", sourceUnit: "Unit", issues: "Source notes", state: "Import status", sourceState: "Document status", all: "All",
     search: "Search name or code", searchDocuments: "Search document number or party", from: "From date", to: "To date", open: "View documents", clearEntity: "Show all entities", selectBatch: "View batch", source: "Source", sourceLink: "Open document in Digetra", close: "Close", tax: "Line tax", reference: "Reference", sourceFile: "File and sheet", created: "Uploaded at", noData: "No matching data", retry: "Retry", refresh: "Refresh", failed: "Data could not be loaded or the operation completed.", offline: "Historical records require server connectivity.", documentCount: "Documents {{count}}", lineCount: "Lines {{count}}", batchCount: "Batches {{count}}", warning: "Values and units are displayed as recorded in the source. Matching notes appear beside the lines.", detail: "Document details", raw: "Source row data", noNumber: "Missing document number", original: "Source value", sourceRows: "Source rows", noProgress: "The import stopped without progress. Refresh the batch and retry.",
   } },
-  ur: { historicalRecords: "تاریخی ریکارڈ", h: {
+  ur: { h: {
     importManagement: "فائل درآمد",
     searchItem: "آئٹم کا نام یا کوڈ تلاش کریں", searchSupplier: "سپلائر کا نام یا کوڈ تلاش کریں", searchBranch: "شاخ کا نام یا کوڈ تلاش کریں",
     apply: "لاگو کریں", clearFilters: "فلٹر صاف کریں", results: "نتائج: {{count}}", viewRecord: "ریکارڈ دیکھیں", backToList: "فہرست پر واپس", registerTitle: "ریکارڈ: {{name}}",
@@ -69,3 +71,5 @@ export const historicalTranslations = {
     search: "نام یا کوڈ تلاش کریں", searchDocuments: "دستاویز نمبر یا فریق تلاش کریں", from: "تاریخ سے", to: "تاریخ تک", open: "دستاویزات دیکھیں", clearEntity: "تمام فریق دکھائیں", selectBatch: "بیچ دیکھیں", source: "ماخذ", sourceLink: "دیجیترا میں دستاویز کھولیں", close: "بند کریں", tax: "سطری ٹیکس", reference: "حوالہ", sourceFile: "فائل اور شیٹ", created: "اپ لوڈ کی تاریخ", noData: "کوئی مطابق ڈیٹا نہیں", retry: "دوبارہ کوشش", refresh: "تازہ کریں", failed: "ڈیٹا لوڈ یا کارروائی مکمل نہیں ہو سکی۔", offline: "تاریخی ریکارڈ کے لیے سرور سے رابطہ درکار ہے۔", documentCount: "دستاویزات {{count}}", lineCount: "سطریں {{count}}", batchCount: "بیچ {{count}}", warning: "قدریں اور اکائیاں اصل ماخذ کے مطابق دکھائی گئی ہیں۔ مطابقت کے نوٹس سطروں کے ساتھ ہیں۔", detail: "دستاویز کی تفصیل", raw: "اصل صف کا ڈیٹا", noNumber: "دستاویز نمبر موجود نہیں", original: "اصل قدر", sourceRows: "اصل صفیں", noProgress: "درآمد بغیر پیش رفت رک گئی۔ بیچ تازہ کر کے دوبارہ کوشش کریں۔",
   } },
 };
+
+addTranslations(historicalTranslations);

@@ -43,7 +43,9 @@ const service = {
 };
 const audit = vi.fn();
 const photoStorage = { putItemImage:vi.fn(async () => "items/shot.webp") };
-const photoTx = {item:{updateMany:vi.fn(async ()=>({count:1}))}, auditLog:{create:audit}};
+const photoTx = {
+    catalogRevision: { update: async () => ({revision:1n}) },
+    catalogChange: { create: async () => ({}) },item:{updateMany:vi.fn(async ()=>({count:1}))}, auditLog:{create:audit}};
 const prisma = {
   branch:{findMany:vi.fn(async ()=>[{id:branchId}]),findFirst:vi.fn(async ()=>({id:branchId}))},
   branchPosSettings:{findUnique:async ()=>null},

@@ -63,7 +63,7 @@ export async function catalogPageIds(tx: Tx, branchId: string, categoryId: strin
 }
 
 // Count a product once per approved request even when it appears in several units.
-export async function popularLinks(tx: Tx, branchId: string) {
+export async function popularLinks(tx: Tx, branchId: string, cachedLinks?: ReadonlyMap<string,string>) {
   const since = new Date(Date.now() - 90 * 86400000);
   const ranked = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT l.branch_item_id_snapshot AS id
@@ -74,6 +74,10 @@ export async function popularLinks(tx: Tx, branchId: string) {
     GROUP BY l.branch_item_id_snapshot
     ORDER BY COUNT(DISTINCT l.request_id) DESC, MAX(r.submitted_at) DESC, l.branch_item_id_snapshot ASC`;
   if (!ranked.length) return [];
+  if (cachedLinks) {
+    const allowed = new Set(cachedLinks.values());
+    return ranked.map(row=>row.id).filter(id=>allowed.has(id)).slice(0,15);
+  }
   const visible = await tx.branchItem.findMany({
     where: { ...visibleLinks(branchId), item: requestableItem, id: { in: ranked.map(row => row.id) } },
     select: { id: true },

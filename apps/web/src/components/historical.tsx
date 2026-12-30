@@ -1,3 +1,4 @@
+import "../historical-translations";
 import { useEffect } from "react";
 import { useSearchTerm, PAGE_SIZE, normalizeSearch } from "../data-pages";
 import { useCallback, useState } from "react";

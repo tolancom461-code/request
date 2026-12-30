@@ -1,3 +1,4 @@
+import "../purchasing-translations";
 import { Queued } from "../workspace-store";
 import { supplierDisplayCode } from "../request-display";
 import { HelpButton } from "./foundation";

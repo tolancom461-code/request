@@ -7,7 +7,7 @@ const read = (path: string) => readFile(new URL(path, root), "utf8");
 
 describe("Phase 9 reports dashboard UI contract", () => {
   it("TC-P9-UI-01 registers permission-gated reports navigation and protected hash routes", async () => {
-    const app = await read("apps/web/src/App.tsx");
+    const app = await read("apps/web/src/application-shell.tsx");
     expect(app).toContain('includes("reports.export")');
     expect(app).toContain("ReportsDashboardPage");
     expect(resolveWorkspaceAccess("#/reports/warehouse", ["reports.view"]).path).toBe("#/reports/warehouse");
@@ -30,7 +30,7 @@ describe("Phase 9 reports dashboard UI contract", () => {
   });
 
   it("TC-P9-UI-04 provides Arabic, English and Urdu reporting vocabulary", async () => {
-    const translations = await read("apps/web/src/i18n.ts");
+    const translations = (await read("apps/web/src/i18n.ts")) + (await read("apps/web/src/report-translations.ts"));
     expect(translations).toContain("const phase9Translations");
     for (const marker of ["التقارير", "Operational reporting", "عملی رپورٹنگ", "report: {", "exportCsv", "status-lifecycle"]) expect(translations).toContain(marker);
   });

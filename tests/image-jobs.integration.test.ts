@@ -75,6 +75,8 @@ afterAll(async()=>{
 });
 
 it("publishes the JPEG first, survives a partial WebP write and resumes once after restart",async()=>{
+  const revision = (await db.catalogRevision.findUniqueOrThrow({where:{id:1}})).revision;
+  const changes = () => db.catalogChange.findMany({where:{revision:{gt:revision}},select:{itemIds:true,branchId:true}});
   const op={id:randomUUID(),previous:null};
   const save = () => items.replaceImage(itemId,jpg,"image/jpeg",jpg.length,actor,op);
   await save();
@@ -89,6 +91,7 @@ it("publishes the JPEG first, survives a partial WebP write and resumes once aft
   expect(keys.get(original)?.equals(jpg)).toBe(true);
   const job = (await getJob(itemId))!;
   expect(job.attempts).toBe(1);
+  expect(await changes()).toEqual([{itemIds:[itemId],branchId:null}]);
   expect(job.runAt.getTime()).toBeGreaterThan(Date.now());
   failSmall=false;
   await db.imageJob.update({where:{id:job.id},data:{runAt:new Date(0)}});
@@ -97,6 +100,7 @@ it("publishes the JPEG first, survives a partial WebP write and resumes once aft
   expect(convert).toHaveBeenCalledTimes(1);
   const ready=await current();
   expect(ready).toBe(readyKey(original));
+  expect(await changes()).toEqual(Array(2).fill({itemIds:[itemId],branchId:null}));
   expect(sourceKey(ready)).toBe(original);
   expect(await getJob(itemId)).toBeNull();
   expect((await sharp(keys.get(ready)).metadata()).format).toBe("webp");

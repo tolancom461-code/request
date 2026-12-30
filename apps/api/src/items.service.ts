@@ -1,3 +1,4 @@
+import { recordCatalog } from "./catalog-changes.js";
 import { queuePhoto } from "./image-queue.js";
 import { samePhoto, sourceKey, readyKey } from "./item-images.js";
 import { indexProducts } from "./invoice-search.js";
@@ -25,7 +26,8 @@ export const photoItemFilter = (branchId: string, actor: string, allBranches = f
 }) satisfies Prisma.ItemWhereInput;
 
 const txOptions = { maxWait: 10_000, timeout: 60_000 };
-const unitTxOptions = { ...txOptions, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+// Avoid gap locks when reindexing distinct products concurrently.
+const catalogTxOptions = { ...txOptions, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 const asJson = (value: unknown) => value as Prisma.InputJsonValue;
 const clean = (value: string | null | undefined) => value == null || value.trim() === "" ? null : value.trim();
 
@@ -113,9 +115,10 @@ export class ItemsService {
         }
         const item = await tx.item.update({ where: { id }, data: { ...next, ...(next.status === RecordStatus.active ? { deletedAt: null } : next.status === RecordStatus.inactive ? { deletedAt: new Date() } : {}) } });
         if (item.nameAr !== before.nameAr || item.nameEn !== before.nameEn || item.nameUr !== before.nameUr) await indexProducts(tx, [item]);
+        await recordCatalog(tx, [id]);
         await this.audit(tx, actorUserId, "item", id, item.status === RecordStatus.inactive ? "deactivated" : "updated", { sku: before.sku, barcode: before.barcode, categoryId: before.categoryId, status: before.status }, { sku: item.sku, barcode: item.barcode, categoryId: item.categoryId, status: item.status });
         return item;
-      }, txOptions);
+      }, catalogTxOptions);
     } catch (error) { return this.duplicate(error, "Item SKU or barcode"); }
   }
 
@@ -143,6 +146,7 @@ export class ItemsService {
         const changed = await tx.item.updateMany({ where: { id, ...filter, imageObjectKey: base ? { in: [base, readyKey(base)] } : null }, data: { imageObjectKey: nextKey } });
         if (changed.count !== 1) throw new ConflictException("Item image changed.");
         await queuePhoto(tx,"item",id,nextKey);
+        await recordCatalog(tx, [id]);
         await this.audit(tx, actorUserId, "item", id, "image_replaced", { imageObjectKey: before.imageObjectKey ? "present" : null }, { imageObjectKey: "present", ...(branchId ? {branchId} : {}) });
       }, txOptions);
     } catch (error) {
@@ -161,6 +165,7 @@ export class ItemsService {
     if (!before) throw new NotFoundException("Item was not found.");
     await this.prisma.$transaction(async (tx) => { const removed = await tx.item.updateMany({ where: { id, imageObjectKey: before.imageObjectKey ? {in:[before.imageObjectKey,readyKey(before.imageObjectKey)]} : null }, data: { imageObjectKey: null } });
       if (removed.count !== 1) throw new ConflictException("Item image changed.");
+      await recordCatalog(tx, [id]);
       await this.audit(tx, actorUserId, "item", id, "image_removed", { imageObjectKey: before.imageObjectKey ? "present" : null }, { imageObjectKey: null }); }, txOptions);
     if (before.imageObjectKey) await this.storage.removeItemImage(before.imageObjectKey).catch(() => undefined);
     return { imageObjectKey: null };
@@ -184,9 +189,10 @@ export class ItemsService {
         }
         const status = input.status ?? RecordStatus.active;
         const row = await tx.itemUnit.create({ data: { itemId, unitId: input.unitId, conversionFactorToBase: factor, isBaseUnit: Boolean(input.isBaseUnit), status, activeBaseItemId: input.isBaseUnit && status === RecordStatus.active ? itemId : null } });
+        await recordCatalog(tx, [itemId]);
         await this.audit(tx, actorUserId, "item_unit", row.id, "created", undefined, { itemId, unitId: row.unitId, factor: row.conversionFactorToBase.toString(), isBaseUnit: row.isBaseUnit, status: row.status });
         return row;
-      }, unitTxOptions);
+      }, catalogTxOptions);
     } catch (error) { return this.duplicate(error, "Item unit"); }
   }
 
@@ -207,9 +213,10 @@ export class ItemsService {
       if (isBase) await tx.itemUnit.updateMany({ where: { itemId, id: { not: itemUnitId }, isBaseUnit: true }, data: { isBaseUnit: false, activeBaseItemId: null } });
       const row = await tx.itemUnit.update({ where: { id: itemUnitId }, data: { conversionFactorToBase: factor, isBaseUnit: isBase, status, activeBaseItemId: isBase && status === RecordStatus.active ? itemId : null } });
       if (parent.status === RecordStatus.active) await this.assertOperationalBase(tx, itemId);
+      await recordCatalog(tx, [itemId]);
       await this.audit(tx, actorUserId, "item_unit", itemUnitId, "updated", { factor: before.conversionFactorToBase.toString(), isBaseUnit: before.isBaseUnit, status: before.status }, { factor: row.conversionFactorToBase.toString(), isBaseUnit: row.isBaseUnit, status: row.status });
       return row;
-    }, unitTxOptions);
+    }, catalogTxOptions);
   }
 
   async listBranches(itemId: string) { await this.item(this.prisma, itemId); return this.prisma.branchItem.findMany({ where: { itemId }, include: { branch: true }, orderBy: { branch: { code: "asc" } } }); }
@@ -227,6 +234,7 @@ export class ItemsService {
         }
         const existing = await tx.branchItem.findUnique({ where: { branchId_itemId: { branchId: input.branchId, itemId } } });
         const row = existing ? await tx.branchItem.update({ where: { id: existing.id }, data: { status: input.status ?? RecordStatus.active, deletedAt: input.status === RecordStatus.inactive ? new Date() : null } }) : await tx.branchItem.create({ data: { branchId: input.branchId, itemId, status: input.status ?? RecordStatus.active } });
+        await recordCatalog(tx, [itemId], row.branchId);
         await this.audit(tx, actorUserId, "branch_item", row.id, existing ? "restored_or_updated" : "created", undefined, { branchId: row.branchId, itemId: row.itemId, status: row.status });
         return row;
       }, txOptions);
@@ -238,6 +246,7 @@ export class ItemsService {
       const before = await tx.branchItem.findFirst({ where: { id: branchItemId, itemId } });
       if (!before) throw new NotFoundException("Branch item was not found.");
       const row = await tx.branchItem.update({ where: { id: branchItemId }, data: { status, deletedAt: status === RecordStatus.inactive ? new Date() : null } });
+      await recordCatalog(tx, [itemId], row.branchId);
       await this.audit(tx, actorUserId, "branch_item", branchItemId, status === RecordStatus.active ? "activated" : "deactivated", { status: before.status }, { status: row.status });
       return row;
     }, txOptions);

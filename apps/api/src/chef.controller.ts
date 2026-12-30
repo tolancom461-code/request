@@ -1,3 +1,4 @@
+import { recordCatalog } from "./catalog-changes.js";
 import { queuePhoto } from "./image-queue.js";
 import { readyKey, sourceKey, uploadKey } from "./item-images.js";
 import {
@@ -568,6 +569,7 @@ export class ChefController {
           create: { branchId, itemId: id },
           update: { status: "active", deletedAt: null },
         });
+        await recordCatalog(tx, [id], branchId);
         await audit(tx, req.restaurantAccess.id, id, from ? "chef.convert" : "chef.product", {
           branchId,
           trial: from?.id ?? null,

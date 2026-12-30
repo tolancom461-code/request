@@ -1,3 +1,4 @@
+import { recordCatalog } from "../apps/api/src/catalog-changes.js";
 // Backfill the display fields read by ROM. No object writes, invoice analysis or financial changes.
 // TSX_TSCONFIG_PATH=apps/api/tsconfig.json node --env-file=.env --import tsx scripts/prepare-display-images.ts
 import { PrismaService } from "../apps/api/src/prisma.service.js";
@@ -32,11 +33,14 @@ async function run() {
     if ((await inspectUpload(decode(display),"logo")).mime!=="image/webp") throw Error("Invalid logo");
     if (display!==url) {
       if (!apply) continue;
-      const result=await db.branchPosSettings.updateMany({
-        where:{branchId:row.branchId,revision:row.revision,logoDataUrl:url,...(!row.logoOriginal?{logoOriginal:null}:{})},
-        data:{logoDataUrl:display,...(!row.logoOriginal?{logoOriginal:Uint8Array.from(original)}:{})}
+      await db.$transaction(async tx => {
+        const result=await tx.branchPosSettings.updateMany({
+          where:{branchId:row.branchId,revision:row.revision,logoDataUrl:url,...(!row.logoOriginal?{logoOriginal:null}:{})},
+          data:{logoDataUrl:display,...(!row.logoOriginal?{logoOriginal:Uint8Array.from(original)}:{})}
+        });
+        if (result.count!==1) throw Error("Concurrent logo update");
+        await recordCatalog(tx, [], row.branchId);
       });
-      if (result.count!==1) throw Error("Concurrent logo update");
       stats.logosUpdated++;
     }
     const after=await db.branchPosSettings.findUniqueOrThrow({where:{branchId:row.branchId},select});

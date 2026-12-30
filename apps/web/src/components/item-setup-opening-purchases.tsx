@@ -1,3 +1,4 @@
+import "../setup-translations";
 import { HelpButton } from "./foundation";
 import { useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";

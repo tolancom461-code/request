@@ -1,3 +1,4 @@
+import "../historical-translations";
 import { PAGE_SIZE } from "../data-pages";
 import { HelpButton } from "./foundation";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";

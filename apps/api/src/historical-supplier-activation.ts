@@ -1,3 +1,4 @@
+import { recordCatalog } from "./catalog-changes.js";
 import { buyerSettings, compactTax } from "./invoice-buyer.js";
 import { indexProducts, indexSellers } from "./invoice-search.js";
 import { invalidatePurchaseHistory } from "./purchase-price-summaries.js";
@@ -28,7 +29,7 @@ export type HistoricalSupplierActivationPlan = {
 };
 export type HistoricalSupplierActivationCounts = { categoriesCreated: number; suppliersCreated: number;
   itemsCreated: number; linksCreated: number; defaultsAssigned: number; itemsSkipped: number };
-type ActivationPrisma = Pick<Prisma.TransactionClient, "invoiceBuyerSettings" | "itemSearchTerm" | "supplierSearchTerm" | "item" | "supplier" | "category" | "itemSupplier" | "auditLog" | "$queryRaw" | "$executeRaw">;
+type ActivationPrisma = Pick<Prisma.TransactionClient, "catalogRevision" | "catalogChange" | "invoiceBuyerSettings" | "itemSearchTerm" | "supplierSearchTerm" | "item" | "supplier" | "category" | "itemSupplier" | "auditLog" | "$queryRaw" | "$executeRaw">;
 type ActivationClient = { $transaction<T>(work: (tx: ActivationPrisma) => Promise<T>, options?: {
   maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel;
 }): Promise<T> };
@@ -246,6 +247,7 @@ export class HistoricalSupplierActivationService {
           SET item_row.default_supplier_id = changes.supplier_id
           WHERE item_row.default_supplier_id IS NULL AND item_row.deleted_at IS NULL`;
       }
+      if (counts.defaultsAssigned) await recordCatalog(tx, defaults.map(item => item.id));
       const assignedDefaults = new Map(defaults.map(item => [item.id, item.defaultSupplierId]));
       await this.audit(tx, plan, actor, String(offset), { offset, nextOffset: offset + batch.length, counts,
         items: activeBatch.map(item => ({ itemId: item.id, sourceIdentity: item.key, sourceCode: item.sourceCode,

@@ -215,7 +215,7 @@ describe("Phase 10 rendered shell harness", () => {
   });
 
   test("blocks empty login submission with a localized validation message", async () => {
-    const { LoginScreen } = await import("./App");
+    const { LoginScreen } = await import("./login-screen");
     const submit = vi.fn(async () => undefined);
     const user = userEvent.setup();
     render(<I18nextProvider i18n={i18n}><LoginScreen busy={false} error={null} onSubmit={submit} /></I18nextProvider>);
@@ -246,7 +246,7 @@ describe("Phase 10 rendered shell harness", () => {
   });
 
   test("submits the actual login form fields", async () => {
-    const { LoginScreen } = await import("./App");
+    const { LoginScreen } = await import("./login-screen");
     const submit = vi.fn(async () => undefined);
     const user = userEvent.setup();
     render(<I18nextProvider i18n={i18n}><LoginScreen busy={false} error={null} onSubmit={submit} /></I18nextProvider>);

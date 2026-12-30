@@ -38,6 +38,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           // Keep stable framework code cached across application releases.
+          if (/\/node_modules\/dexie\//.test(id)) return "offline-db-runtime";
           if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-runtime";
           if (/\/node_modules\/(i18next|react-i18next|@tanstack)\//.test(id)) return "translation-query";
         },

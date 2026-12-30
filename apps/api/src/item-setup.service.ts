@@ -1,3 +1,4 @@
+import { recordCatalog } from "./catalog-changes.js";
 import { queuePhoto } from "./image-queue.js";
 import { samePhoto, uploadKey } from "./item-images.js";
 import { indexProducts } from "./invoice-search.js";
@@ -214,6 +215,7 @@ export class ItemSetupService {
             activeBaseItemId: id,
           },
         });
+        await recordCatalog(tx, [id]);
         await this.audit(
           tx,
           actorUserId,
@@ -277,6 +279,7 @@ export class ItemSetupService {
         where: { id: itemId },
         data: { defaultSupplierId: supplierId },
       });
+      await recordCatalog(tx, [itemId]);
       await this.audit(
         tx,
         actorUserId,
@@ -366,6 +369,7 @@ export class ItemSetupService {
         await tx.itemSupplier.deleteMany({
           where: { itemId, supplierId: { in: removed } },
         });
+      if (previousDefaultSupplierId !== defaultSupplierId) await recordCatalog(tx, [itemId]);
       await this.audit(tx, actorUserId, "item", itemId, "setup_suppliers_saved", {
         previousSupplierIds,
         previousDefaultSupplierId,
@@ -456,6 +460,8 @@ export class ItemSetupService {
           data: { status: "inactive", deletedAt: new Date() },
         });
       }
+      const changed = [...added, ...active.filter(entry => !selected.has(entry.itemId)).map(entry => entry.itemId)];
+      if (changed.length) await recordCatalog(tx, changed, branchId);
       await this.audit(
         tx,
         actorUserId,

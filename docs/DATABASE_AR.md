@@ -4,6 +4,16 @@
 
 يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. في 2026-12-30 تأكد تطبيق الترحيلين 24 و25 على قاعدة التشغيل. يقتصر [فحص الجداول والعلاقات](TESTS_AR.md) في هذه الجولة على هذين الترحيلين.
 
+## تغييرات كتالوج الفروع · CAT-001
+
+يضيف [الترحيل 27](../prisma/migrations/20261230160000_catalog_changes/migration.sql) جدولين دون تعديل الأصناف أو روابطها أو السلال. يبدأ العداد عند الصفر وتبني أول قراءة نسخة كاملة، فلا يلزم استيراد سابق.
+
+- يحتفظ `catalog_revision` بصف واحد رقم 1. تزيد [خدمة السجل](../apps/api/src/catalog-changes.ts) العداد وتضيف الحدث في المعاملة نفسها التي تعدّل البيانات. يضمن قفل الصف ترتيب تثبيت التغييرات، ويُلغي التراجع الحدث والتعديل معًا. تشترك كتابات الكتالوج في هذا القفل، ويجب مراقبة انتظار الكتابات عند الاستيراد المتزامن.
+- المفتاح الأساسي `catalog_changes.revision` يفهرس القراءة بعد آخر نسخة. يشير `branch_id` إلى الفرع المتأثر أو يكون فارغًا للتغيير المشترك. تحمل `item_ids` معرّفات الأصناف دون صور أو أسعار، ومصفوفة فارغة لتحديث إعدادات العرض وحدها. تعني قيمة SQL NULL أن المطلوب نسخة كاملة للنطاق المتأثر. لا يوجد اعتماد على بقاء روابط محذوفة.
+- بعد تجاوز 2048 حدثًا يُحذف الأقدم كل 256 تحديثًا مع الاحتفاظ بآخر 2048. السجل مخصص للمزامنة وتبقى سجلات التدقيق مستقلة. يجب أن تسجل أدوات الاستيراد التي تعدّل البيانات مباشرة حدثًا في المعاملة نفسها. التعديل خارج هذه المسارات لا يولّد حدثًا تلقائيًا.
+
+طبّق الترحيل قبل نشر الخادم. عند الرجوع إلى الخادم السابق يمكن إبقاء الجدولين، ثم أعد تشغيل جميع نسخ الخادم بعد أي فترة كتابة بإصدار قديم حتى تُبنى نسخ جديدة. راجع [اختبار السجل](../tests/catalog-journal.integration.test.ts).
+
 ## طابور تحويل الصور · IMG-001
 
 يضيف [الترحيل 25](../prisma/migrations/20261229200000_image_jobs/migration.sql) جدولين للرفعات الجديدة دون تغيير صور سابقة.
@@ -149,7 +159,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-60 جدولًا · 478 عمودًا · 110 علاقة · 7 مجموعات قيم · 26 ترحيلًا في المشروع
+62 جدولًا · 484 عمودًا · 110 علاقة · 7 مجموعات قيم · 27 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -179,6 +189,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261229160000_chef_workspace](../prisma/migrations/20261229160000_chef_workspace/migration.sql)
 - [20261229200000_image_jobs](../prisma/migrations/20261229200000_image_jobs/migration.sql)
 - [20261230110000_logo_original](../prisma/migrations/20261230110000_logo_original/migration.sql)
+- [20261230160000_catalog_changes](../prisma/migrations/20261230160000_catalog_changes/migration.sql)
 
 ### القيم المتاحة
 
@@ -409,6 +420,22 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 - `item` ← `items` · `@relation(fields: [itemId], references: [id], onDelete: Restrict)`
 - `unit` ← `units` · `@relation(fields: [unitId], references: [id], onDelete: Restrict)`
+
+### catalog_revision · CatalogRevision
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `Int` | `@id` |
+| `revision` | `revision` | `BigInt` | `@default(0)` |
+
+### catalog_changes · CatalogChange
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `revision` | `revision` | `BigInt` | `@id` |
+| `branch_id` | `branchId` | `String?` | `@db.Char(36)` |
+| `item_ids` | `itemIds` | `Json?` | — |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
 
 ### branch_items · BranchItem
 

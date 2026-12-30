@@ -7,7 +7,7 @@ const read = (path: string) => readFile(new URL(path, root), "utf8");
 
 describe("Phase 8 notifications, audit and activity UI contract", () => {
   it("registers a notification badge and admin-gated audit/activity navigation", async () => {
-    const app = await read("apps/web/src/App.tsx");
+    const app = await read("apps/web/src/application-shell.tsx");
     expect(app).toContain("Phase8NotificationButton");
     expect(app).toContain("AuditActivityWorkspace");
     for (const path of ["#/admin/audit", "#/admin/user-activity"]) {
@@ -22,7 +22,7 @@ describe("Phase 8 notifications, audit and activity UI contract", () => {
   });
 
   it("renders notification loading/empty/error/offline and audit/activity read-only/redaction-safe states", async () => {
-    const ui = await read("apps/web/src/components/notifications-audit.tsx");
+    const ui = (await read("apps/web/src/components/notifications-audit.tsx")) + (await read("apps/web/src/components/audit.tsx"));
     for (const marker of ["EmptyState", "ErrorState", "LoadingState", "OfflineNotice", "notificationOffline", "notificationLoadFailed", "auditReadOnly", "AuditTable", "JsonBlock", "/admin/audit-logs", "/admin/users/${activityUserId}/activity"]) expect(ui).toContain(marker);
   });
 

@@ -1,3 +1,4 @@
+import { recordCatalog } from "./catalog-changes.js";
 import { BadRequestException, Inject, Injectable } from "@nestjs/common";
 import { Prisma, RecordStatus } from "@prisma/client";
 import { Decimal } from "@prisma/client/runtime/library";
@@ -37,7 +38,9 @@ export class MasterDataIntegrityService {
         if (existing) throw new BadRequestException("An active base unit already exists for this item.");
         await assertBaseUnitCanChange(tx, input.itemId);
       }
-      return tx.itemUnit.create({ data: { ...input, conversionFactorToBase, activeBaseItemId: input.isBaseUnit && input.status === RecordStatus.active ? input.itemId : null } });
+      const row = await tx.itemUnit.create({ data: { ...input, conversionFactorToBase, activeBaseItemId: input.isBaseUnit && input.status === RecordStatus.active ? input.itemId : null } });
+      await recordCatalog(tx, [row.itemId]);
+      return row;
     }, { ...txOptions, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
@@ -49,7 +52,9 @@ export class MasterDataIntegrityService {
       if (previous.itemId !== next.itemId || !next.conversionFactorToBase.equals(1)) throw new BadRequestException("Replacement base unit must belong to the same item and have factor 1.");
       if (previous.id !== next.id) await assertBaseUnitCanChange(tx, previous.itemId);
       await tx.itemUnit.update({ where: { id: previous.id }, data: { status: RecordStatus.inactive, isBaseUnit: false, activeBaseItemId: null } });
-      return tx.itemUnit.update({ where: { id: next.id }, data: { status: RecordStatus.active, isBaseUnit: true, activeBaseItemId: next.itemId } });
+      const row = await tx.itemUnit.update({ where: { id: next.id }, data: { status: RecordStatus.active, isBaseUnit: true, activeBaseItemId: next.itemId } });
+      await recordCatalog(tx, [row.itemId]);
+      return row;
     }, { ...txOptions, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 

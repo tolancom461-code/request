@@ -114,6 +114,8 @@ function fixture(inventory = empty()) {
   const matches = (row: any, where: any) => Object.entries(where || {}).every(([key, value]: [string, any]) =>
     value && typeof value === "object" && "in" in value ? value.in.includes(row[key]) : row[key] === value);
   const tx = {
+    catalogRevision: { update: async () => ({revision:1n}) },
+    catalogChange: { create: async () => ({}) },
     itemSearchTerm: { createMany: async ({ data }: any) => ({ count: data.length }) },
     category: {
       createMany: async ({ data }: any) => { let count = 0; for (const row of data) if (!state.categories.some(before => before.id === row.id || before.code === row.code)) { state.categories.push({ deletedAt: null, ...row }); count++; } return { count }; },

@@ -119,13 +119,13 @@ export class RequisitionService {
   private readonly catalogChanges = new CatalogChanges();
 
   async offlineCatalog(actor: string, username: string, branchId: string, cursor?: string) {
-    const { id, code, nameAr, nameEn, nameUr } = await this.assertBranch(actor, branchId);
-    const branch = { id, code, nameAr, nameEn, nameUr };
-    const { pos, popular, rows, draft } = await this.prisma.$transaction(async tx => {
-      const pos = await readBranchPos(tx, branchId);
-      const popular = await popularLinks(tx, branchId);
-      const rows = await tx.branchItem.findMany({
-        where: this.catalogWhere(branchId),
+    await this.branchScopes.assertAllowed(actor, branchId);
+    const { branch, pos, popular, rows, draft, plan } = await this.prisma.$transaction(async tx => {
+      const {branch, plan} = await this.catalogChanges.plan(tx,actor,branchId,cursor);
+      const pos = plan.reusePos ?? await readBranchPos(tx, branchId);
+      const popular = await popularLinks(tx, branchId, plan.reusePos ? plan.base?.links : undefined);
+      const rows = plan.ids?.length === 0 ? [] : await tx.branchItem.findMany({
+        where: { ...this.catalogWhere(branchId), ...(plan.ids && {itemId:{in:plan.ids}}) },
         include: { item: { include: { itemUnits: { where: { status: "active" }, include: { unit: true } } } } },
       });
       const current = await tx.requestRecord.findFirst({
@@ -133,11 +133,10 @@ export class RequisitionService {
         orderBy: { updatedAt: "desc" }, select: { id: true },
       });
       const draft = current ? await this.detailInTransaction(tx, current.id) : null;
-      return { pos, popular, rows, draft };
-    }, { maxWait: 10000, timeout: 30000 });
-    // Compare before generating short-lived image URLs.
-    const changes = this.catalogChanges.diff(actor, branchId, rows, cursor);
-    const items = await this.catalogData(changes.rows);
+      return { branch, pos, popular, rows, draft, plan };
+    }, { maxWait: 10000, timeout: 30000, isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead });
+    const changes = this.catalogChanges.finish(actor,branchId,plan,rows,pos);
+    const items = await this.catalogData(rows);
     return { actor, username, delta: changes.delta, catalog: { cursor: changes.cursor, branch, pos: { ...pos, popularCount: popular.length }, items, popular, draft } };
   }
 

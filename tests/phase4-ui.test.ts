@@ -8,7 +8,7 @@ const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
 describe("Phase 4 items administration UI contract", () => {
   it("registers the protected Items navigation and production workspace route", () => {
-    const app = read("apps/web/src/App.tsx");
+    const app = read("apps/web/src/application-shell.tsx");
     expect(app).toContain("<ItemsPage");
     expect(resolveWorkspaceAccess("#/admin/items", ["admin.manage"]).activeRoute?.view).toBe("items");
     expect(resolveWorkspaceAccess("#/admin/items", ["reports.view"]).path).toBe("#dashboard");

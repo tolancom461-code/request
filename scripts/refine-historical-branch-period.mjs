@@ -1,3 +1,4 @@
+import { recordCatalog } from "../apps/api/src/catalog-changes.ts";
 import { PrismaClient, Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -101,6 +102,7 @@ try {
         if (current.length !== batch.length || current.some(link => !batch.some(wanted => wanted.id === link.id && pairKey(wanted) === pairKey(link)))) throw new Error("Assignment identity changed during period refinement.");
         const now = new Date();
         const result = await tx.branchItem.updateMany({ where: { id: { in: ids }, status: "active", deletedAt: null }, data: { status: "inactive", deletedAt: now } });
+        if (result.count) await recordCatalog(tx, current.map(link => link.itemId));
         await tx.auditLog.createMany({ data: [{ id: stableId([bundle.operationId, offset]), actorType: "system", actorUserId: null,
           entityType: "historical_branch_activation", entityId: bundle.operationId, action: "history.branches_period_refined",
           beforeData: { links: serializable(current) }, afterData: { originalOperationId: bundle.originalOperationId,

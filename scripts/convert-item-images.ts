@@ -1,3 +1,4 @@
+import { recordCatalog } from "../apps/api/src/catalog-changes.js";
 // Run with node --env-file=.env --import tsx scripts/convert-item-images.ts
 // Default: read-only inventory. --apply [--limit=1] converts and checks both
 // objects before publishing. Preserve the original and record a rollback map.
@@ -32,7 +33,11 @@ async function run() {
         const bytes = await storage.readItemImage(imageObjectKey!);
         const next = await storage.storePair(id,bytes,undefined,true);
         log({id,previous:imageObjectKey,next});
-        const saved = await db.item.updateMany({where:{id,imageObjectKey},data:{imageObjectKey:next}});
+        const saved = await db.$transaction(async tx => {
+          const result = await tx.item.updateMany({where:{id,imageObjectKey},data:{imageObjectKey:next}});
+          if (result.count) await recordCatalog(tx, [id]);
+          return result;
+        });
         if (saved.count === 1) converted++;
         else conflicts++;
         if ((converted+conflicts)%100===0) console.log({converted,conflicts,failed});

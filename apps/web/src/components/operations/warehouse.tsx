@@ -1,6 +1,5 @@
-import { RuleInbox } from "./invoices";
-import { Dispatch } from "./assignments";
-import { useState, useEffect, useRef } from "react";
+import { RuleInbox } from "./invoice-rules";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import {
   Banner,
   Grid,
@@ -34,6 +33,8 @@ import {
 import { Comparison, Price, money, recent } from "./comparison";
 import { estimate, Sheet, supplierLists, usePrint, type List } from "./sheets";
 import { Icon } from "./icons";
+
+const Dispatch = lazy(async () => ({ default: (await import("./assignments")).Dispatch }));
 
 function Adjustments({ close }: { close: () => void }) {
   const [page, go] = useState(1),
@@ -595,7 +596,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
           </button>
         </div>
       </div>
-      {dispatch && <Dispatch runId={dispatch} live={p.live} close={() => selectRun("")} />}
+      {dispatch && <Suspense fallback={<Loading retry={w.refresh} />}><Dispatch runId={dispatch} live={p.live} close={() => selectRun("")} /></Suspense>}
       {log && <Adjustments close={() => logs(false)} />}
       {sheet && <Sheet list={sheet} close={() => open(undefined)} print={print} />}
       {compared && b ? (
