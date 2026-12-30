@@ -255,7 +255,7 @@ function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
     fail(false);
     turn(0);
     size(100);
-    workspaceFetch(endpoint + "/file/" + file.id, { cache: "no-store" })
+    workspaceFetch(endpoint + "/file/" + file.id + (pdf ? "" : "?view=preview"), { cache: "no-store" })
       .then(async r => {
         if (!r.ok) throw Error();
         const blob = await r.blob();
@@ -297,7 +297,7 @@ function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
           </>
         )}
         {url && (
-          <a href={url} download={file.name}>
+          <a href={pdf ? url : endpoint + "/file/" + file.id} download={file.name}>
             {t("حفظ الأصل", "Download", "اصل محفوظ کریں")}
           </a>
         )}
@@ -912,6 +912,7 @@ export function InvoicePage({ live }: { live: boolean }) {
     change(true);
   };
   const line = data?.items[selected];
+  const unitOptions = line?.units ?? line?.alternatives?.find((a: MapRow) => a.id === line.itemId)?.units;
   const chooseHistory = (x: MapRow | null) =>
     data &&
     edit({
@@ -1926,10 +1927,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                               }
                             />
                             <div className="iv-flex">
-                              {(
-                                line.units ??
-                                line.alternatives?.find((a: MapRow) => a.id === line.itemId)?.units
-                              )?.map((u: MapRow) => (
+                              {unitOptions?.map((u: MapRow) => (
                                 <button
                                   key={u.unit.nameAr}
                                   onClick={() =>
@@ -1944,7 +1942,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                                 </button>
                               ))}
                             </div>
-                            {!!line.unit?.trim() && !!line.units?.length && (
+                            {!!line.unit?.trim() && !!unitOptions?.length && (
                               <small>
                                 {t(
                                   "اختر معاملًا يطابق وحدة الفاتورة. يبقى نص الوحدة كما هو.",

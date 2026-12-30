@@ -290,6 +290,52 @@ it("allows rematching persisted raw input when the matching step has not finishe
   expect(screen.queryByText("إتمام المراجعة")).toBeNull();
   unmount();
 });
+it("shows the factor hint when reopening a draft whose units come from the saved item alternative", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = {
+    id: "unit-draft",
+    number: "Inv-unit",
+    files: [{ id: "file", name: "test.pdf", mime: "application/pdf", pages: 1 }],
+    versions: [],
+    status: "attention",
+    draft: {
+      supplierId: "supplier",
+      items: [
+        {
+          name: "زيت",
+          itemId: "oil",
+          unit: "PCS",
+          factor: "1",
+          confirmed: true,
+          alternatives: [
+            {
+              id: "oil",
+              name: "زيت",
+              sku: "T1",
+              units: [{ unit: { nameAr: "حبة" }, isBaseUnit: true, conversionFactorToBase: "1" }],
+            },
+          ],
+          calc: { problems: [] },
+        },
+      ],
+      totals: {},
+      errors: [],
+    },
+  };
+  vi.mocked(workspaceFetch).mockImplementation(async path =>
+    Response.json(path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc)
+  );
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("Inv-unit"));
+  const button = await screen.findByText("حبة × 1");
+  expect(screen.queryByText(/يبقى نص الوحدة كما هو/)).toBeTruthy();
+  fireEvent.click(button);
+  const unit = screen.getByLabelText("الوحدة") as HTMLInputElement;
+  expect(unit.value).toBe("PCS");
+  expect((screen.getByLabelText("تأكيد الربط") as HTMLInputElement).checked).toBe(false);
+  fireEvent.change(unit, { target: { value: "" } });
+  expect(screen.queryByText(/يبقى نص الوحدة كما هو/)).toBeNull();
+});
 it("lets the reviewer choose a supplier and the suggested item's unit without keeping an old factor", async () => {
   await i18n.changeLanguage("ar");
   const doc = {

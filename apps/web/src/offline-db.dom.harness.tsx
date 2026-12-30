@@ -1,3 +1,4 @@
+import { CART_GENERATION } from "./cart-storage";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -14,7 +15,7 @@ import { cachedPage, current, listWork, prunePages, Queued, rememberWorkspace, r
 
 const scope = "a".repeat(64);
 const id = "10000000-0000-4000-8000-000000000001";
-const row: Work = { key: crypto.randomUUID(), resource:id, scope, label:"QA", created:1, method:"POST",
+const row: Work = { generation:CART_GENERATION, key: crypto.randomUUID(), resource:id, scope, label:"QA", created:1, method:"POST",
   path:"/api/v1/manager/requests/"+id+"/approve",body:{expectedRowVersion:2} };
 async function legacy(name: string, init: (db:IDBDatabase)=>void) {
   return new Promise<void>((resolve,reject) => {
@@ -34,7 +35,7 @@ describe("Existing storage and local-first sync", () => {
     await legacy("rom-workspaces", db => {
       const cache = db.createObjectStore("pages");
       cache.createIndex("time","time");
-      cache.put({time:Date.now(),json:"[1]"},scope+":/api/v1/reports/items");
+      cache.put({time:Date.now(),json:"[1]"},scope+":/api/v1/admin/items");
       const outbox = db.createObjectStore("pending",{keyPath:"key"});
       outbox.createIndex("scope","scope");
       outbox.createIndex("resource",["scope","resource"],{unique:true});
@@ -102,8 +103,8 @@ describe("Existing storage and local-first sync", () => {
     expect(await readSnapshot({...grant,actor:"other"})).toBeUndefined();
     rememberWorkspace({id:"user",username:"A",permissions:[],workspaceScope:scope});
     current.scope=scope;
-    expect((await cachedPage(scope,"/api/v1/reports/items"))?.json).toBe("[1]");
-    expect(await cachedPage("other","/api/v1/reports/items")).toBeUndefined();
+    expect((await cachedPage(scope,"/api/v1/admin/items"))?.json).toBe("[1]");
+    expect(await cachedPage("other","/api/v1/admin/items")).toBeUndefined();
     await pages.put({time:1,json:"old"},"old");
     await prunePages();
     expect(await pages.get("old")).toBeUndefined();
@@ -118,7 +119,10 @@ describe("Existing storage and local-first sync", () => {
     const next = pageKey(scope,path);
     await pages.put({time:Date.now(),json:"old"},old);
     await pages.put({time:Date.now(),json:"new"},next);
+    const previous = ["rom.cart.v2:"+old, scope+":/api/v1/reports/items", scope+":/api/v1/notifications"];
+    for (const key of previous) await pages.put({time:Date.now(),json:"trial"},key);
     await removeTrialPages();
+    for (const key of previous) expect(await pages.get(key)).toBeUndefined();
     expect(await pages.get(old)).toBeUndefined();
     expect((await pages.get(next))?.json).toBe("new");
   });

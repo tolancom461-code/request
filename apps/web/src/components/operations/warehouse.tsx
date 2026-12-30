@@ -625,7 +625,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
               <small>
                 {canEdit
                   ? t(
-                      "يُحفظ التعديل عند مغادرة الحقل ويُشعر مدير المطاعم. أعد اعتماد المورد بعد تعديل الصنف.",
+                      "يُحفظ التعديل عند مغادرة الحقل ويُشعر الشيف التنفيذي. أعد اعتماد المورد بعد تعديل الصنف.",
                       "Leaving the field saves and notifies the manager. Reconfirm the supplier.",
                       "تبدیلی پر مینیجر کو اطلاع ملے گی۔ سپلائر دوبارہ منتخب کریں۔"
                     )

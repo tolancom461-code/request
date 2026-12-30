@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 import { reconcileBackground, scheduleSync, stopBackground, watchBackground } from "./background-client";
 import { replay } from "./background-replay";
 import { binding, carts, syncTag } from "./background-store";
-import { CART_PREFIX, CART_UPDATED } from "./cart-storage";
+import { CART_GENERATION, CART_PREFIX, INSPECTION_PREFIX, CART_UPDATED } from "./cart-storage";
 import { draftKey, drafts, pageKey, pages, pending } from "./offline-db";
 
 const actor = crypto.randomUUID(), branchId = crypto.randomUUID(), id = crypto.randomUUID();
@@ -16,7 +16,7 @@ const draft = { id, branch, status: "draft", rowVersion: 1, items: [{...op.line,
 const submitKey = crypto.randomUUID();
 const cartKey = CART_PREFIX + actor + ":" + branchId;
 const detail = "/api/v1/manager/requests/" + id;
-const work = { key: crypto.randomUUID(), scope, resource: id, method: "POST", path: detail + "/approve",
+const work = { generation: CART_GENERATION, key: crypto.randomUUID(), scope, resource: id, method: "POST", path: detail + "/approve",
   body: { expectedRowVersion: 2 }, label: "QA", created: 1 };
 const register = vi.fn(async (_tag: string) => {});
 const http = vi.fn<(path: string, init: RequestInit) => Promise<Response>>();
@@ -61,7 +61,7 @@ describe("one-shot background sync", () => {
     const body={operationId:key,assignmentId:id,assignmentVersion:1,runId:crypto.randomUUID(),deviceId:crypto.randomUUID(),
       sequence:1,actedAt:new Date().toISOString(),offsetMinutes:180,status:"purchased"};
     await pages.put({time:Date.now(),json:JSON.stringify([{id,version:1}])},taskKey);
-    await pending.add({key,scope,method:"POST",path:"/api/v1/operations/task-events",resource:"task:"+id,label:"QA",created:1,body});
+    await pending.add({generation:CART_GENERATION,key,scope,method:"POST",path:"/api/v1/operations/task-events",resource:"task:"+id,label:"QA",created:1,body});
     session();respond({operationId:key,assignmentId:id,version:2,receivedAt:new Date().toISOString()});
     await replay(closed);
     expect(await pending.get(key)).toBeUndefined();
@@ -71,6 +71,10 @@ describe("one-shot background sync", () => {
     Reflect.deleteProperty(navigator, "locks");
     const old = "rom.cart.v1:" + actor + ":" + branchId;
     localStorage.setItem(old, "old submission");
+    localStorage.setItem("rom.cart.v2:other:branch", "v2 submission");
+    localStorage.setItem("rom.inspect.v1:worker:old", "trial");
+    localStorage.setItem(INSPECTION_PREFIX+"worker:current", "fresh");
+    await drafts.put(null, "rom.cart.v2:other:branch");
     localStorage.setItem("rom.cart.v1:other:branch", "old edits");
     localStorage.setItem(cartKey, "current");
     localStorage.setItem("language", "ar");
@@ -79,17 +83,38 @@ describe("one-shot background sync", () => {
     await pending.put(work);
     await reconcileBackground();
     await reconcileBackground();
-    expect(localStorage.length).toBe(2);
+    expect(localStorage.length).toBe(3);
+    expect(localStorage.getItem(INSPECTION_PREFIX+"worker:current")).toBe("fresh");
     expect(localStorage.getItem(cartKey)).toBe("current");
     expect(localStorage.getItem("language")).toBe("ar");
     expect(await drafts.toCollection().primaryKeys()).toEqual([draftKey(actor + ":" + branchId)]);
     expect(await pending.count()).toBe(1);
+  });
+  it("clears retired request work across users and leaves new approvals and queued photos intact", async () => {
+    const photo = {...work, generation:undefined, key:crypto.randomUUID(), resource:"photo", path:"/api/v1/admin/items/"+id+"/image"};
+    await pending.bulkAdd([work, photo]);
+    for (const path of [work.path, "/api/v1/warehouse/requests/"+id+"/purchasing/plan",
+      "/api/v1/operations/inspection", "/api/v1/operations/task-events"]) {
+      await pending.add({...work, scope:"old", key:crypto.randomUUID(), generation:undefined, resource:path, path});
+    }
+    await reconcileBackground();
+    expect(await pending.count()).toBe(2);
+    expect(await pending.get(work.key)).toEqual(work);
+    expect(await pending.get(photo.key)).toEqual(photo);
+  });
+  it("drops old approvals before background sync even if no window has opened", async () => {
+    await binding.put(owner,"current");
+    await pending.add({...work,generation:"2"});
+    await replay(closed);
+    expect(await pending.count()).toBe(0);
+    expect(http).not.toHaveBeenCalled();
   });
   it("retires an old background submission before any network request", async () => {
     await stage();
     const row = (await carts.get(cartKey))!;
     await carts.delete(cartKey);
     await carts.put({...row,id:"rom.cart.v1:" + actor + ":" + branchId});
+    await carts.put({...row,id:"rom.cart.v2:" + actor + ":" + branchId});
     await replay(closed);
     expect(await carts.count()).toBe(0);
     expect(http).not.toHaveBeenCalled();
@@ -232,7 +257,7 @@ describe("one-shot background sync", () => {
     await replay(closed);
     await replay(closed);
     const writes = http.mock.calls.filter(([,init]) => init.method);
-    expect(writes.every(([,init]) => (init.headers as Headers).get("X-Cart-Generation") === "2")).toBe(true);
+    expect(writes.every(([,init]) => (init.headers as Headers).get("X-Cart-Generation") === "3")).toBe(true);
     expect(writes.map(([,init]) => (init.headers as Headers).get("X-Cart-Operation"))).toEqual([op.key,submitKey,submitKey]);
     expect(writes[2]?.[0]).toBe("/api/v1/requisitions/" + id + "/submit");
     expect((writes[2]?.[1].headers as Headers).get("X-Cart-Actor")).toBe(actor);

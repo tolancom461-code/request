@@ -115,6 +115,29 @@ export class InvoiceSource {
     if (digest(data) !== file.digest) throw new ServiceUnavailableException();
     return data;
   }
+  async makePreview(file: InvoiceFile) {
+    const data = await sharp(await this.read(file), {limitInputPixels:40000000, failOn:"error"})
+      .rotate().resize({width:3000,height:3000,fit:"inside",withoutEnlargement:true})
+      .webp({quality:94}).toBuffer();
+    const hash = digest(data);
+    if (!file.objectKey) return {bytes: Uint8Array.from(data), objectKey:null,digest:hash};
+    const objectKey = "invoices/" + file.id + "/preview.webp";
+    await this.storage.client().send(new PutObjectCommand({
+      Bucket:this.bucket(), Key:objectKey, Body:data, ContentType:"image/webp",
+    }));
+    return {bytes:null,objectKey,digest:hash};
+  }
+  async preview(file: InvoiceFile) {
+    const row = await this.db.invoicePreview.findUnique({where:{fileId:file.id}});
+    if (!row) return null;
+    let data = row.bytes ? Buffer.from(row.bytes) : null;
+    if (row.objectKey && file.objectKey && row.objectKey === "invoices/" + file.id + "/preview.webp") {
+      const obj = await this.storage.client().send(new GetObjectCommand({Bucket:this.bucket(),Key:row.objectKey}));
+      if (!obj.Body || (obj.ContentLength ?? 0) > 16*1024*1024) return null;
+      data = Buffer.from(await obj.Body.transformToByteArray());
+    }
+    return data && digest(data) === row.digest ? data : null;
+  }
   async probe() {
     const config = invoiceSettings();
     if (!config.enabled) throw new ServiceUnavailableException();

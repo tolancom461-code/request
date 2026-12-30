@@ -1,4 +1,4 @@
-import { CART_GENERATION, CART_PREFIX, CART_UPDATED } from "./cart-storage";
+import { CART_GENERATION, CART_PREFIX, CART_UPDATED, isRetiredWork } from "./cart-storage";
 import { cartSize, isId } from "./sync-contract";
 import { listWork, resourceFor, restoreWork, type Work } from "./workspace-store";
 
@@ -22,7 +22,7 @@ export function validateSnapshot(data: Snapshot, owner: Owner) {
   }
   for (const row of data.work) {
     if (!isId(row.key) || row.scope !== owner.scope || typeof row.label !== "string" ||
-        typeof row.path !== "string" || typeof row.method !== "string" || !row.resource ||
+        typeof row.path !== "string" || isRetiredWork(row) || typeof row.method !== "string" || !row.resource ||
         !Number.isFinite(row.created) || (row.problem !== undefined && !Number.isInteger(row.problem)) ||
         row.resource !== resourceFor(row.path, row.method, row.body)) throw new Error("Invalid work");
   }

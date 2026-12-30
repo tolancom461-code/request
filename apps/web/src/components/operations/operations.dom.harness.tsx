@@ -218,7 +218,7 @@ it("explains absent prices and keeps reference estimates out of the cheapest pur
 
 it("refreshes on submission without moving an in-progress decision to the newly arrived order", async () => {
   render(<InboxPage {...p} />);
-  fireEvent.click(await screen.findByText("شهرية"));
+  fireEvent.click(await screen.findByRole("switch"));
   const next = { ...order, id: "req-new", version: 7, number: "Req-2026-0012" };
   vi.mocked(workspaceFetch).mockResolvedValueOnce(Response.json({
     orders: [next, order], items: { milk: item }, pending: 2, total: 2, logos: {}, accepted: 0, rejected: 0,
@@ -227,14 +227,18 @@ it("refreshes on submission without moving an in-progress decision to the newly 
   expect(await screen.findByText(next.number)).toBeTruthy();
   expect(screen.getByText("إلى مدير المستودع")).toBeTruthy();
   fireEvent.click(screen.getByText("اعتماد الطلب"));
+  expect(posts).toHaveLength(0);
+  fireEvent.click(screen.getByText("تأكيد الإرسال"));
   await waitFor(() => expect(posts[0]).toEqual({ expectedRowVersion: 2, fulfillmentKind: "monthly" }));
 });
 
 it("routes a monthly approval to the manager", async () => {
   render(<InboxPage {...p} />);
-  fireEvent.click(await screen.findByText("شهرية"));
+  fireEvent.click(await screen.findByRole("switch"));
   expect(screen.getByText("إلى مدير المستودع")).toBeTruthy();
   fireEvent.click(screen.getByText("اعتماد الطلب"));
+  expect(posts).toHaveLength(0);
+  fireEvent.click(screen.getByText("تأكيد الإرسال"));
   await waitFor(() => expect(posts[0]).toEqual({ expectedRowVersion: 2, fulfillmentKind: "monthly" }));
   await waitFor(() => expect(screen.queryByText("اعتماد الطلب")).toBeNull());
 });

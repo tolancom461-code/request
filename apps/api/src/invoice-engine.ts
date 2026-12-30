@@ -154,6 +154,47 @@ export const ruleKey = (l: Row) =>
       [l.name, l.code, l.barcode || l.additionalBarcodes?.[0] || null, l.brand, l.pack, l.unit].map(norm)
     )
   );
+
+// Read-only lookup for a verified OCR confusion. Keep the printed unit and persisted keys intact.
+export function invoiceRuleLookup(line: Row) {
+  const key = ruleKey(line);
+  const unit = norm(line.unit);
+  const outer = /^اونر\s*([1-9][0-9]{0,3})\s*حبة$/.exec(unit);
+  if (!outer || !line.name?.trim()) return { key };
+  return {
+    key,
+    alternate: ruleKey({ ...line, unit: unit.replace(/^اونر/, "اوتر") }),
+    pieces: Number(outer[1]),
+  };
+}
+
+type DatedRule = {
+  effective: Date;
+  matchKey: string;
+  itemId: string;
+  baseUnitId: string;
+  factor: Prisma.Decimal;
+};
+
+// The query already restricts supplier, status and date, newest first.
+export function applicableInvoiceRules(
+  lookup: ReturnType<typeof invoiceRuleLookup>,
+  rules: DatedRule[],
+  catalog: CatalogItem[]
+) {
+  const exact = rules.filter(r => r.matchKey === lookup.key);
+  if (exact.length) return exact.filter(r => +r.effective === +exact[0].effective);
+  if (!lookup.alternate || !lookup.pieces) return [];
+  const alternatives = rules.filter(r => r.matchKey === lookup.alternate);
+  const latest = alternatives.filter(r => +r.effective === +alternatives[0].effective);
+  if (latest.length !== 1 || !latest[0].factor.eq(lookup.pieces)) return [];
+  const rule = latest[0];
+  const item = catalog.find(i => i.id === rule.itemId);
+  return item?.itemUnits.some(u =>
+    u.isBaseUnit && u.unitId === rule.baseUnitId && unitKey(u.unit.nameAr) === "حبة"
+  ) ? latest : [];
+}
+
 export function emptyRaw(): z.infer<typeof legacyRaw> {
   return legacyRaw.parse({
     ...Object.fromEntries(Object.keys(header.shape).map(k => [k, null])),
@@ -729,6 +770,7 @@ export async function processInvoice(
   const decision = resolveSupplier(input, suppliers, owners, selectedId);
   const { supplier, supplierConflict, supplierRuleId, supplierAliasId } = decision;
   const supplierId = supplierConflict ? null : (supplier?.id ?? null);
+  const lookups = input.items.map(invoiceRuleLookup);
   const rules =
     supplierId && input.date
       ? await tx.invoiceRule.findMany({
@@ -736,7 +778,7 @@ export async function processInvoice(
             supplierId,
             status: "approved",
             effective: { lte: new Date(input.date) },
-            matchKey: { in: input.items.map(ruleKey) },
+            matchKey: { in: [...new Set(lookups.flatMap(l => l.alternate ? [l.key, l.alternate] : [l.key]))] },
           },
           orderBy: { effective: "desc" },
         })
@@ -768,14 +810,13 @@ export async function processInvoice(
   const purchased = new Set(prices.map(x => x.itemId));
   const index = indexCatalog(catalog);
   const matches = input.items.map((l, i) => {
-    const key = ruleKey(l);
-    const eligible = rules.filter(r => r.matchKey === key);
+    const eligible = applicableInvoiceRules(lookups[i], rules, catalog);
     const extra = (l as Row).additionalBarcodes ?? [];
     const codes = [...new Set([l.barcode, ...extra].filter((v): v is string => !!v))];
     const m = matchRow(
       codes.length === 1 && !l.barcode ? { ...l, barcode: codes[0] } : l,
       catalog,
-      eligible.filter(r => +r.effective === +eligible[0].effective),
+      eligible,
       linked,
       index,
       purchased

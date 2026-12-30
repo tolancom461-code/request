@@ -66,7 +66,7 @@ export async function profileMonthly({ app, db, branchId, supplierId, milk, bran
         observations.get(label)!.push(values);
         return response.json();
       }
-      const cart = () => ({ "x-cart-generation":"2", "x-cart-actor":branch.id, "x-cart-operation":randomUUID() });
+      const cart = () => ({ "x-cart-generation":"3", "x-cart-actor":branch.id, "x-cart-operation":randomUUID() });
       const draft = await app.inject({method:"POST", url:"/api/v1/requisitions",remoteAddress:branch.ip,
         headers:{...branch.headers, ...cart()}, payload:{branchId,firstLine:{branchItemId,itemUnitId,requestedQuantity:"2"}}});
       expect(draft.statusCode).toBe(201);

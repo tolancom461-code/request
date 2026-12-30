@@ -1,6 +1,6 @@
 import { binding, carts, removeTrialReplicas, syncLock, syncTag, type Binding } from "./background-store";
 import { CART_PREFIX, CART_UPDATED, removeTrialCarts } from "./cart-storage";
-import { draftKey, drafts, pending, removeTrialDrafts, removeTrialPages } from "./offline-db";
+import { draftKey, drafts, pending, removeTrialDrafts, removeTrialPages, removeTrialWork } from "./offline-db";
 import { cartSize } from "./sync-contract";
 import { offlineWindow } from "./branch-cache";
 
@@ -40,7 +40,7 @@ export function stopBackground(actor?: string) {
 export async function reconcileBackground() {
   removeTrialCarts();
   if (!window.indexedDB) return;
-  await Promise.allSettled([removeTrialReplicas(), removeTrialDrafts(), removeTrialPages()]);
+  await Promise.allSettled([removeTrialReplicas(), removeTrialDrafts(), removeTrialPages(), removeTrialWork()]);
   if (!navigator.locks) return;
   await navigator.locks.request(syncLock, async () => {
     for (const row of await carts.toArray()) {

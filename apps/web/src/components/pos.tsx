@@ -89,9 +89,15 @@ async function prepareLogo(file: File) {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw Error();
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const logo = canvas.toDataURL("image/webp", 0.91);
-    if (!/^data:image\/(webp|png);base64,/.test(logo) || logo.length > 349550) throw Error();
-    return logo;
+    // Keep the compact inline logo contract. Server handles WebP encoding and retries.
+    for (;;) {
+      const logo = canvas.toDataURL(file.type === "image/jpeg" ? "image/jpeg" : "image/png", 0.94);
+      if (/^data:image\/(jpeg|png);base64,/.test(logo) && logo.length <= 349550) return logo;
+      if (canvas.width <= 1 && canvas.height <= 1) throw Error();
+      canvas.width = Math.max(1,Math.floor(canvas.width * 0.8));
+      canvas.height = Math.max(1,Math.floor(canvas.height * 0.8));
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    }
   } finally {
     URL.revokeObjectURL(url);
   }

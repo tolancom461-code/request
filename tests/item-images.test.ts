@@ -69,3 +69,24 @@ describe("centrally generated image pairs", () => {
     expect(tx.item.updateMany).toHaveBeenCalledOnce();
   });
 });
+
+describe("background uploads", () => {
+  it("refuses invalid uploads before publishing the source and queues no re-encode inside storage", async () => {
+    const storage = new StorageService();
+    const send = vi.fn().mockResolvedValue({});
+    vi.spyOn(storage,"client").mockReturnValue({send} as never);
+    const jpg = await source(50,50).jpeg().toBuffer();
+    await expect(storage.putItemImage("x",jpg,"image/png",jpg.length)).rejects.toThrow();
+    await expect(storage.putItemImage("x",jpg,"image/jpeg",jpg.length+1)).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
+    const key = await storage.putItemImage("x",jpg,"image/jpeg",jpg.length);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0].input).toMatchObject({Key:key,ContentType:"image/jpeg",Body:jpg});
+    expect(key).toMatch(/\/upload-v1\/.+\.jpeg$/);
+  });
+
+  it("backs off failed conversions without abandoning a valid source", async () => {
+    const {retryMs} = await import("../apps/api/src/image-worker");
+    expect([1,2,3,12,100].map(retryMs)).toEqual([30000,60000,120000,3600000,3600000]);
+  });
+});

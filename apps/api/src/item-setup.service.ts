@@ -1,3 +1,5 @@
+import { queuePhoto } from "./image-queue.js";
+import { samePhoto, uploadKey } from "./item-images.js";
 import { indexProducts } from "./invoice-search.js";
 import {
   BadRequestException,
@@ -175,6 +177,7 @@ export class ItemSetupService {
         const savedItem = before
           ? await tx.item.update({ where: { id }, data })
           : await tx.item.create({ data: { id, ...data } });
+        await queuePhoto(tx, "item", id, nextImageKey);
         await indexProducts(tx, [savedItem], !!before);
         const currentBase = await tx.itemUnit.findFirst({
           where: { itemId: id, isBaseUnit: true },
@@ -237,8 +240,14 @@ export class ItemSetupService {
           .catch(() => undefined);
       return result;
     } catch (error) {
-      if (nextImageKey)
-        await this.storage.removeItemImage(nextImageKey).catch(() => undefined);
+      if (nextImageKey) {
+        // Keep a committed image if the transaction acknowledgement was lost.
+        const current = uploadKey(nextImageKey)
+          ? await this.prisma.item.findUnique({ where: { id }, select: { imageObjectKey: true } })
+          : null;
+        if (!samePhoto(current?.imageObjectKey ?? null, nextImageKey))
+          await this.storage.removeItemImage(nextImageKey).catch(() => undefined);
+      }
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === "P2002"

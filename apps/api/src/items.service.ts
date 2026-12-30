@@ -1,3 +1,5 @@
+import { queuePhoto } from "./image-queue.js";
+import { samePhoto, sourceKey, readyKey } from "./item-images.js";
 import { indexProducts } from "./invoice-search.js";
 import { requestableItem } from "./branch-pos.js";
 import { createHash } from "node:crypto";
@@ -131,21 +133,23 @@ export class ItemsService {
     const before = await this.prisma.item.findUnique({ where: { id, ...filter }, select: { imageObjectKey: true } });
     if (!before) throw new NotFoundException("Item was not found.");
     const fingerprint = operation && createHash("sha256").update(JSON.stringify([actorUserId,id,operation.id,operation.previous,contentType])).update(bytes).digest("hex");
-    const replay = (key: string | null) => !!fingerprint && key?.startsWith(`items/${id}/webp-v1/${fingerprint}-`);
+    const replay = (key: string | null) => !!fingerprint && (key?.startsWith(`items/${id}/webp-v1/${fingerprint}-`) || sourceKey(key)?.startsWith(`items/${id}/upload-v1/${fingerprint}-`));
     if (replay(before.imageObjectKey)) return { imageObjectKey: before.imageObjectKey };
-    if (operation && operation.previous !== before.imageObjectKey) throw new ConflictException("Item image changed.");
+    if (operation && !samePhoto(operation.previous, before.imageObjectKey)) throw new ConflictException("Item image changed.");
     const nextKey = await this.storage.putItemImage(id, bytes, contentType, size, fingerprint);
     try {
       await this.prisma.$transaction(async (tx) => {
-        const changed = await tx.item.updateMany({ where: { id, ...filter, imageObjectKey: before.imageObjectKey }, data: { imageObjectKey: nextKey } });
+        const base = before.imageObjectKey;
+        const changed = await tx.item.updateMany({ where: { id, ...filter, imageObjectKey: base ? { in: [base, readyKey(base)] } : null }, data: { imageObjectKey: nextKey } });
         if (changed.count !== 1) throw new ConflictException("Item image changed.");
+        await queuePhoto(tx,"item",id,nextKey);
         await this.audit(tx, actorUserId, "item", id, "image_replaced", { imageObjectKey: before.imageObjectKey ? "present" : null }, { imageObjectKey: "present", ...(branchId ? {branchId} : {}) });
       }, txOptions);
     } catch (error) {
       // A lost DB acknowledgement must never delete a successfully published image.
       const current = await this.prisma.item.findUnique({where:{id},select:{imageObjectKey:true}});
-      if (current?.imageObjectKey !== nextKey) await this.storage.removeItemImage(nextKey).catch(() => undefined);
-      if (current && (current.imageObjectKey === nextKey || replay(current.imageObjectKey))) return current;
+      if (!samePhoto(current?.imageObjectKey ?? null,nextKey)) await this.storage.removeItemImage(nextKey).catch(() => undefined);
+      if (current && (samePhoto(current.imageObjectKey,nextKey) || replay(current.imageObjectKey))) return current;
       throw error;
     }
     if (before.imageObjectKey) await this.storage.removeItemImage(before.imageObjectKey).catch(() => undefined);
@@ -155,7 +159,7 @@ export class ItemsService {
   async removeImage(id: string, actorUserId: string) {
     const before = await this.prisma.item.findUnique({ where: { id }, select: { imageObjectKey: true } });
     if (!before) throw new NotFoundException("Item was not found.");
-    await this.prisma.$transaction(async (tx) => { const removed = await tx.item.updateMany({ where: { id, imageObjectKey: before.imageObjectKey }, data: { imageObjectKey: null } });
+    await this.prisma.$transaction(async (tx) => { const removed = await tx.item.updateMany({ where: { id, imageObjectKey: before.imageObjectKey ? {in:[before.imageObjectKey,readyKey(before.imageObjectKey)]} : null }, data: { imageObjectKey: null } });
       if (removed.count !== 1) throw new ConflictException("Item image changed.");
       await this.audit(tx, actorUserId, "item", id, "image_removed", { imageObjectKey: before.imageObjectKey ? "present" : null }, { imageObjectKey: null }); }, txOptions);
     if (before.imageObjectKey) await this.storage.removeItemImage(before.imageObjectKey).catch(() => undefined);

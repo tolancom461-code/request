@@ -1,4 +1,4 @@
-import { CART_PREFIX } from "./cart-storage";
+import { CART_PREFIX, isRetiredWork, isTrialCartKey } from "./cart-storage";
 import Dexie from "dexie";
 import { taskPath, myTasks } from "./sync-contract";
 import type { Snapshot } from "./branch-cache";
@@ -21,7 +21,7 @@ export const pending = workspaces.table<Work,string>("pending");
 
 export const draftKey = (scope: string) => CART_PREFIX + scope;
 
-const requestPage = /^\/api\/v1\/(?:requisitions|requisition\/offline|operations|manager\/requests|warehouse\/requests|reports\/requests)(?:[/?]|$)/;
+const requestPage = /^\/api\/v1\/(?:requisitions|requisition\/offline|operations|manager\/requests|warehouse\/requests|reports|notifications)(?:[/?]|$)/;
 export function pageKey(scope: string, path: string) {
   return (requestPage.test(path) ? CART_PREFIX : "") + scope + ":" + path;
 }
@@ -64,10 +64,14 @@ export async function removeTrialPages() {
   }));
 }
 
+export function removeTrialWork() {
+  return pending.filter(isRetiredWork).delete();
+}
+
 export async function removeTrialDrafts() {
-  // Only unversioned actor:branch keys belonged to the trial.
+  // The first release used unversioned actor:branch keys.
   const keys = await drafts.toCollection().primaryKeys();
-  await drafts.bulkDelete(keys.filter(key => /^[^:]+:[^:]+$/.test(key)));
+  await drafts.bulkDelete(keys.filter(key => isTrialCartKey(key) || /^[^:]+:[^:]+$/.test(key)));
 }
 
 export async function localCatalog(scope: string) {

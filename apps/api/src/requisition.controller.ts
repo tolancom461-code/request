@@ -34,7 +34,7 @@ export class RequisitionController {
       throw new ForbiddenException("Cart belongs to a different session user.");
     }
     // Older clients can reconnect before they have downloaded the new service worker.
-    if (request.headers["x-cart-generation"] !== "2") {
+    if (request.headers["x-cart-generation"] !== "3") {
       throw new GoneException("تم إلغاء السلال التجريبية. أغلق روم وأعد فتحه مع الاتصال بالإنترنت لتحديثه.");
     }
     return id.parse(operationId);
@@ -62,6 +62,13 @@ export class RequisitionController {
   @Get("requisition/branches/:branchId/categories")
   @Permissions("branch.read")
   categories(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Query("view") view?: string) { return this.requisitions.categories(this.user(request), id.parse(branchId), view === "pos"); }
+
+  @Get("requisition/branches/:branchId/cart-images")
+  @Permissions("branch.read")
+  cartImages(@Req() request: RequestWithSession, @Param("branchId") branchId: string, @Query("ids") ids: unknown) {
+    const links = z.array(id).min(1).max(48).parse(z.string().parse(ids).split(","));
+    return this.requisitions.cartImages(this.user(request), id.parse(branchId), links);
+  }
 
   @Get("requisition/branches/:branchId/items")
   @Permissions("branch.read")

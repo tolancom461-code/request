@@ -45,18 +45,22 @@ export class NotificationService {
   }
 
   private notifyScoped(tx: Tx, branchId: string, occurredAt: Date,
-    permission: "request.review" | "warehouse.process", type: string, payload: Prisma.InputJsonValue,
+    permission: "request.review" | "warehouse.process" | "chef.manage", type: string, payload: Prisma.InputJsonValue,
     owner?: { id: string; payload: Prisma.InputJsonValue }) {
     // EXISTS gives one delivery per user even when several roles grant permission.
     // An administrator bypasses branch scope only. The creator's approval is a separate event.
     const approved = owner ? Prisma.sql`
       UNION ALL SELECT UUID(), ${owner.id}, 'request.approved', ${JSON.stringify(owner.payload)}, ${occurredAt}`
       : Prisma.empty;
+    const extraGrant = type === "chef.sent" ? Prisma.sql`AND EXISTS (
+      SELECT 1 FROM user_roles ru JOIN role_permissions rr ON rr.role_id=ru.role_id
+      JOIN permissions pp ON pp.id=rr.permission_id WHERE ru.user_id=u.id AND pp.code='purchase.prepare'
+    )` : Prisma.empty;
     return tx.$executeRaw`
       INSERT INTO notifications (id, recipient_user_id, type, payload, created_at)
       SELECT UUID(), u.id, ${type}, ${JSON.stringify(payload)}, ${occurredAt}
       FROM users u
-      WHERE ${operationalRecipient}
+      WHERE ${operationalRecipient} ${extraGrant}
         AND EXISTS (
           SELECT 1 FROM user_roles ur
           JOIN role_permissions rp ON rp.role_id = ur.role_id
@@ -69,6 +73,13 @@ export class NotificationService {
                      WHERE ar.user_id = u.id AND r.code = 'system_admin')
         )
       ${approved}`;
+  }
+
+  chefOrder(tx: Tx, branch: RequestWithBranch["branch"], number: string, state: string) {
+    const sent = state === "sent", at = new Date();
+    return this.notifyScoped(tx, branch.id, at, sent ? "warehouse.process" : "chef.manage",
+      "chef." + state, { branch, requestNumber: number, occurredAt: at.toISOString(),
+        route: sent ? "#/chef/warehouse" : "#/chef/purchases" });
   }
 
   async operationsChanges(tx: Tx, changes: { request: RequestWithBranch; reason: string }[]) {

@@ -146,6 +146,12 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       await waitFor(() => expect(dialog.getByRole("img", {name:"Rice"}).getAttribute("src")).toBe("blob:local-webp"));
       await user.click(dialog.getByRole("button", {name:"Increase quantity"}));
       expect(dialog.getByRole("button", {name:"Quantity"}).textContent).toBe("2");
+      await user.click(dialog.getByRole("button", {name:"Add to cart"}));
+      await user.click(await screen.findByRole("button", {name:/^Cart/}));
+      const review = within(await screen.findByRole("dialog"));
+      await waitFor(() => expect(review.getByRole("img", {name:"Rice"}).getAttribute("src")).toBe("blob:local-webp"));
+      expect(review.getByText("OFFLINE")).toBeTruthy();
+      expect(localStorage.getItem(cartKey(actor, branch.id))).not.toContain("blob:");
       expect(fetch).not.toHaveBeenCalled();
       view.unmount();
       vi.mocked(fetch).mockResolvedValueOnce(photo());
@@ -154,6 +160,7 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       expect(await missingPhotos(catalog.items)).toBe(0);
       expect(await usableBaseline(catalog)).toBe(catalog);
     } finally {
+      localStorage.removeItem(cartKey(actor, branch.id));
       localStorage.removeItem(ACCESS_KEY);
       vi.unstubAllGlobals();
     }
@@ -485,6 +492,30 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(dialog.getByText(status === "returned" ? "Reason for return" : "Reason for rejection")).toBeTruthy();
   });
 
+  test("restores remote cart images by link in one batch and tolerates a missing photo", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const items = ["oil","milk","missing"].map(id => ({...initialRequest.items[0]!, id, branchItemId:id,
+      item:{...initialRequest.items[0]!.item,nameEn:id}}));
+    const draft = {...initialRequest, activeLineCount:items.length, items};
+    vi.mocked(fetch).mockImplementation(async (input,init) => {
+      if (String(input).includes("/requisitions?")) return json({data:[draft],total:1});
+      if (String(input).endsWith("/requisitions/request-dom")) return json(draft);
+      if (String(input).includes("/cart-images?")) return json([
+        {branchItemId:"milk",imageUrl:"/milk.webp"}, {branchItemId:"oil",imageUrl:"/oil.webp"},
+      ]);
+      return original(input,init);
+    });
+    render(<I18nextProvider i18n={i18n}><RequisitionPage online /></I18nextProvider>);
+    await user.click(await screen.findByRole("button", {name:"My requests"}));
+    await user.click(await screen.findByRole("button", {name:"Open"}));
+    const review = within(await screen.findByRole("dialog"));
+    expect((await review.findByRole("img",{name:"oil"})).getAttribute("src")).toBe("/oil.webp");
+    expect(review.getByRole("img",{name:"milk"}).getAttribute("src")).toBe("/milk.webp");
+    expect(review.getByRole("button",{name:"Edit missing"})).toHaveProperty("disabled",false);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/cart-images?"))).toHaveLength(1);
+  });
+
   test("keeps the submission confirmation visible but clears the editable cart", async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => String(input).endsWith("/request-dom/submit")
@@ -631,6 +662,8 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
       if (path.includes("/items?")) {
         const catalog = await (await original(input, init)).json();
         catalog.data[0].units = [{ ...initialRequest.items[0]!.unit, id: "unit-piece", isBaseUnit: true }];
+        catalog.data[0].imageUrl = "/test-rice.webp";
+        catalog.data[0].imageAvailable = true;
         return json(catalog);
       }
       if (init?.method) {
@@ -648,6 +681,8 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: /^Cart/ }));
     expect(screen.getByRole("button", { name: "Submit for approval" })).toHaveProperty("disabled", true);
+    expect(within(screen.getByRole("dialog")).getByRole("img", {name:"Rice"}).getAttribute("src")).toBe("/test-rice.webp");
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/cart-images?"))).toBe(false);
     await user.click(screen.getByRole("button", { name: "Edit Rice" }));
     await user.click(screen.getByRole("button", { name: "Quantity" }));
     await user.click(screen.getByRole("button", { name: "7" }));
@@ -672,7 +707,7 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     const keys: string[] = [];
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (init?.method === "POST") {
-        expect(new Headers(init.headers).get("x-cart-generation")).toBe("2");
+        expect(new Headers(init.headers).get("x-cart-generation")).toBe("3");
         keys.push(new Headers(init.headers).get("x-cart-operation")!);
         if (keys.length === 1) throw new TypeError("lost response");
       }

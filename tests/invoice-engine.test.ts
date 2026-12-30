@@ -16,6 +16,8 @@ import {
   supplierRuleKey,
   suggestSuppliers,
   ruleKey,
+  invoiceRuleLookup,
+  applicableInvoiceRules,
   outputSchema,
 } from "../apps/api/src/invoice-engine.js";
 import { separateBuyer, buyerTax } from "../apps/api/src/invoice-buyer.js";
@@ -181,6 +183,51 @@ it("converts packs only with a known factor and checks inclusive, exclusive and 
   expect(v.lines[2].problems).toContain("unit");
   expect(calculate({ ...draft, total: "350" }).errors).toContain("total");
   expect(calculate({ ...draft, discount: "10", net: "350", total: "350" }).errors).toEqual([]);
+});
+it("reads an approved outer pack through the OCR variant without changing the source or key", () => {
+  const input = { ...row, unit: "أونر 24 حبة" };
+  const key = ruleKey(input);
+  const lookup = invoiceRuleLookup(input);
+  const rule = {
+    effective: new Date("2026-01-01"),
+    matchKey: ruleKey({ ...input, unit: "اوتر 24 حبة" }),
+    itemId: "milk",
+    baseUnitId: "piece",
+    factor: new Prisma.Decimal(24),
+  };
+  const item = {
+    id: "milk", nameAr: "حليب", nameEn: null, nameUr: null, barcode: null, sku: "M",
+    itemUnits: [{
+      unitId: "piece", isBaseUnit: true, conversionFactorToBase: new Prisma.Decimal(1),
+      unit: { nameAr: "حبة", nameEn: null, code: "ea" },
+    }],
+  };
+  const pick = (rules: typeof rule[], catalog = [item]) => applicableInvoiceRules(lookup, rules, catalog);
+  expect(input.unit).toBe("أونر 24 حبة");
+  expect(lookup.key).toBe(key);
+  expect(lookup.alternate).toBe(rule.matchKey);
+  expect(lookup.key).not.toBe(rule.matchKey);
+  expect(matchRow(input, [item], pick([rule]))).toMatchObject({ evidence: "memory", factor: "24" });
+  expect(pick([])).toEqual([]);
+  expect(pick([rule], [])).toEqual([]);
+  expect(pick([rule, { ...rule, itemId: "other" }])).toEqual([]);
+  expect(pick([{ ...rule, factor: new Prisma.Decimal(12) }, rule])).toEqual([]);
+  expect(pick([{ ...rule, factor: new Prisma.Decimal(12) }])).toEqual([]);
+  expect(pick([{ ...rule, baseUnitId: "kg" }])).toEqual([]);
+  const gram = { ...item.itemUnits[0], unit: { nameAr: "جرام", nameEn: null, code: "g" } };
+  expect(pick([rule], [{ ...item, itemUnits: [gram] }])).toEqual([]);
+  const exact = { ...rule, matchKey: key, effective: new Date("2025-01-01") };
+  expect(pick([rule, exact])).toEqual([exact]);
+  expect(invoiceRuleLookup({ ...input, pack: "other" }).alternate).not.toBe(rule.matchKey);
+  expect(invoiceRuleLookup({ ...input, unit: "أونر 12 حبة" }).alternate).not.toBe(rule.matchKey);
+  expect(invoiceRuleLookup({ ...input, unit: "أونر12حبة" }).alternate)
+    .toBe(ruleKey({ ...input, unit: "اوتر12حبة" }));
+});
+it("does not reinterpret weights, unspecified counts, or unrelated invoice units as outer packs", () => {
+  for (const unit of [null, "أونر", "أونر 0 حبة", "أونر 2.5 حبة", "أونر 24 كيس", "جم", "كجم", "اوتر12حبة"]) {
+    expect(invoiceRuleLookup({ ...row, unit }).alternate).toBeUndefined();
+  }
+  expect(invoiceRuleLookup({ ...row, name: null, unit: "أونر12حبة" }).alternate).toBeUndefined();
 });
 it("keeps ambiguous names, conflicting barcodes and changed packs for review", () => {
   const product = {

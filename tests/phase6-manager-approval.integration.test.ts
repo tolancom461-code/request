@@ -161,7 +161,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     const commands = [{ id: branchItemId, itemUnitId: baseUnitId }, ...extra].map(x => ({
       kind: "add", key: randomUUID(), branchItemId: x.id, itemUnitId: x.itemUnitId, requestedQuantity: "2",
     }));
-    const headers = (key: string) => ({ ...mutationHeaders(employeeLogin), "X-Cart-Actor": employeeId, "X-Cart-Generation": "2", "X-Cart-Operation": key });
+    const headers = (key: string) => ({ ...mutationHeaders(employeeLogin), "X-Cart-Actor": employeeId, "X-Cart-Generation": "3", "X-Cart-Operation": key });
     const save = (ops: typeof commands) => request(app.getHttpServer()).post(url(root + "/cart-batch"))
       .set(headers(ops[0]!.key)).send({ status: "draft", commands: ops, expectedRowVersion: rowVersion });
     expect((await save([...commands.slice(0, -1), { ...commands[19]!, itemUnitId: foreignUnitId }])).status).toBe(400);
@@ -214,7 +214,7 @@ describe("Phase 6 branch manager approval workflow", () => {
     await isolated.getHttpAdapter().getInstance().ready();
     const server = isolated.getHttpServer();
     const headers = (key: string) => ({ ...mutationHeaders(employeeLogin), "X-Cart-Actor": employeeId,
-      "X-Cart-Generation": "2", "X-Cart-Operation": key });
+      "X-Cart-Generation": "3", "X-Cart-Operation": key });
     const firstLine = { branchItemId, itemUnitId: baseUnitId, requestedQuantity: "1" };
     const draft = await request(server).post(url("/requisitions")).set(headers(randomUUID()))
       .send({branchId, firstLine}).expect(201);

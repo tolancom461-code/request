@@ -4,7 +4,7 @@ export const reportTabs = ["dashboard", "quantities", "requests", "branches", "i
 export type ReportTab = typeof reportTabs[number];
 export const reportTabPath = (tab: ReportTab) => tab === "dashboard" ? "#/reports" : `#/reports/${tab}`;
 
-type WorkspaceView = "tasks" | "invoices" | "dashboard" | "photos" | "requisitions" | "manager" | "inspect" | "warehouse" | "reports" | "items" | "audit" | "admin";
+type WorkspaceView = "chef" | "tasks" | "invoices" | "dashboard" | "photos" | "requisitions" | "manager" | "inspect" | "warehouse" | "reports" | "items" | "audit" | "admin";
 type WorkspaceRoute = {
   path: string;
   key: string;
@@ -23,8 +23,12 @@ export const workspaceRoutes: readonly WorkspaceRoute[] = [
   { path: "#dashboard", key: "dashboard", permissions: ["reports.view"], view: "dashboard", matches: path => path === "#/dashboard" },
   { path: "#/requisitions", key: "requisitions", permissions: ["branch.read", "request.submit"], view: "requisitions" },
   { path: "#/manager/requisitions", key: "managerInbox", permissions: ["request.review"], view: "manager", matches: path => managerDetail.test(path) },
+  ...["catalog","recipes","trials","purchases","approved","metrics"].map((section):WorkspaceRoute=>({
+    path:"#/chef/"+section,key:"chef_"+section,view:"chef",permissions:["chef.manage"]
+  })),
   { path: "#/warehouse/inspection", key: "stockInspection", permissions: ["warehouse.inspect"], view: "inspect" },
   { path: "#/warehouse/requests", key: "warehouseQueue", permissions: ["warehouse.process", "purchase.prepare"], view: "warehouse", matches: path => warehouseDetail.test(path) },
+  { path:"#/chef/warehouse",key:"chef_warehouse",view:"chef",permissions:["warehouse.process","purchase.prepare"] },
   { path: "#/purchases/tasks", key: "myAssignments", permissions: ["purchase.tasks"], view: "tasks" },
   { path: "#/purchases/invoices", key: "invoiceWorkspace", permissions: ["invoice.workspace"], view: "invoices" },
   { path: "#/reports", key: "reports", permissions: ["reports.view"], view: "reports", matches: path => reportPaths.has(path) },

@@ -1,3 +1,5 @@
+import {DailySwitch,orderKind} from "../daily-switch";
+import {useTranslation} from "react-i18next";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { WORKFLOW_CHANGED } from "../../session-events";
 import { SYNCED, type SyncedWork } from "../../workspace-store";
@@ -42,6 +44,8 @@ export function InboxPage(p: Props) {
     [id, pick] = useState(""),
     [monthly, select] = useState(0),
     [reason, explain] = useState<string | null>(null);
+  const [confirm,setConfirm]=useState("");
+  const {t:label}=useTranslation();
   const term = useSearchTerm(q);
   const [incoming, refreshInbox] = useState(0);
   useEffect(() => {
@@ -91,19 +95,23 @@ export function InboxPage(p: Props) {
   useLayoutEffect(() => {
     if (!d || (id && o)) return;
     pick(d.orders[0]?.id ?? "");
+    setConfirm("");
+    select(orderKind.get(p.scope+(d.orders[0]?.id??""))?1:0);
     if (id) {
-      select(0);
       explain(null);
     }
-  }, [d, o, id]);
+  }, [d, o, id, p.scope]);
   const waiting = o && p.pending.includes(o.id);
   function decide(reject: boolean) {
     if (!o || waiting) return;
+    if(!reject && monthly && confirm!==o.id+":"+o.version){ setConfirm(o.id+":"+o.version);return }
+    setConfirm("");
     const body = {
       expectedRowVersion: o.version,
       ...(reject ? { reason: reason?.trim() } : { fulfillmentKind: monthly ? "monthly" : "daily" }),
     };
     const clear = () => {
+      orderKind.delete(p.scope+o.id);
       explain(null);
       select(0);
       if (page > 1 && d?.orders.length === 1) go(1);
@@ -121,7 +129,7 @@ export function InboxPage(p: Props) {
   return (
     <div className="rom-ops area">
       <Banner
-        title={t("مراجعة طلبات الفروع", "Branch approvals", "برانچ کی درخواستیں")}
+        title={t("طلبات المطاعم", "Branch approvals", "برانچ کی درخواستیں")}
         reload={w.refresh}
         metrics={[
           [counters?.pending ?? "—", t("بانتظار القرار", "Pending", "زیر غور")],
@@ -157,12 +165,11 @@ export function InboxPage(p: Props) {
           </div>
           <div className="railbody">
             {d?.orders.map(x => (
-              <button
-                key={x.id}
-                className={"pick " + (o === x ? "selected" : "")}
+              <div className="chef-request" key={x.id}>
+              <button className={"pick " + (o === x ? "selected" : "")}
                 onClick={() => {
-                  pick(x.id);
-                  select(0);
+                  pick(x.id); setConfirm("");
+                  select(orderKind.get(p.scope+x.id)?1:0);
                 }}
               >
                 <div className="product">
@@ -183,6 +190,10 @@ export function InboxPage(p: Props) {
                   </small>
                 </div>
               </button>
+              {!history && !p.pending.includes(x.id) && p.permissions.includes("request.approve") &&
+                <DailySwitch daily={o===x?!monthly:!orderKind.get(p.scope+x.id)}
+                  change={daily=>{pick(x.id);setConfirm("");select(daily?0:1);orderKind.set(p.scope+x.id,!daily)}}/>}
+              </div>
             ))}
           </div>
           {d && d.total > 15 && <Pages page={page} total={d.total} set={go} />}
@@ -221,7 +232,7 @@ export function InboxPage(p: Props) {
                 ) : (
                   <div className="row">
                     <b>{t("نوع الطلبية", "Type", "قسم")}</b>
-                    <Seg items={[kind("daily"), kind("monthly")]} value={monthly} set={select} />
+                    <Pill>{kind(monthly?"monthly":"daily")}</Pill>
                   </div>
                 )}
               </div>
@@ -272,6 +283,10 @@ export function InboxPage(p: Props) {
                     </>
                   ))}
               </div>
+              {!!confirm && confirm===o.id+":"+o.version && monthly===1 && !history && <Modal title={name(o.branch)+" · "+o.number} close={()=>setConfirm("")}
+                foot={<><button className="btn reject" disabled={w.busy||!!waiting} onClick={()=>decide(false)}>{label("chef_monthlyConfirm")}</button><button className="btn" onClick={()=>setConfirm("")}>{label("cancel")}</button></>}>
+                <div role="alert" style={{border:"2px solid #bc3434",color:"#982626",padding:16,borderRadius:10}}>{label("chef_monthlyAlert")}</div>
+              </Modal>}
               {reason !== null && (
                 <Modal
                   title={name(o.branch) + " · " + o.number}

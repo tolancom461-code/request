@@ -140,7 +140,9 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
     ? "/api/v1/requisition/branches/" + branchId + categoryPath + "/items?" + params : null, pos?.revision, readable);
   const items = useMemo(() => snapshot ? localPage(snapshot, categoryId, term, locale, catalogPage, POS_PAGE_SIZE)
     : catalog.data, [snapshot, categoryId, term, locale, catalogPage, catalog.data]);
-  const editItem = editingLine && (snapshot?.items ?? items?.data)?.find(item => item.branchItemId === editingLine.branchItemId);
+  const catalogByLink = useMemo(() => new Map((snapshot?.items ?? items?.data ?? [])
+    .map(item => [item.branchItemId, item])), [snapshot?.items, items?.data]);
+  const editItem = editingLine && catalogByLink.get(editingLine.branchItemId);
   const editLookup = usePageData<CatalogPage>("catalog", editingLine && !editItem && !snapshot && online && branchId
     ? "/api/v1/requisition/branches/" + branchId + "/items?" + new URLSearchParams({
       page: "1", pageSize: String(POS_PAGE_SIZE), locale, search: editingLine.sku,
@@ -223,7 +225,7 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
     if (!request || busy || hardFailure) return;
     setError(null);
     try {
-      const local = line.units ?? (snapshot?.items ?? items?.data)?.find(i => i.branchItemId === line.branchItemId)?.units;
+      const local = line.units ?? catalogByLink.get(line.branchItemId)?.units;
       if (!local) setBusy(true);
       setEditUnits(local ?? await unitsFor(line.branchItemId));
       setEditUnitId(line.itemUnitId);
@@ -437,8 +439,7 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
         item={selection} error={error} syncError={syncError} busy={busy || hardFailure}
         onClose={() => { setError(null); setSelection(null); }} onSave={() => void addLine()}
         quantity={quantity} setQuantity={setQuantity} setUnitId={setUnitId} unitId={unitId} units={units} />}
-      {cartOpen && displayedRequest && <CartDialog submissionQueued={sync.submitting} error={error} local={localCart} blocked={localCart ? hardFailure : blocked} syncNotice={<>{indicator}{queued}{syncError}</>} busy={busy || hardFailure} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={snapshot ? { ...displayedRequest, items: displayedRequest.items.map(line => ({ ...line,
-        units: line.units ?? snapshot.items.find(item => item.branchItemId === line.branchItemId)?.units })) } : displayedRequest} t={t} />}
+      {cartOpen && displayedRequest && <CartDialog key={displayedRequest.branch.id} catalog={catalogByLink} paged={!snapshot} submissionQueued={sync.submitting} error={error} local={localCart} blocked={localCart ? hardFailure : blocked} syncNotice={<>{indicator}{queued}{syncError}</>} busy={busy || hardFailure} language={i18n.language} online={online} onClose={() => { setError(null); setCartOpen(false); setPreview(null); }} onEdit={(line) => void beginEditLine(line)} onRemove={(line) => void removeLine(line)} onSubmit={() => setConfirmOpen(true)} request={displayedRequest} t={t} />}
       {editingLine && <QuantityDialog editing title={t("editRecord", { name: t("quantity") })}
         name={localized(editingLine.item, i18n.language)}
         item={editItem ?? editLookup.data?.data.find(item => item.branchItemId === editingLine.branchItemId)}
@@ -466,8 +467,61 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
   );
 }
 
-function CartDialog({ submissionQueued, local, blocked, syncNotice, error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { submissionQueued: boolean; local: boolean; blocked: boolean; syncNotice: React.ReactNode; error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
-  const active = request.items.filter((line) => line.lineStatus === "active"); const editable = isEditable(request) && !submissionQueued; const statusKey = request.status === "ready" ? "request_ready" : request.status;
+type CartPhoto = Pick<CatalogItem, "imageUrl" | "localImage" | "branchItemId">;
+
+function useCartPhotos(request: RequestDetail, catalog: ReadonlyMap<string, CatalogItem>, pagedOnline: boolean) {
+  const [extra, setExtra] = useState<Map<string, CartPhoto>>(() => new Map());
+  const branchId = request.branch.id;
+  const missing = pagedOnline ? [...new Set(request.items
+    .filter(line => line.lineStatus === "active" && !catalog.has(line.branchItemId))
+    .map(line => line.branchItemId))].join(",") : "";
+  useEffect(() => {
+    if (!missing) return;
+    const controller = new AbortController();
+    const ids = missing.split(",");
+    const load = async () => {
+      // Only for remote pages. A branch POS already holds the full local catalog.
+      for (let i = 0; i < ids.length && !controller.signal.aborted; i += 48) {
+        const batch = ids.slice(i, i + 48);
+        const path = "/api/v1/requisition/branches/" + branchId + "/cart-images?ids=" + batch.join(",");
+        const photos = await api<CartPhoto[]>(path, { signal: controller.signal, cache: "no-store" });
+        if (controller.signal.aborted || !Array.isArray(photos)) return;
+        setExtra(previous => {
+          const next = new Map(previous);
+          for (const photo of photos) next.set(photo.branchItemId, photo);
+          return next;
+        });
+      }
+    };
+    void load().catch(() => { /* An unavailable preview must not block editing or submission. */ });
+    return () => controller.abort();
+  }, [branchId, missing]);
+  return (id: string) => catalog.get(id) ?? (pagedOnline ? extra.get(id) : undefined);
+}
+
+function CartItemCell({line, photo, language}: {line: RequestLine; photo?: CartPhoto; language: string}) {
+  const name = localized(line.item, language);
+  return <TableCell>
+    <Box sx={{ display: "flex", gap: 1.25, alignItems: "center", minWidth: 0 }}>
+      <Box sx={{ flexShrink: 0, width: {xs: 48, sm: 60}, aspectRatio: "1", overflow: "hidden",
+        border: "1px solid", borderColor: "divider", borderRadius: 1.5, bgcolor: "background.paper",
+        "& .MuiSvgIcon-root": { fontSize: 26 } }}>
+        <CatalogImage item={photo ?? {imageUrl:null}} alt={name} loading="lazy"
+          key={JSON.stringify([line.branchItemId, photo?.localImage, photo?.imageUrl])} />
+      </Box>
+      <Box sx={{minWidth: 0, overflowWrap: "anywhere"}}>
+        {name}
+        <Typography color="text.secondary" variant="caption" dir="auto" sx={{display:"block"}}>{line.sku}</Typography>
+      </Box>
+    </Box>
+  </TableCell>;
+}
+
+function CartDialog({ catalog, paged, submissionQueued, local, blocked, syncNotice, error, request, busy, online, onClose, onEdit, onRemove, onSubmit, language, t }: { catalog: ReadonlyMap<string, CatalogItem>; paged: boolean; submissionQueued: boolean; local: boolean; blocked: boolean; syncNotice: React.ReactNode; error: string | null; request: RequestDetail; busy: boolean; online: boolean; onClose: () => void; onEdit: (line: RequestLine) => void; onRemove: (line: RequestLine) => void; onSubmit: () => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {
+  const photoFor = useCartPhotos(request, catalog, paged && online);
+  const active = request.items.filter(line => line.lineStatus === "active")
+    .map(line => ({ ...line, units: line.units ?? catalog.get(line.branchItemId)?.units }));
+  const editable = isEditable(request) && !submissionQueued; const statusKey = request.status === "ready" ? "request_ready" : request.status;
   return <Dialog fullScreen={false} fullWidth maxWidth="md" onClose={onClose} open><DialogTitle>{t(editable ? "cartReview" : "requestNumber")}{request.requestNumber && " · " + request.requestNumber}</DialogTitle><DialogContent>
     {isEditable(request) && syncNotice}
     {request.decisionReason && (request.status === "returned" || request.status === "rejected") && (
@@ -476,7 +530,7 @@ function CartDialog({ submissionQueued, local, blocked, syncNotice, error, reque
         <div dir="auto">{request.decisionReason}</div>
       </Alert>
     )}
-    {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}{!online && !submissionQueued && <Alert severity="warning" sx={{ mb: 2 }}>{t(local ? "localMode" : "requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><TableCell>{localized(line.item, language)}<Typography color="text.secondary" variant="caption" sx={{ display: "block" }}>{line.sku}</Typography></TableCell><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || (!online && !line.units)} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy && !blocked} disabled={blocked || !active.length || (!local && !online)} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
+    {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}{!online && !submissionQueued && <Alert severity="warning" sx={{ mb: 2 }}>{t(local ? "localMode" : "requisitionOffline")}</Alert>}{!active.length ? <EmptyState title={t("cartEmpty")} message={t("cartEmptyHint")} /> : <DataGrid component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow><TableCell>{t("item")}</TableCell><TableCell>{t("unit")}</TableCell><TableCell>{t("quantity")}</TableCell><TableCell>{t("status")}</TableCell><TableCell align="right">{t("actions")}</TableCell></TableRow></TableHead><TableBody>{active.map((line) => <TableRow key={line.id}><CartItemCell line={line} language={language} photo={photoFor(line.branchItemId)} /><TableCell>{localized({ nameAr: line.unit.nameAr, nameEn: line.unit.nameEn }, language)}</TableCell><TableCell>{line.requestedQuantity}</TableCell><TableCell><Chip label={t(statusKey)} size="small" /></TableCell><TableCell align="right">{editable && <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, justifyContent: "flex-end" }}><Button disabled={busy || (!online && !line.units)} onClick={() => onEdit(line)} size="small">{t("editRecord", { name: localized(line.item, language) })}</Button><Button color="warning" disabled={busy} onClick={() => onRemove(line)} size="small">{t("remove")}</Button></Box>}</TableCell></TableRow>)}</TableBody></Table></DataGrid>}</DialogContent><DialogActions><Button onClick={onClose}>{t("close")}</Button>{editable && <BusyButton busy={busy && !blocked} disabled={blocked || !active.length || (!local && !online)} onClick={onSubmit} variant="contained">{t(request.status === "returned" ? "resubmit" : "submit")}</BusyButton>}</DialogActions></Dialog>;
 }
 
 function RequestHistory({ history, loading, onOpen, language, t }: { history: RequestList | null; loading: boolean; onOpen: (id: string) => void; language: string; t: (key: string, values?: Record<string, unknown>) => string }) {

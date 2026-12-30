@@ -27,6 +27,7 @@ describe("Shared offline workspace", () => {
   it("excludes authentication, file exports and foreign URLs", () => {
     expect(cacheable(root + "reports/requests?page=1")).toBe(true);
     expect(cacheable(root + "auth/me")).toBe(false);
+    expect(cacheable(root + "requisition/branches/branch/cart-images?ids=link")).toBe(false);
     expect(cacheable(root + "reports/requests/export")).toBe(false);
     expect(cacheable("https://example.org" + manager)).toBe(false);
   });

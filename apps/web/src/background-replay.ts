@@ -1,7 +1,7 @@
 import { binding, carts, removeTrialReplicas, syncLock, type Binding, type Replica } from "./background-store";
-import { CART_GENERATION, CART_PREFIX } from "./cart-storage";
+import { CART_GENERATION, CART_PREFIX, isRetiredWork } from "./cart-storage";
 import { acknowledge, sendHead, type Reply, type Send } from "./components/cart-commands";
-import { acknowledgeTask, forgetRequestPages, pages, pending } from "./offline-db";
+import { acknowledgeTask, forgetRequestPages, pages, pending, removeTrialWork } from "./offline-db";
 import { cartSize, imagePath, imageTimeoutMs, isId, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 import type { Work } from "./workspace-store";
 
@@ -101,7 +101,7 @@ async function syncCart(owner: Binding, token: string, replica: Replica) {
 // One operation per lock. A newly opened window can take over between steps.
 // Rejections for transient failures tell the browser to retry if possible.
 export async function replay(hasWindows: () => Promise<boolean>) {
-  await removeTrialReplicas();
+  await Promise.all([removeTrialReplicas(), removeTrialWork()]);
   if (!navigator.locks) return;
   const owner = await binding.get("current");
   if (!owner || !isId(owner.actor) || !owner.scope || owner.expires <= Date.now()) return;
@@ -113,9 +113,9 @@ export async function replay(hasWindows: () => Promise<boolean>) {
         const active = await binding.get("current");
         if (active?.scope !== owner.scope || active.actor !== owner.actor || active.expires <= Date.now()) return false;
         const work = !owner.branch && (await pending.where("scope").equals(owner.scope)
-          .filter(row => !row.problem).sortBy("created"))[0];
+          .filter(row => !row.problem && !isRetiredWork(row)).sortBy("created"))[0];
         const cart = owner.cart && await carts.where("actor").equals(owner.actor)
-          .filter(row => row.scope === owner.scope && !row.blocked && !!(row.remaining.pending.length || row.remaining.submitKey)).first();
+          .filter(row => row.id.startsWith(CART_PREFIX) && row.scope === owner.scope && !row.blocked && !!(row.remaining.pending.length || row.remaining.submitKey)).first();
         if (!work && !cart) return false;
         if (await hasWindows()) throw retry();
         if (!token) return "verify";

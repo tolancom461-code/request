@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { imageSizeError, itemFormats, maxImageBytes, posKey, webpPair } from "./item-images.js";
+import { imageSizeError, inspectUpload, readyKey, sourceKey, itemFormats, maxImageBytes, posKey, webpPair } from "./item-images.js";
 import { createHash, randomUUID } from "node:crypto";
 import { loadConfig } from "./config.js";
 
@@ -42,12 +42,28 @@ export class StorageService {
   async putItemImage(itemId: string, bytes: Uint8Array, contentType: string, declaredSize: number, fingerprint?: string) {
     this.validateImage(contentType, declaredSize);
     if (bytes.byteLength !== declaredSize) throw new BadRequestException("Image byte length does not match the declared upload size.");
-    return this.storePair(itemId, bytes, contentType, false, fingerprint);
+    const ext = await inspectUpload(bytes, contentType);
+    const Key = `items/${itemId}/upload-v1/${fingerprint ? fingerprint + "-" : ""}${randomUUID()}.${ext}`;
+    await this.client().send(new PutObjectCommand({
+      Bucket: this.config.S3_BUCKET!, Key, Body: bytes, ContentType: contentType, ContentLength: bytes.length,
+      ContentMD5: createHash("md5").update(bytes).digest("base64")
+    }));
+    return Key;
+  }
+
+  async convertUpload(key: string) {
+    const target = readyKey(key);
+    if (target === key) throw new Error("Invalid conversion source.");
+    return this.writePair(target, await this.readItemImage(key), undefined, true);
   }
 
   async storePair(itemId: string, bytes: Uint8Array, contentType?: string, verify = false, fingerprint?: string) {
-    const {main, pos} = await webpPair(bytes, contentType);
     const key = `items/${itemId}/webp-v1/${fingerprint ? fingerprint + "-" : ""}${randomUUID()}.webp`;
+    return this.writePair(key, bytes, contentType, verify);
+  }
+
+  private async writePair(key: string, bytes: Uint8Array, contentType: string | undefined, verify: boolean) {
+    const {main, pos} = await webpPair(bytes, contentType);
     const store = async (Key: string, Body: Buffer) => {
       await this.client().send(new PutObjectCommand({ Bucket: this.config.S3_BUCKET!, Key, Body,
         ContentType: "image/webp", ContentLength: Body.length,
@@ -59,7 +75,8 @@ export class StorageService {
       for (const result of results) if (result.status === "rejected") throw result.reason;
       return key;
     } catch (error) {
-      await this.removeItemImage(key).catch(() => undefined);
+      // Background retries overwrite deterministic outputs. Never remove their original.
+      if (sourceKey(key) === key) await this.removeItemImage(key).catch(() => undefined);
       throw error;
     }
   }
@@ -74,7 +91,7 @@ export class StorageService {
     if (!key) return;
     if (!key.startsWith("items/")) throw new BadRequestException("Invalid item image reference.");
     const client = this.client();
-    await Promise.all([...new Set([key, posKey(key)])].map(Key =>
+    await Promise.all([...new Set([readyKey(key), posKey(readyKey(key)), sourceKey(key)!])].map(Key =>
       client.send(new DeleteObjectCommand({ Bucket: this.config.S3_BUCKET!, Key }))));
   }
 }

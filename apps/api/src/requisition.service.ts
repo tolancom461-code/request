@@ -101,6 +101,21 @@ export class RequisitionService {
     return { page: input.page, pageSize: input.pageSize, total, data };
   }
 
+  // Only paged workspaces need this fallback when reopening a cart outside the visible page.
+  async cartImages(userId: string, branchId: string, links: string[]) {
+    await this.assertBranch(userId, branchId);
+    const rows = await this.prisma.branchItem.findMany({
+      where: { ...this.catalogWhere(branchId), id: { in: links } },
+      select: { id: true, item: { select: { imageObjectKey: true } } },
+    });
+    return Promise.all(rows.map(async ({id, item}) => ({
+      branchItemId: id,
+      imageUrl: item.imageObjectKey
+        ? await this.storage.signedItemImageUrl(posKey(item.imageObjectKey)).catch(() => null)
+        : null,
+    })));
+  }
+
   private readonly catalogChanges = new CatalogChanges();
 
   async offlineCatalog(actor: string, username: string, branchId: string, cursor?: string) {

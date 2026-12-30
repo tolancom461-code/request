@@ -145,12 +145,15 @@ describe("Phase 5 branch requisition workflow", () => {
 
   it("replays acknowledged cart operations once, rejects stale versions and isolates actors", async () => {
     const server = app.getHttpServer();
-    const headers = (key: string) => ({ ...mutate(ownerCookie, ownerCsrf), "X-Cart-Actor": ownerId, "X-Cart-Generation": "2", "X-Cart-Operation": key });
+    const headers = (key: string) => ({ ...mutate(ownerCookie, ownerCsrf), "X-Cart-Actor": ownerId, "X-Cart-Generation": "3", "X-Cart-Operation": key });
     const first = crypto.randomUUID();
     const data = { branchItemId, itemUnitId, requestedQuantity: "2" };
     const before = await prisma.requestRecord.count({where:{branchId}});
     await request(server).post(url("/requisitions"))
       .set({...mutate(ownerCookie,ownerCsrf),"X-Cart-Actor":ownerId,"X-Cart-Operation":first})
+      .send({branchId,firstLine:data}).expect(410);
+    await request(server).post(url("/requisitions"))
+      .set({...headers(first),"X-Cart-Generation":"2"})
       .send({branchId,firstLine:data}).expect(410);
     expect(await prisma.requestRecord.count({where:{branchId}})).toBe(before);
     const create = () => request(server).post(url("/requisitions")).set(headers(first)).send({ branchId, firstLine: data });
@@ -229,7 +232,7 @@ describe("Phase 5 branch requisition workflow", () => {
     const line = await request(app.getHttpServer()).post(url(`/requisitions/${requestId}/items`)).set(mutate(ownerCookie, ownerCsrf)).send({ branchItemId, itemUnitId, requestedQuantity: "1", expectedRowVersion: created.body.rowVersion });
     const submit = (action: string, version: number) => {
       const headers = { ...mutate(ownerCookie, ownerCsrf), ...(keyed ? {
-        "X-Cart-Actor": ownerId, "X-Cart-Generation": "2", "X-Cart-Operation": crypto.randomUUID(),
+        "X-Cart-Actor": ownerId, "X-Cart-Generation": "3", "X-Cart-Operation": crypto.randomUUID(),
       } : {}) };
       return () => request(app.getHttpServer()).post(url(`/requisitions/${requestId}/${action}`))
         .set(headers).send({ expectedRowVersion: version });

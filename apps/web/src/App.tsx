@@ -74,6 +74,7 @@ const AdministrationWorkspace = lazy(async () => ({ default: (await import("./co
 const PhotoWorkspace = lazy(() => import("./components/photo-workspace"));
 const ItemsPage = lazy(async () => ({ default: (await import("./components/items")).ItemsPage }));
 const RequisitionPage = lazy(async () => ({ default: (await import("./components/requisition")).RequisitionPage }));
+const ChefPage = lazy(() => import("./components/chef/chef"));
 const InboxPage = lazy(async () => ({ default: (await import("./components/operations/inbox")).InboxPage }));
 const InspectionPage = lazy(async () => ({ default: (await import("./components/operations/inspection")).InspectionPage }));
 const InvoicePage = lazy(async () => ({ default: (await import("./components/operations/invoices")).InvoicePage }));
@@ -94,6 +95,7 @@ type SessionUser = { workspaceScope?: string; posBranchId?: string; offlineBoot?
 const workspaceIcons = {
   dashboard: DashboardOutlinedIcon,
   requisitions: ShoppingCartOutlinedIcon,
+  chef: AssignmentTurnedInOutlinedIcon,
   manager: AssignmentTurnedInOutlinedIcon,
   tasks: AssignmentTurnedInOutlinedIcon,
   invoices: AssessmentOutlinedIcon,
@@ -364,7 +366,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
       <PageContainer>
         {!sidebarTools && <Toolbar />}
         <Box id="dashboard" sx={{ maxWidth: activeRoute?.view === "requisitions" ? "none" : 1220, mx: "auto" }}>
-          {activeRoute && !["requisitions","manager","inspect","warehouse"].includes(activeRoute.view) && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
+          {activeRoute && !["requisitions","manager","inspect","warehouse","chef"].includes(activeRoute.view) && <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}><Typography color="text.secondary" variant="body2">{t("workspace")}</Typography><Typography color="text.primary" variant="body2">{title}</Typography></Breadcrumbs>}
           {backupScope && <BackupDialog key={backupScope} scope={backupScope} actor={user.id}
             branch={dedicated ? user.posBranchId : undefined} cart={permissions.includes("request.submit")}
             open={backupOpen} show={showBackup} live={workspace.live} />}
@@ -398,6 +400,7 @@ function ApplicationShell({ user, onLogout }: { user: SessionUser; onLogout: () 
       case "invoices": return <InvoicePage key={ops.scope + path} live={ops.live} />;
       case "inspect": return <InspectionPage {...ops} key={ops.scope} />;
       case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;
+      case "chef": return <ChefPage key={ops.scope + path} live={workspace.live} section={path.split("/")[2]} />;
       case "manager": return path === "#/manager/requisitions" ? <InboxPage {...ops} key={ops.scope} /> : <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
       case "warehouse": return <WarehousePage {...ops} key={ops.scope + path} detail={path.split("/")[3]} />;
       case "reports": return <ReportsDashboardPage canExport={workspace.live && permissions.includes("reports.export")} online={available} path={path} />;

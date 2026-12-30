@@ -104,6 +104,13 @@ it("SP-01 checks every primary workspace against a live controller for eight rol
     "#dashboard":"/reports/dashboard", "#/requisitions":"/requisitions",
     "#/manager/requisitions":"/operations/inbox", "#/warehouse/inspection":"/operations/inspection",
     "#/warehouse/requests":"/operations/warehouse", "#/reports":"/reports/filters",
+    "#/chef/catalog":"/chef/"+branchId+"/catalog?page=1&mode=all",
+    "#/chef/recipes":"/chef/"+branchId+"/work",
+    "#/chef/trials":"/chef/"+branchId+"/work",
+    "#/chef/approved":"/chef/"+branchId+"/work",
+    "#/chef/metrics":"/chef/"+branchId+"/work",
+    "#/chef/purchases":"/chef/purchases",
+    "#/chef/warehouse":"/chef/warehouse",
     "#/item-photos":"/item-photos/branches", "#/admin/items":"/admin/items",
     "#/admin/audit":"/admin/audit-logs", "#/admin/user-activity":"/admin/users/"+sessions[admin].id+"/activity",
     "#/admin/history":"/admin/history/summary",
@@ -113,9 +120,9 @@ it("SP-01 checks every primary workspace against a live controller for eight rol
   expect(workspaceRoutes.map(r=>r.path).sort()).toEqual(Object.keys(endpoints).sort());
   const allowed: Record<Role,string[]> = {
     system_admin:Object.keys(endpoints), branch_employee:["#/requisitions"],
-    branch_manager:["#dashboard","#/manager/requisitions","#/reports"],
+    branch_manager:["#dashboard","#/manager/requisitions","#/reports","#/chef/catalog","#/chef/recipes","#/chef/trials","#/chef/approved","#/chef/metrics","#/chef/purchases"],
     warehouse_worker:["#/warehouse/inspection"],
-    warehouse_manager:["#dashboard","#/warehouse/requests","#/reports"],
+    warehouse_manager:["#dashboard","#/warehouse/requests","#/reports","#/chef/warehouse"],
     purchase_agent:["#/purchases/tasks"],data_entry:["#/purchases/invoices"],
     restaurant_assistant:["#/item-photos"],
   };
@@ -124,7 +131,11 @@ it("SP-01 checks every primary workspace against a live controller for eight rol
       const ok = allowed[role].includes(route);
       expect(resolveWorkspaceAccess(route,sessions[role].permissions).path, role + route)
         .toBe(ok ? route : allowed[role][0]);
-      await call(role,path,undefined,ok ? 200 : 403);
+      // The access matrix is a separate synthetic client from the invoice journey.
+      const response = await app.inject({method:"GET",url:prefix+path,headers:sessions[role].headers,
+        remoteAddress:"127.0.1."+(roles.indexOf(role)+2)});
+      expect(response.statusCode,role+" "+path).toBe(ok ? 200 : 403);
+      if (!ok) expect(response.headers["server-timing"]).toBeUndefined();
     }
   }
 }, 120000);
@@ -480,7 +491,7 @@ it("DB-003 rejects a partially invalid cart, refreshes changed snapshots togethe
   }
   const headers = sessions[employee].headers;
   sessions[employee].headers = {
-    ...headers, "x-cart-actor": sessions[employee].id, "x-cart-generation": "2", "x-cart-operation": randomUUID(),
+    ...headers, "x-cart-actor": sessions[employee].id, "x-cart-generation": "3", "x-cart-operation": randomUUID(),
   };
   const send = (status: number) => call(employee, path + "/submit", { expectedRowVersion: version }, status);
   const notices = () => db.notification.findMany({ where: {
@@ -1025,4 +1036,25 @@ it("SP-004 indexes aliases, refreshes only open unmatched drafts and never chang
   await call(admin, base + "/aliases", { remove: alias.id });
   expect((await test(name)).supplierId).toBeNull();
   expect((await call(admin, "/invoices/" + invoice.id)).version).toBe(3);
+});
+
+it("serves a private WebP preview while preserving the exact invoice download", async () => {
+  expect(process.env.ROM_INVOICE_BUCKET).toBeFalsy();
+  const { ImageWorker } = await import("../apps/api/src/image-worker.js");
+  const { createRequire } = await import("node:module");
+  const sharp = createRequire(new URL("../apps/api/package.json", import.meta.url))("sharp");
+  const jpeg = await sharp({create:{width:80,height:64,channels:3,background:"#"+tag.slice(0,6)}}).jpeg().toBuffer();
+  const entry = sessions.data_entry;
+  const upload = await request(app.getHttpServer()).post(prefix+"/invoices")
+    .set(entry.headers).attach("file",jpeg,"sample.jpg").expect(201);
+  const invoice = await call("data_entry","/invoices/"+upload.body.id);
+  const path = "/invoices/file/"+invoice.files[0].id;
+  await call("branch_employee",path+"?view=preview",undefined,403);
+  const read = (suffix:string) => app.inject({method:"GET",url:prefix+path+suffix,headers:entry.headers,remoteAddress:entry.ip});
+  expect((await read("?view=preview")).rawPayload.equals(jpeg)).toBe(true);
+  await app.get(ImageWorker).tick();
+  const preview=await read("?view=preview");
+  expect(preview.headers["content-type"]).toContain("image/webp");
+  expect(preview.headers["cache-control"]).toContain("no-store");
+  expect((await read("")).rawPayload.equals(jpeg)).toBe(true);
 });

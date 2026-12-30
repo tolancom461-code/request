@@ -1,3 +1,4 @@
+import { INSPECTION_PREFIX } from "../../cart-storage";
 import { useState } from "react";
 import {
   Banner,
@@ -31,7 +32,7 @@ export function InspectionPage(p: Props) {
     { t } = useText();
   const { value, failed } = useRead<Board>(root + "inspection", p.refresh + w.revision);
   const run = value?.batches[0];
-  const scope = "rom.inspect.v1:" + p.user + ":" + p.scope;
+  const scope = INSPECTION_PREFIX + p.user + ":" + p.scope;
   return (
     <div className="rom-ops area">
       {w.notice}

@@ -15,7 +15,7 @@ const manifest = folder + "/conversion-" + Date.now() + ".jsonl";
 
 async function run() {
   const rows = await db.item.findMany({ where:{imageObjectKey:{not:null}}, select:{id:true,imageObjectKey:true}, orderBy:{id:"asc"} });
-  const queue = rows.filter(row => !isPair(row.imageObjectKey!));
+  const queue = rows.filter(row => !isPair(row.imageObjectKey!) && !row.imageObjectKey!.includes("/upload-v1/"));
   console.log({total:rows.length, converted:rows.length-queue.length, remaining:queue.length});
   if (!apply) return;
   if (!Number.isSafeInteger(limit) || limit < 1) throw Error("Invalid limit");

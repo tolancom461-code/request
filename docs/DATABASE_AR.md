@@ -2,7 +2,28 @@
 
 [فهرس التوثيق](README.md) · [البنية التقنية](ARCHITECTURE_AR.md) · [الصلاحيات](ACCESS_AR.md)
 
-يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-26.
+يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-29.
+
+## طابور تحويل الصور · IMG-001
+
+يضيف [الترحيل 25](../prisma/migrations/20261229200000_image_jobs/migration.sql) جدولين للرفعات الجديدة دون تغيير صور سابقة.
+
+- يحفظ `image_jobs` نوع العمل `kind` ومعرّف السجل `owner_id` ومفتاح الأصل أو مراجعة الشعار أو بصمة ملف الفاتورة في `source`. يُكتب الطلب في معاملة ربط الصورة. يفهرس `run_at` مع المعرّف لقراءة المستحق ويستخدم `attempts` لمنع عامل قديم من اعتماد نتيجة بعد انتهاء حجزه. يتحقق المعالج من بقاء السجل ومطابقة مرجعه قبل النشر. تُزال المهمة عند النجاح أو زوال الحاجة إليها، وتبقى بعد الفشل المؤقت.
+- يحفظ `invoice_previews` معاينة واحدة لكل `invoice_files.id` وبصمتها الخاصة. يكتب [مصدر الفاتورة](../apps/api/src/invoice-source.ts) إما البايتات في القاعدة أو مفتاحًا في مخزن الفواتير الخاص بحسب مكان الأصل. يزول صف المعاينة بحذف صف الملف. تبقى أجزاء الأصل وبصمته ونسخ JSON دون تغيير.
+- يبقى مصدر صور الأصناف والشيف في مخزن الصور مع مشتقاته بعد التحويل. يشير `items.image_object_key` أو `chef_photos.object_key` للأصل أثناء الانتظار ثم للنسخة الجاهزة. يحلّ الشعار المحوّل محل النسخة المصغّرة في `branch_pos_settings.logo_data_url`. لا تُحفظ نسخة بالحجم الكامل لشعار الفرع.
+
+## وصفات الشيف وطلب مكونات التست · CHEF-001
+
+يضيف [الترحيل الرابع والعشرون](../prisma/migrations/20261229160000_chef_workspace/migration.sql) أربعة جداول ويحدّث اسم الدور ومنح `chef.manage`. لا يغيّر أرقام الطلبات أو إسنادات الفروع.
+
+| الجدول | العلاقة وقاعدة الحفظ |
+| --- | --- |
+| `chef_recipes` | إصدار لفرع واحد. يتفرّد رقم الإصدار داخل `family`، وتمنع `revision` الكتابة فوق مراجعة أحدث. تضم `lines` معرّف المكوّن ونوعه واسمه في الوصفة والسوق والكمية والوحدة ومفتاح الصورة، وتحفظ `photos` معرّفات صور التجربة بالترتيب. |
+| `chef_trials` | مكوّن تجريبي اسمه فريد داخل الفرع مرتبط بوحدة وصورة. يبقى `item_id` فارغًا حتى التحويل اليدوي بعد اعتماد آخر إصدار يستخدمه. |
+| `chef_photos` | مفتاح للصورة في التخزين مع الفرع. يتحقق الخادم من انتماء الصور المشار إليها داخل JSON للفرع. |
+| `chef_purchases` | رقم فريد وطلب واحد لكل إصدار، مع نسخة من البنود المختارة والكميات والوحدات المستقلة عن الوصفة. |
+
+يتبع [منطق الحفظ](../apps/api/src/chef.controller.ts) انتقال الوصفة من `ready` إلى `testing` ثم `approved` أو `revise` أو `rejected`. يجمع العرض الحالتين الأوليين في «قيد التجربة». ينتقل طلب التست من `sent` إلى `buying` ثم `purchased`. لا تدخل هذه الحالات في تكلفة المشتريات أو أرصدة المستودع.
 
 ## نسخ فاتورة المشتريات · SP-004
 
@@ -126,7 +147,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-54 جدولًا · 434 عمودًا · 102 علاقة · 7 مجموعات قيم · 23 ترحيلًا في المشروع
+60 جدولًا · 477 عمودًا · 110 علاقة · 7 مجموعات قيم · 25 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -153,6 +174,8 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261227140000_invoice_memory](../prisma/migrations/20261227140000_invoice_memory/migration.sql)
 - [20261227180000_invoice_search](../prisma/migrations/20261227180000_invoice_search/migration.sql)
 - [20261228120000_invoice_buyer](../prisma/migrations/20261228120000_invoice_buyer/migration.sql)
+- [20261229160000_chef_workspace](../prisma/migrations/20261229160000_chef_workspace/migration.sql)
+- [20261229200000_image_jobs](../prisma/migrations/20261229200000_image_jobs/migration.sql)
 
 ### القيم المتاحة
 
@@ -1100,4 +1123,100 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 - `invoice` ← `invoices` · `@relation(fields: [invoiceId], references: [id], onDelete: Cascade)`
 - `actor` ← `users` · `@relation(fields: [requestedBy], references: [id], onDelete: Restrict)`
+
+### chef_recipes · ChefRecipe
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @db.Char(36)` |
+| `family` | `family` | `String` | `@db.Char(36)` |
+| `version` | `version` | `Int` | — |
+| `branch_id` | `branchId` | `String` | `@db.Char(36)` |
+| `name` | `name` | `String` | `@db.VarChar(120)` |
+| `servings` | `servings` | `Int` | — |
+| `notes` | `notes` | `String` | `@db.VarChar(1000)` |
+| `lines` | `lines` | `Json` | — |
+| `state` | `state` | `String` | `@default("ready") @db.VarChar(20)` |
+| `revision` | `revision` | `Int` | `@default(1)` |
+| `photos` | `photos` | `Json` | — |
+| `tasting` | `tasting` | `String` | `@default("") @db.VarChar(1000)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `decided_at` | `decidedAt` | `DateTime?` | `@db.DateTime(3)` |
+
+`@@unique([family,version])` · `@@index([branchId,state,createdAt])`
+
+- `branch` ← `branches` · `@relation(fields:[branchId], references:[id], onDelete:Restrict)`
+
+### chef_trials · ChefTrial
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @db.Char(36)` |
+| `branch_id` | `branchId` | `String` | `@db.Char(36)` |
+| `name` | `name` | `String` | `@db.VarChar(200)` |
+| `unit_id` | `unitId` | `String` | `@db.Char(36)` |
+| `photo_id` | `photoId` | `String` | `@db.Char(36)` |
+| `item_id` | `itemId` | `String?` | `@db.Char(36)` |
+| `revision` | `revision` | `Int` | `@default(1)` |
+
+`@@unique([branchId,name])`
+
+- `branch` ← `branches` · `@relation(fields:[branchId], references:[id], onDelete:Restrict)`
+- `unit` ← `units` · `@relation(fields:[unitId], references:[id], onDelete:Restrict)`
+- `photo` ← `chef_photos` · `@relation(fields:[photoId], references:[id], onDelete:Restrict)`
+- `item` ← `items` · `@relation(fields:[itemId], references:[id], onDelete:Restrict)`
+
+### chef_photos · ChefPhoto
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @db.Char(36)` |
+| `branch_id` | `branchId` | `String` | `@db.Char(36)` |
+| `object_key` | `objectKey` | `String` | `@db.VarChar(500)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([branchId])`
+
+- `branch` ← `branches` · `@relation(fields:[branchId], references:[id], onDelete:Restrict)`
+
+### chef_purchases · ChefPurchase
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `recipe_id` | `recipeId` | `String` | `@unique @db.Char(36)` |
+| `number` | `number` | `String` | `@unique @db.VarChar(40)` |
+| `state` | `state` | `String` | `@default("sent") @db.VarChar(20)` |
+| `lines` | `lines` | `Json` | — |
+| `notes` | `notes` | `String` | `@db.VarChar(500)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([state,createdAt])`
+
+- `recipe` ← `chef_recipes` · `@relation(fields:[recipeId], references:[id], onDelete:Restrict)`
+
+### invoice_previews · InvoicePreview
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `file_id` | `fileId` | `String` | `@id @db.Char(36)` |
+| `bytes` | `bytes` | `Bytes?` | `@db.MediumBlob` |
+| `object_key` | `objectKey` | `String?` | `@db.VarChar(255)` |
+| `digest` | `digest` | `String` | `@db.Char(64)` |
+
+- `file` ← `invoice_files` · `@relation(fields: [fileId], references: [id], onDelete: Cascade)`
+
+### image_jobs · ImageJob
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `kind` | `kind` | `String` | `@db.VarChar(16)` |
+| `owner_id` | `ownerId` | `String` | `@db.Char(36)` |
+| `source` | `source` | `String` | `@db.VarChar(500)` |
+| `attempts` | `attempts` | `Int` | `@default(0)` |
+| `run_at` | `runAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([runAt,id])` · `@@index([kind,ownerId])`
 <!-- schema:end -->

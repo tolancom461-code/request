@@ -133,6 +133,9 @@ model BranchPosSettings {
 }
 
 model Branch {
+  chefRecipes ChefRecipe[]
+  chefTrials ChefTrial[]
+  chefPhotos ChefPhoto[]
   posSettings BranchPosSettings?
   id          String            @id @default(uuid()) @db.Char(36)
   code        String            @unique @db.VarChar(50)
@@ -187,6 +190,7 @@ model Supplier {
 }
 
 model Unit {
+  chefTrials ChefTrial[]
   invoiceRules InvoiceRule[]
   id       String       @id @default(uuid()) @db.Char(36)
   code     String       @unique @db.VarChar(40)
@@ -214,6 +218,7 @@ model Category {
 }
 
 model Item {
+  chefTrials ChefTrial[]
   searchTerms ItemSearchTerm[]
   invoiceLines InvoiceLine[]
   invoiceRules InvoiceRule[]
@@ -883,6 +888,7 @@ model Invoice {
 }
 
 model InvoiceFile {
+  preview InvoicePreview?
   id String @id @default(uuid()) @db.Char(36)
   invoiceId String @map("invoice_id") @db.Char(36)
   invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
@@ -1079,4 +1085,88 @@ model InvoiceMatchTarget {
   @@index([requestedAt])
   @@index([requestedBy])
   @@map("invoice_match_targets")
+}
+
+model ChefRecipe {
+  id        String @id @db.Char(36)
+  family    String @db.Char(36)
+  version   Int
+  branchId  String @map("branch_id") @db.Char(36)
+  branch    Branch @relation(fields:[branchId], references:[id], onDelete:Restrict)
+  name      String @db.VarChar(120)
+  servings  Int
+  notes     String @db.VarChar(1000)
+  lines     Json
+  state     String @default("ready") @db.VarChar(20)
+  revision  Int @default(1)
+  photos    Json
+  tasting   String @default("") @db.VarChar(1000)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  decidedAt DateTime? @map("decided_at") @db.DateTime(3)
+  purchase  ChefPurchase?
+  @@unique([family,version])
+  @@index([branchId,state,createdAt])
+  @@map("chef_recipes")
+}
+
+model ChefTrial {
+  id String @id @db.Char(36)
+  branchId String @map("branch_id") @db.Char(36)
+  branch Branch @relation(fields:[branchId], references:[id], onDelete:Restrict)
+  name String @db.VarChar(200)
+  unitId String @map("unit_id") @db.Char(36)
+  unit Unit @relation(fields:[unitId], references:[id], onDelete:Restrict)
+  photoId String @map("photo_id") @db.Char(36)
+  photo ChefPhoto @relation(fields:[photoId], references:[id], onDelete:Restrict)
+  itemId String? @map("item_id") @db.Char(36)
+  item Item? @relation(fields:[itemId], references:[id], onDelete:Restrict)
+  revision Int @default(1)
+  @@unique([branchId,name])
+  @@map("chef_trials")
+}
+
+model ChefPhoto {
+  id String @id @db.Char(36)
+  branchId String @map("branch_id") @db.Char(36)
+  branch Branch @relation(fields:[branchId], references:[id], onDelete:Restrict)
+  objectKey String @map("object_key") @db.VarChar(500)
+  trials ChefTrial[]
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  @@index([branchId])
+  @@map("chef_photos")
+}
+
+model ChefPurchase {
+  id String @id @default(uuid()) @db.Char(36)
+  recipeId String @unique @map("recipe_id") @db.Char(36)
+  recipe ChefRecipe @relation(fields:[recipeId], references:[id], onDelete:Restrict)
+  number String @unique @db.VarChar(40)
+  state String @default("sent") @db.VarChar(20)
+  lines Json
+  notes String @db.VarChar(500)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  @@index([state,createdAt])
+  @@map("chef_purchases")
+}
+
+model InvoicePreview {
+  fileId String @id @map("file_id") @db.Char(36)
+  file InvoiceFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  bytes Bytes? @db.MediumBlob
+  objectKey String? @map("object_key") @db.VarChar(255)
+  digest String @db.Char(64)
+  @@map("invoice_previews")
+}
+
+model ImageJob {
+  id String @id @default(uuid()) @db.Char(36)
+  kind String @db.VarChar(16)
+  ownerId String @map("owner_id") @db.Char(36)
+  source String @db.VarChar(500)
+  attempts Int @default(0)
+  runAt DateTime @default(now()) @map("run_at") @db.DateTime(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  @@index([runAt,id])
+  @@index([kind,ownerId])
+  @@map("image_jobs")
 }

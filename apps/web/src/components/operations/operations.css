@@ -1570,3 +1570,10 @@
     padding: 6px;
   }
 }
+
+.rom-ops .chef-request {flex:none;display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--border)}
+.rom-ops .chef-request .pick {min-width:0;flex:1;padding-inline:6px;gap:6px}
+.rom-ops .chef-request .MuiFormControlLabel-root {flex-direction:column;min-width:58px}
+.rom-ops .chef-request .MuiTypography-root {font-size:11px}
+.rom-ops .chef-request .MuiSwitch-input {padding:0;border:none;min-height:0;opacity:0}
+@media(max-width:900px){.rom-ops .chef-request .pick{min-width:150px}}

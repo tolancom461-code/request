@@ -29,6 +29,7 @@ function directory() {
 afterEach(() => vi.unstubAllGlobals());
 describe("Encrypted pending operation backups", () => {
   it("rejects pre-cutover cart backups even after a site data reset", async () => {
+    await expect(restorePending({...pending,generation:"2"},owner,()=>true)).rejects.toThrow("Retired cart backup");
     const old = {...pending,generation:undefined};
     await expect(restorePending(old,owner,()=>true)).rejects.toThrow("Retired cart backup");
   });
@@ -44,9 +45,10 @@ describe("Encrypted pending operation backups", () => {
   });
   it("validates request paths, branch and access scope before importing",async () => {
     const manager = {...owner,scope:"manager",branch:undefined,cart:false};
-    const row = { path:"/api/v1/manager/requests/"+branch+"/approve",method:"POST",body:{expectedRowVersion:1},
+    const row = { generation:CART_GENERATION, path:"/api/v1/manager/requests/"+branch+"/approve",method:"POST",body:{expectedRowVersion:1},
       key,resource:branch,label:"Approval",scope:"manager",created:1,problem:409 };
     const snapshot = {owner:manager,work:[row],carts:[],count:1};
+    expect(() => validateSnapshot({...snapshot,work:[{...row,generation:undefined}]},manager)).toThrow("Invalid work");
     expect((await decryptBackup(await encryptBackup(snapshot,await secret),phrase,manager)).data).toEqual(snapshot);
     expect(() => validateSnapshot(snapshot,{...manager,scope:"changed"})).toThrow();
     expect(() => validateSnapshot(pending,{...owner,branch:key})).toThrow();

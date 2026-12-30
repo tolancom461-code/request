@@ -63,7 +63,7 @@ export class InvoiceService {
       for (const f of files) saved.push(await this.source.store(f));
       return await this.numbers.transaction(async tx => {
         const number = await this.numbers.next(tx, "invoice");
-        return tx.invoice.create({
+        const created = await tx.invoice.create({
           data: {
             number,
             creatorId,
@@ -81,6 +81,10 @@ export class InvoiceService {
           },
           select: { number: true, id: true },
         });
+        const jobs = files.filter(f => f.mime.startsWith("image/") && f.mime !== "image/webp")
+          .map(f => ({ kind:"invoice",ownerId:f.id,source:f.digest }));
+        if (jobs.length) await tx.imageJob.createMany({data:jobs});
+        return created;
       });
     } catch (e) {
       const other = await existing();

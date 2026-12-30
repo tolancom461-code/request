@@ -3,7 +3,11 @@ import { Box } from "@mui/material";
 import CategoryOutlinedIcon from "@mui/icons-material/CategoryOutlined";
 import { localPhotoBlob } from "../branch-cache";
 
-export function CatalogImage({ item, alt = "" }: { alt?: string; item: {localImage?:string; imageUrl:string|null} }) {
+export function CatalogImage({ item, alt = "", loading }: {
+  alt?: string;
+  loading?: "eager" | "lazy";
+  item: {localImage?:string; imageUrl:string|null};
+}) {
   const [workerFailed, setWorkerFailed] = useState(false);
   const [remoteFailed, setRemoteFailed] = useState(false);
   const [blobFailed, setBlobFailed] = useState(false);
@@ -37,7 +41,7 @@ export function CatalogImage({ item, alt = "" }: { alt?: string; item: {localIma
     <Box
       alt={alt}
       component="img"
-      loading={alt ? "eager" : "lazy"}
+      loading={loading ?? (alt ? "eager" : "lazy")}
       onError={() => {
         if (src === local) setWorkerFailed(true);
         else if (src === blobUrl) setBlobFailed(true);

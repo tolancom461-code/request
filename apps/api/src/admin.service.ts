@@ -1,3 +1,4 @@
+import { inspectUpload } from "./item-images.js";
 import { rejectBuyerAsSeller } from "./invoice-buyer.js";
 import { indexSellers, requestMatches, liveAlias, supplierSearch } from "./invoice-search.js";
 import { sellerName, aliasKey } from "./invoice-keys.js";
@@ -135,6 +136,10 @@ export class AdminService {
 
   async saveBranchPos(id: string, input: PosInput, actorUserId: string) {
     validateLogo(input.logoDataUrl);
+    if (input.logoDataUrl) {
+      const [prefix, raw] = input.logoDataUrl.split(",");
+      await inspectUpload(Buffer.from(raw!, "base64"), prefix!.split(";")[0]!.slice(5), true);
+    }
     return this.prisma.$transaction(async tx => {
       const branches = await tx.$queryRaw<{id: string}[]>`SELECT id FROM branches WHERE id = ${id} FOR UPDATE`;
       if (!branches.length) throw new NotFoundException("Branch was not found.");
@@ -152,6 +157,8 @@ export class AdminService {
         const result = await tx.branchPosSettings.updateMany({ where: { branchId: id, revision: current.revision }, data });
         if (!result.count) throw new ConflictException("Branch settings changed.");
       }
+      if (data.logoDataUrl && !data.logoDataUrl.startsWith("data:image/webp;"))
+        await tx.imageJob.create({data:{kind:"logo",ownerId:id,source:String(data.revision)}});
       await this.audit(tx, actorUserId, "branch", id, "pos_settings_updated",
         { revision: current.revision, categoryOrder: order, hasLogo: Boolean(current.logoDataUrl) },
         { revision: data.revision, categoryOrder: data.categoryOrder, hasLogo: Boolean(data.logoDataUrl) });

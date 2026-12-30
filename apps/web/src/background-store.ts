@@ -1,4 +1,4 @@
-import { TRIAL_CART_PREFIX } from "./cart-storage";
+import { isTrialCartKey } from "./cart-storage";
 import Dexie from "dexie";
 import type { Queue } from "./components/cart-commands";
 
@@ -18,5 +18,5 @@ export const binding = db.table<Binding,string>("binding");
 export const carts = db.table<Replica,string>("carts");
 
 export function removeTrialReplicas() {
-  return carts.where("id").startsWith(TRIAL_CART_PREFIX).delete();
+  return carts.filter(row => isTrialCartKey(row.id)).delete();
 }

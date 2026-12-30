@@ -1,3 +1,4 @@
+import { CART_GENERATION, isRetiredWork } from "./cart-storage";
 import { scheduleSync } from "./background-client";
 import { workspaceRequest } from "./operation-metrics";
 import { taskPath, myTasks, imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
@@ -13,7 +14,7 @@ export type WorkspaceUser = {
 type Grant = { user: WorkspaceUser; expires: number };
 export type Work = {
   key: string; scope: string; resource: string; path: string; method: string; body: Record<string, unknown>;
-  label: string; created: number; problem?: number;
+  label: string; created: number; problem?: number; generation?: string;
 };
 export const GRANT = "rom.workspace.v1";
 export const CHANGED = "rom:workspace-update";
@@ -34,7 +35,7 @@ export function storedGrant(): Grant | null {
 // Restore into a single transaction. A duplicate key or resource aborts the entire batch.
 export async function restoreWork(scope: string, rows: Work[]) {
   if (!rows.length) return;
-  if (rows.some(row => row.scope !== scope || !row.resource ||
+  if (rows.some(row => row.scope !== scope || isRetiredWork(row) || !row.resource ||
     row.resource !== resourceFor(row.path, row.method, row.body))) throw new Error("Invalid backup");
   await pending.db.transaction("rw",pending,() => pending.bulkAdd(rows));
   scheduleSync();
@@ -102,7 +103,7 @@ export function scopedHeaders(scope: string, init?: HeadersInit) {
 const readable = /^\/api\/v1\/(operations|item-photos\/branches|manager\/requests|warehouse\/requests|notifications|reports|requisitions?|admin\/(branches|suppliers|units|categories|history|document-numbering|audit-logs|users|permissions|roles|items|item-setup))(\/|\?|$)/;
 export function cacheable(path: string) {
   if (/^\/api\/v1\/operations\/(assignments|task-events|invoice-workspace)(\?|$)/.test(path)) return false;
-  return readable.test(path) && !path.includes("..") && !/\/(export|image|download)(\?|\/|$)/.test(path);
+  return readable.test(path) && !path.includes("..") && !/\/(export|image|cart-images|download)(\?|\/|$)/.test(path);
 }
 
 export async function workspaceFetch(path: string, init: RequestInit = {}): Promise<Response> {
@@ -153,7 +154,7 @@ export async function workspaceFetch(path: string, init: RequestInit = {}): Prom
 export class Queued extends Error {}
 export async function listWork(scope: string): Promise<Work[]> {
   const rows = await pending.where("scope").equals(scope).toArray();
-  return rows.sort((a, b) => a.created - b.created);
+  return rows.filter(row => !isRetiredWork(row)).sort((a, b) => a.created - b.created);
 }
 
 export async function discardWork(key: string) {
@@ -176,7 +177,7 @@ export async function withQueue<T>(path: string, method: string, payload: unknow
   // Persist first even on a slow but apparently online connection. The same
   // dispatcher is the sole writer in both cases, with a fresh session token.
   if (current.scope !== scope || storedGrant()?.user.workspaceScope !== scope) throw new Error(i18n.t("sessionExpired"));
-  const work: Work = { path, method, body, scope, label, resource, key: crypto.randomUUID(), created: Date.now() };
+  const work: Work = { generation: CART_GENERATION, path, method, body, scope, label, resource, key: crypto.randomUUID(), created: Date.now() };
   try { await pending.add(work); requestStorageOnce(); }
   catch (error) {
     if ((error as Error)?.name === "ConstraintError") throw new Error(i18n.t("alreadyQueued"));
@@ -202,7 +203,7 @@ export async function queueTask(scope:string,task:{id:string;version:number;runI
     const resource=resourceFor(taskPath,"POST",body);
     if(!resource||current.scope!==scope||storedGrant()?.user.workspaceScope!==scope)throw new Error("Invalid task");
     await pages.put({json:JSON.stringify(device),time:+now},counter);
-    await pending.add({key,scope,body,resource,path:taskPath,method:"POST",label,created:+now});
+    await pending.add({generation:CART_GENERATION,key,scope,body,resource,path:taskPath,method:"POST",label,created:+now});
   });
   requestStorageOnce();
   scheduleSync();

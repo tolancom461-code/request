@@ -84,7 +84,14 @@ export async function popularLinks(tx: Tx, branchId: string) {
 
 export function validateLogo(url: string | null) {
   if (url === null) return;
-  // Some browsers encode the resized canvas as PNG instead of WebP.
+  if (url.startsWith("data:image/jpeg;base64,")) {
+    const data = url.slice("data:image/jpeg;base64,".length);
+    const image = Buffer.from(data,"base64");
+    if (image.length > 256*1024 || image.length < 30 || image.toString("base64") !== data ||
+        image.readUInt16BE() !== 0xffd8 || image.readUInt16BE(image.length-2) !== 0xffd9)
+      throw new BadRequestException("Invalid restaurant logo.");
+    return;
+  }
   const png = url.startsWith("data:image/png;base64,");
   const prefix = png ? "data:image/png;base64," : "data:image/webp;base64,";
   const image = Buffer.from(url.slice(prefix.length), "base64");

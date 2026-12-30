@@ -382,15 +382,17 @@ export class InvoiceController {
     }
   }
   @Get("file/:id")
-  async original(@Param("id") key: string, @Res() reply: FastifyReply) {
+  async original(@Param("id") key: string, @Res() reply: FastifyReply, @Query("view") view?: string) {
     const file = await this.service.db.invoiceFile.findUnique({ where: { id: id.parse(key) } });
     if (!file) throw new NotFoundException();
-    const bytes = await this.service.source.read(file);
+    const preview = view === "preview" && file.mime.startsWith("image/") && file.mime !== "image/webp"
+      ? await this.service.source.preview(file).catch(() => null) : null;
+    const bytes = preview ?? await this.service.source.read(file);
     return reply
       .header("Cache-Control", "private, no-store")
       .header("X-Content-Type-Options", "nosniff")
       .header("Content-Disposition", "attachment")
-      .type(file.mime)
+      .type(preview ? "image/webp" : file.mime)
       .send(bytes);
   }
   @Get(":id")

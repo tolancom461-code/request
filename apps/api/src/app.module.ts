@@ -1,3 +1,5 @@
+import { ImageWorker } from "./image-worker.js";
+import { ChefController } from "./chef.controller.js";
 import { Body, Controller, Get, HttpException, HttpStatus, Inject, Injectable, Module, Param, Post, Req, Res } from "@nestjs/common";
 import { APP_FILTER, APP_GUARD } from "@nestjs/core";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -169,7 +171,7 @@ class FoundationController {
 }
 
 @Module({
-  controllers: [InvoiceController, AssignmentController, OperationsController, AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, PurchaseController, PurchaseHistoryController, NotificationController],
+  controllers: [ChefController, InvoiceController, AssignmentController, OperationsController, AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, PurchaseController, PurchaseHistoryController, NotificationController],
   providers: [
     { provide: PrismaService, useFactory: PrismaService.create },
     SessionService,
@@ -187,7 +189,7 @@ class FoundationController {
     ItemSetupService,
     RequisitionService,
     ManagerApprovalService,
-    InvoiceSource, InvoiceService, AssignmentService,
+    InvoiceSource, ImageWorker, InvoiceService, AssignmentService,
     OperationsService,
     PurchaseService,
     NotificationService,
