@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { workspaceFetch } from "../../workspace-store";
 import i18n from "../../i18n";
 import ChefPage from "./chef";
+import { imageUploadFile } from "../upload-file";
 
 vi.mock("../../workspace-store", async orig => ({
   ...(await orig<typeof import("../../workspace-store")>()),
@@ -61,6 +62,44 @@ it("opens on Create, skips purchasing available ingredients and saves the chef d
   await waitFor(() =>
     expect(screen.getByRole("button", { name: /معتمد/ }).getAttribute("aria-pressed")).toBe("true")
   );
+});
+it("corrects a JPEG named PNG in the new ingredient form and reports file errors separately", async () => {
+  const sent: File[] = [];
+  vi.mocked(workspaceFetch).mockImplementation(async (url, init) => {
+    if (url.endsWith("csrf")) return Response.json({ csrfToken: "token" });
+    if (url.endsWith("branches")) return Response.json([branch]);
+    if (url.includes("catalog?")) return Response.json({ total: 1, rows: [item] });
+    if (url.endsWith("/work")) return Response.json({ ...work, recipes: [] });
+    if (url.endsWith("/photo")) {
+      sent.push((init!.body as FormData).get("file") as File);
+      return sent.length === 1 ? Response.json({ error: "invalid" }, { status: 400 })
+        : Response.json({ id: "photo", url: "/fixture" });
+    }
+    throw Error(url);
+  });
+  render(<ChefPage section="recipes" live />);
+  await press(/إضافة مكوّن/);
+  await press("مكوّن جديد");
+  const input = screen.getByLabelText("رفع صورة");
+  const upload = (file: File) => fireEvent.change(input, { target: { files: [file] } });
+  upload(new File(["damaged"], "bad.png", { type: "image/png" }));
+  await screen.findByText(/تعذّر رفع الصورة/);
+  expect(screen.queryByText(/المورد الداخلي/)).toBeNull();
+  const original = new File([new Uint8Array([255, 216, 255, 224, 0, 16])], "test.png", { type: "image/png" });
+  upload(original);
+  await screen.findByText("تم حفظ الصورة");
+  expect(sent[1].type).toBe("image/jpeg");
+  expect(sent[1].name).toBe("test.jpeg");
+  expect(sent[1].size).toBe(original.size);
+  expect(original.name).toBe("test.png");
+});
+it("corrects mislabeled PNG and WebP and leaves unknown files for server validation", async () => {
+  const png = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "a.jpg", { type: "image/jpeg" });
+  expect((await imageUploadFile(png)).type).toBe("image/png");
+  const webp = new File(["RIFF0000WEBP"], "b.jpg", { type: "image/jpeg" });
+  expect((await imageUploadFile(webp)).type).toBe("image/webp");
+  const other = new File(["RIFF0000WAVE"], "c.wav");
+  expect(await imageUploadFile(other)).toBe(other);
 });
 it("does not post a trial order offline", async () => {
   const before = vi.mocked(workspaceFetch).mock.calls.length;

@@ -1,6 +1,7 @@
 import { workspaceFetch, Queued, withQueue } from "../workspace-store";
 import { branchName, type BranchNames } from "../branch-name";
 import { PosSettingsDialog } from "./pos";
+import { wireBody } from "../sync-contract";
 import { useLookup, usePageData, usePage, useSearchTerm, PAGE_SIZE, PageProgress, PageNav, invalidatePages } from "../data-pages";
 import { DataGrid } from "./data-grid";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
@@ -44,7 +45,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
 async function mutation<T>(path: string, method: "POST" | "PATCH", body: unknown): Promise<T> {
   const csrf = await api<{ csrfToken: string }>("/api/v1/auth/csrf", { cache: "no-store" });
-  return api<T>(path, { method, headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf.csrfToken }, body: JSON.stringify(body) });
+  const headers = new Headers({ "X-CSRF-Token": csrf.csrfToken });
+  return api<T>(path, { method, headers, body: wireBody(path, body, headers) });
 }
 
 function statusChip(t: (key: string) => string, status?: Status) {

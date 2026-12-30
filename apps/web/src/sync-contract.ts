@@ -9,10 +9,33 @@ export function photoConfirmed(path: string, response: unknown) {
   return typeof key === "string" && key.startsWith("items/");
 }
 export const imageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif", "image/tiff"];
+const posSettingsPath = /^\/api\/v1\/admin\/branches\/[a-f\d-]{36}\/pos$/i;
+export function isImageUpload(path: string, body: unknown) {
+  return imagePath.test(path) || (posSettingsPath.test(path) && !!body && typeof body === "object" && "logoUpload" in body);
+}
+export const maxLogoBytes = 5 * 1024 * 1024;
+function binaryBytes(encoded: string) {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 
 // Store a serializable payload for encrypted backups. Send multipart data
 // to the authenticated image endpoint, never JSON to an arbitrary URL.
 export function wireBody(path: string, body: unknown, headers: Headers) {
+  if (posSettingsPath.test(path) && body && typeof body === "object" && "logoUpload" in body) {
+    const {logoUpload,...settings} = body;
+    if (typeof logoUpload !== "string" || logoUpload.length > Math.ceil(maxLogoBytes / 3) * 4)
+      throw Error("Invalid logo");
+    const bytes = binaryBytes(logoUpload);
+    if (!bytes.length || bytes.length > maxLogoBytes) throw Error("Invalid logo");
+    const form = new FormData();
+    form.append("settings", JSON.stringify(settings));
+    form.append("logo", new Blob([bytes]), "logo");
+    headers.delete("Content-Type");
+    return form;
+  }
   if (!imagePath.test(path)) {
     if (/^\/api\/v1\/manager\/requests\/[a-f\d-]{36}\/approve$/i.test(path)) headers.set("Prefer", "return=minimal");
     if (body !== undefined) headers.set("Content-Type","application/json");
@@ -21,9 +44,7 @@ export function wireBody(path: string, body: unknown, headers: Headers) {
   const image = body as Record<string, unknown>;
   if (!resourceFor(path, "POST", image)) throw new Error("Invalid image operation");
   // Avoid building an intermediate array of millions of characters on mobile.
-  const binary = atob(image.base64 as string);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  const bytes = binaryBytes(image.base64 as string);
   const form = new FormData();
   form.append("image", new Blob([bytes], {type: image.mime as string}), "image");
   headers.set("X-ROM-Image-Operation", String(image.operationId));
@@ -66,7 +87,7 @@ export function resourceFor(path: string, method: string, body: Record<string, u
     const code = body.code ?? body.supplierCode;
     if (method === "POST" && !master[2] && typeof code === "string" && code.trim()) return path + ":" + code.trim().toLowerCase();
   }
-  if (method === "PATCH" && /^\/api\/v1\/admin\/branches\/[a-f\d-]{36}\/pos$/.test(path) && Number.isInteger(body.revision)) return path;
+  if (method === "PATCH" && posSettingsPath.test(path) && Number.isInteger(body.revision)) return path;
   return undefined;
 }
 

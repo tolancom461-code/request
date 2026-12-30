@@ -39,13 +39,13 @@ export class StorageService {
     return source.Body.transformToByteArray();
   }
 
-  async putItemImage(itemId: string, bytes: Uint8Array, contentType: string, declaredSize: number, fingerprint?: string) {
-    this.validateImage(contentType, declaredSize);
+  async putItemImage(itemId: string, bytes: Uint8Array, _declaredType: string, declaredSize: number, fingerprint?: string) {
     if (bytes.byteLength !== declaredSize) throw new BadRequestException("Image byte length does not match the declared upload size.");
-    const ext = await inspectUpload(bytes, contentType);
+    const { extension: ext, mime } = await inspectUpload(bytes, "item");
+    this.validateImage(mime, declaredSize);
     const Key = `items/${itemId}/upload-v1/${fingerprint ? fingerprint + "-" : ""}${randomUUID()}.${ext}`;
     await this.client().send(new PutObjectCommand({
-      Bucket: this.config.S3_BUCKET!, Key, Body: bytes, ContentType: contentType, ContentLength: bytes.length,
+      Bucket: this.config.S3_BUCKET!, Key, Body: bytes, ContentType: mime, ContentLength: bytes.length,
       ContentMD5: createHash("md5").update(bytes).digest("base64")
     }));
     return Key;

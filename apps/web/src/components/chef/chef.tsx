@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Loading, Pages, read, useRead, useText, type Named } from "../operations/core";
 import { useSearchTerm } from "../../data-pages";
+import { imageUploadFile } from "../upload-file";
 import "./chef.css";
 
 const root = "/api/v1/chef/";
@@ -51,7 +52,7 @@ type Recipe = {
   createdAt: string;
 };
 type Work = { units: Option[]; categories: Option[]; trials: Trial[]; recipes: Recipe[]; photos: Photo[] };
-type Action = (job: () => Promise<void>, msg?: string) => Promise<void>;
+type Action = (job: () => Promise<void>, msg?: string, invalid?: string) => Promise<void>;
 type Context = { base: string; data: Work; act: Action; busy: boolean; reload: () => void };
 const status = {
   ready: "قيد التجربة",
@@ -101,7 +102,7 @@ function useAction() {
     const timer = window.setTimeout(() => set(""), 4500);
     return () => window.clearTimeout(timer);
   }, [message]);
-  const act: Action = async (job, msg = "تم الحفظ") => {
+  const act: Action = async (job, msg = "تم الحفظ", invalid) => {
     if (pending.current) return;
     pending.current = true;
     lock(true);
@@ -119,7 +120,7 @@ function useAction() {
           : code === "403"
             ? "لا تملك صلاحية هذا الإجراء."
             : code === "400"
-              ? "تعذر الحفظ. راجع الحقول والصورة والوحدة والمورد الداخلي."
+              ? invalid ?? "تعذر الحفظ. راجع الحقول والصورة والوحدة والمورد الداخلي."
               : "تعذر تأكيد الحفظ. تحقّق من الاتصال وحدّث الصفحة."
       );
     } finally {
@@ -218,7 +219,7 @@ function Upload({
         const pics: Photo[] = [];
         for (const file of files) {
           const data = new FormData();
-          data.append("file", file);
+          data.append("file", await imageUploadFile(file));
           if (item)
             await send(ctx.base + "/items/" + item.id + "/photo", data, {
               "X-ROM-Image-Operation": crypto.randomUUID(),
@@ -228,7 +229,8 @@ function Upload({
         }
         done(pics);
       },
-      item ? "تم تحديث الصورة لجميع المطاعم" : "تم تجهيز الصورة"
+      item ? "تم تحديث الصورة لجميع المطاعم" : "تم حفظ الصورة",
+      "تعذّر رفع الصورة. اختر صورة ثابتة وسليمة بحجم لا يتجاوز 10 ميجابايت، مثل JPG أو PNG أو WebP."
     );
   };
   return (

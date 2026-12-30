@@ -5,6 +5,7 @@ import { z } from "zod";
 import { AdminService, type ListQuery } from "./admin.service.js";
 import { Permissions } from "./security.js";
 import type { SessionRecord } from "./session.service.js";
+import { readLogoForm } from "./branch-logo.js";
 
 type RequestWithSession = FastifyRequest & { restaurantSession?: SessionRecord };
 const recordStatus = z.nativeEnum(RecordStatus);
@@ -42,13 +43,15 @@ export class AdminController {
   @Get("branches") branches(@Query() query: unknown) { return this.admin.listBranches(this.query(query)); }
   @Post("branches") createBranch(@Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.createBranch(branchSchema.parse(body), this.actor(request)); }
   @Get("branches/:id/pos") branchPos(@Param("id") id: string) { return this.admin.getBranchPos(this.id(id)); }
-  @Patch("branches/:id/pos") saveBranchPos(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) {
+  @Patch("branches/:id/pos") async saveBranchPos(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) {
+    const form = request.isMultipart() ? await readLogoForm(request) : undefined;
     const input = z.object({
       revision: z.number().int().min(0),
       categoryOrder: z.array(idSchema).max(500),
       logoDataUrl: z.string().max(350000).nullable(),
-    }).strict().parse(body);
-    return this.admin.saveBranchPos(this.id(id), input, this.actor(request));
+      keepLogo: z.boolean().optional(),
+    }).strict().parse(form ? form.settings : body);
+    return this.admin.saveBranchPos(this.id(id), input, this.actor(request), form?.file);
   }
   @Get("branches/:id") branch(@Param("id") id: string) { return this.admin.getBranch(this.id(id)); }
   @Patch("branches/:id") updateBranch(@Param("id") id: string, @Body() body: unknown, @Req() request: RequestWithSession) { return this.admin.updateBranch(this.id(id), nonEmptyPatch(branchSchema.shape).parse(body), this.actor(request), z.object({ offlineBefore: branchSchema.extend({status: recordStatus}).optional() }).parse(body).offlineBefore); }

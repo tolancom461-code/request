@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Inject, ServiceUnavailableException } 
 import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { PDFDocument } from "pdf-lib";
 import sharp from "sharp";
+import { inspectUpload } from "./item-images.js";
 import type { InvoiceFile, Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
@@ -33,11 +34,8 @@ export async function inspectSource(bytes: Buffer) {
       if (!pages || pages > 30) throw Error();
       return { mime: "application/pdf", pages };
     }
-    const image = sharp(bytes, { limitInputPixels: 40000000, failOn: "error" });
-    const { format, pages } = await image.metadata();
-    if (!format || !["png", "jpeg", "webp"].includes(format) || (pages ?? 1) !== 1) throw Error();
-    await image.resize(8, 8).toBuffer();
-    return { mime: "image/" + format, pages: 1 };
+    const { mime } = await inspectUpload(bytes, "invoice");
+    return { mime, pages: 1 };
   } catch {
     throw new BadRequestException("Invalid invoice file");
   }

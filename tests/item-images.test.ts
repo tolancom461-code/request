@@ -1,7 +1,10 @@
 import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { resourceFor, wireBody } from "../apps/web/src/sync-contract";
-import { posKey, webpPair } from "../apps/api/src/item-images";
+import { inspectUpload, posKey, webpPair } from "../apps/api/src/item-images";
+import { prepareBranchLogo } from "../apps/api/src/branch-logo";
+import { uploads } from "../apps/api/src/invoice-source";
+import { digest } from "../apps/api/src/invoice-engine";
 import { ItemsService } from "../apps/api/src/items.service";
 import { StorageService } from "../apps/api/src/storage.service";
 
@@ -13,6 +16,7 @@ describe("centrally generated image pairs", () => {
   it.each([["png","image/png"],["jpeg","image/jpeg"],["webp","image/webp"],
     ["gif","image/gif"],["tiff","image/tiff"],["avif","image/avif"]])("converts %s without cropping", async (format,mime) => {
     const bytes = await source()[format!]().toBuffer();
+    expect((await inspectUpload(bytes, "item")).mime).toBe(mime);
     const {main,pos} = await webpPair(bytes,mime);
     expect(await sharp(main).metadata()).toMatchObject({width:1200,height:600,format:"webp"});
     expect(await sharp(pos).metadata()).toMatchObject({width:400,height:200,format:"webp"});
@@ -76,13 +80,54 @@ describe("background uploads", () => {
     const send = vi.fn().mockResolvedValue({});
     vi.spyOn(storage,"client").mockReturnValue({send} as never);
     const jpg = await source(50,50).jpeg().toBuffer();
-    await expect(storage.putItemImage("x",jpg,"image/png",jpg.length)).rejects.toThrow();
+    await expect(storage.putItemImage("x",Buffer.from("bad"),"image/png",3)).rejects.toThrow();
     await expect(storage.putItemImage("x",jpg,"image/jpeg",jpg.length+1)).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
-    const key = await storage.putItemImage("x",jpg,"image/jpeg",jpg.length);
+    const key = await storage.putItemImage("x",jpg,"image/png",jpg.length);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]![0].input).toMatchObject({Key:key,ContentType:"image/jpeg",Body:jpg});
     expect(key).toMatch(/\/upload-v1\/.+\.jpeg$/);
+  });
+
+  it("uses the actual format without renaming or changing invoice originals", async () => {
+    const bytes = await source(40, 60).jpeg().toBuffer();
+    const [file] = await uploads({
+      isMultipart: () => true,
+      async *parts() {
+        yield {type:"file", file:{truncated:false}, filename:"sample.png", mimetype:"image/png", toBuffer:async()=>bytes};
+      }
+    } as never);
+    expect(file).toMatchObject({mime:"image/jpeg", name:"sample.png", digest:digest(bytes), pages:1});
+    expect(file!.bytes.equals(bytes)).toBe(true);
+    for (const purpose of ["invoice","logo"] as const) {
+      await expect(inspectUpload(await source(20,20).tiff().toBuffer(),purpose)).rejects.toThrow();
+      await expect(inspectUpload(Buffer.from("<svg/>"),purpose)).rejects.toThrow();
+    }
+  });
+
+  it("normalizes old inline logo labels and keeps the full original for new logo uploads", async () => {
+    const jpg = await source(100,50).jpeg().toBuffer();
+    const small = await prepareBranchLogo("data:image/png;base64,"+jpg.toString("base64"));
+    expect(small?.url).toBe("data:image/jpeg;base64,"+jpg.toString("base64"));
+    const big = await source(1200,900).png().toBuffer();
+    const large = await prepareBranchLogo(null,big);
+    expect(Buffer.from(large!.original).equals(big)).toBe(true);
+    expect((await sharp(Buffer.from(large!.url.split(",")[1]!,"base64")).metadata()).height).toBe(320);
+    await expect(prepareBranchLogo(null,Buffer.alloc(5*1024*1024+1))).rejects.toThrow();
+    await expect(prepareBranchLogo("data:image/png;base64,"+big.toString("base64"))).rejects.toThrow();
+  });
+
+  it("replays a logo on the same authenticated settings path without embedding its bytes in JSON",async()=>{
+    const path="/api/v1/admin/branches/"+crypto.randomUUID()+"/pos";
+    const bytes=await source(100,100).png().toBuffer();
+    const settings={revision:1,categoryOrder:[],logoDataUrl:null};
+    const data={...settings,logoUpload:bytes.toString("base64")};
+    expect(resourceFor(path,"PATCH",data)).toBe(path);
+    const headers=new Headers();
+    const form=wireBody(path,data,headers) as FormData;
+    expect(headers.has("content-type")).toBe(false);
+    expect(JSON.parse(String(form.get("settings")))).toEqual(settings);
+    expect(Buffer.from(await (form.get("logo") as Blob).arrayBuffer()).equals(bytes)).toBe(true);
   });
 
   it("backs off failed conversions without abandoning a valid source", async () => {

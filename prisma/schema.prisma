@@ -125,6 +125,7 @@ model RolePermission {
 model BranchPosSettings {
   branchId      String  @id @map("branch_id") @db.Char(36)
   logoDataUrl   String? @map("logo_data_url") @db.MediumText
+  logoOriginal  Bytes?  @map("logo_original") @db.MediumBlob
   categoryOrder Json    @map("category_order")
   revision      Int     @default(1)
   branch        Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)

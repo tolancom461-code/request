@@ -1,3 +1,6 @@
+import { imageUploadFile } from "./upload-file";
+import { encodePhoto } from "./photo-picker";
+import { maxLogoBytes } from "../sync-contract";
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Typography } from "@mui/material";
@@ -13,7 +16,7 @@ import "./pos.css";
 
 export type PosCategory = { id: string; code: string; nameAr: string; nameEn: string; nameUr?: string | null; itemCount: number };
 export type BranchPos = { categories: PosCategory[]; logoDataUrl: string | null; revision: number; popularCount?: number };
-type PosInput = Pick<BranchPos, "revision" | "logoDataUrl"> & { categoryOrder: string[] };
+type PosInput = Pick<BranchPos, "revision" | "logoDataUrl"> & { categoryOrder: string[]; logoUpload?: string; keepLogo?: boolean };
 const icons = ["🥩","🥛","🥬","🥤","📦","🥫","🍟","❄️","🥒","🧂","🍝","🥖","☕","🧋","🫙","🍰","🥜","🍿","🧤","🪵","🧸","🎧"];
 
 function icon(code: string) {
@@ -76,31 +79,15 @@ export function PosCategories({ categories, popularCount, value, onSelect, mobil
 }
 
 async function prepareLogo(file: File) {
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024) throw Error();
-  const url = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    const scale = Math.min(1, 640 / image.naturalWidth, 320 / image.naturalHeight);
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw Error();
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    // Keep the compact inline logo contract. Server handles WebP encoding and retries.
-    for (;;) {
-      const logo = canvas.toDataURL(file.type === "image/jpeg" ? "image/jpeg" : "image/png", 0.94);
-      if (/^data:image\/(jpeg|png);base64,/.test(logo) && logo.length <= 349550) return logo;
-      if (canvas.width <= 1 && canvas.height <= 1) throw Error();
-      canvas.width = Math.max(1,Math.floor(canvas.width * 0.8));
-      canvas.height = Math.max(1,Math.floor(canvas.height * 0.8));
-      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    }
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  if (!file.size || file.size > maxLogoBytes) throw Error();
+  const logo = await imageUploadFile(file);
+  if (!["image/jpeg", "image/png", "image/webp"].includes(logo.type)) throw Error();
+  const base64 = await encodePhoto(logo);
+  const url = "data:" + logo.type + ";base64," + base64;
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  return url;
 }
 
 export function PosSettingsDialog({ branchId, name, online, save, close }: {
@@ -109,6 +96,7 @@ export function PosSettingsDialog({ branchId, name, online, save, close }: {
   const { t, i18n } = useTranslation();
   const source = usePageData<BranchPos>("master", "/api/v1/admin/branches/" + branchId + "/pos");
   const [draft, setDraft] = useState<BranchPos>();
+  const [newLogo, setNewLogo] = useState(false);
   const view = draft ?? source.data;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -126,18 +114,24 @@ export function PosSettingsDialog({ branchId, name, online, save, close }: {
     if (!view) return;
     setError("");
     setBusy(true);
-    try { setDraft({ ...view, logoDataUrl: await prepareLogo(file) }); }
+    try { setDraft({ ...view, logoDataUrl: await prepareLogo(file) }); setNewLogo(true); }
     catch { setError(t("posInvalidLogo")); }
     finally { setBusy(false); }
   }
   async function submit() {
     if (!draft || disabled) return;
     setBusy(true);
-    try { await save({ revision: draft.revision, categoryOrder: draft.categories.map(c => c.id), logoDataUrl: draft.logoDataUrl }); }
+    try {
+      const logo = newLogo && draft.logoDataUrl
+        ? {logoUpload: draft.logoDataUrl.split(",")[1], logoDataUrl:null}
+        : draft.logoDataUrl ? {logoDataUrl:null, keepLogo:true} : {logoDataUrl:null};
+      await save({ revision: draft.revision, categoryOrder: draft.categories.map(c => c.id), ...logo });
+    }
     catch (e) {
       if ((e as {status?: number}).status === 409) {
         setError(t("posChanged"));
         setDraft(undefined);
+        setNewLogo(false);
         await source.refresh();
       } else setError(t("saveFailed"));
     } finally { setBusy(false); }

@@ -1046,8 +1046,9 @@ it("serves a private WebP preview while preserving the exact invoice download", 
   const jpeg = await sharp({create:{width:80,height:64,channels:3,background:"#"+tag.slice(0,6)}}).jpeg().toBuffer();
   const entry = sessions.data_entry;
   const upload = await request(app.getHttpServer()).post(prefix+"/invoices")
-    .set(entry.headers).attach("file",jpeg,"sample.jpg").expect(201);
+    .set(entry.headers).attach("file",jpeg,{filename:"sample.png",contentType:"image/png"}).expect(201);
   const invoice = await call("data_entry","/invoices/"+upload.body.id);
+  expect(invoice.files[0]).toMatchObject({name:"sample.png", mime:"image/jpeg"});
   const path = "/invoices/file/"+invoice.files[0].id;
   await call("branch_employee",path+"?view=preview",undefined,403);
   const read = (suffix:string) => app.inject({method:"GET",url:prefix+path+suffix,headers:entry.headers,remoteAddress:entry.ip});

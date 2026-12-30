@@ -2,7 +2,7 @@ import { BadRequestException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient;
-export type PosInput = { revision: number; categoryOrder: string[]; logoDataUrl: string | null };
+export type PosInput = { revision: number; categoryOrder: string[]; logoDataUrl: string | null; keepLogo?: boolean };
 
 export const requestableItem = {
   status: "active", deletedAt: null,
@@ -18,7 +18,7 @@ export function visibleLinks(branchId: string): Prisma.BranchItemWhereInput {
 export async function readBranchPos(tx: Tx, branchId: string) {
   const where = { ...requestableItem, branchItems: { some: visibleLinks(branchId) } };
   const [settings, rows] = await Promise.all([
-    tx.branchPosSettings.findUnique({ where: { branchId } }),
+    tx.branchPosSettings.findUnique({ where: { branchId }, select: { categoryOrder:true, revision:true, logoDataUrl:true } }),
     tx.category.findMany({
       where: { items: { some: where } },
       select: { id: true, code: true, nameAr: true, nameEn: true, nameUr: true,

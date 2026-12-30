@@ -2,7 +2,7 @@
 
 [فهرس التوثيق](README.md) · [البنية التقنية](ARCHITECTURE_AR.md) · [الصلاحيات](ACCESS_AR.md)
 
-يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. آخر مراجعة للشرح في 2026-12-29.
+يصف القاموس [مخطط Prisma في المشروع](../prisma/schema.prisma). يوضح مكان المعلومة وما يرتبط بها. التحقق من مطابقة قاعدة منشورة يحتاج فحصًا مستقلًا. في 2026-12-30 تأكد تطبيق الترحيلين 24 و25 على قاعدة التشغيل. يقتصر [فحص الجداول والعلاقات](TESTS_AR.md) في هذه الجولة على هذين الترحيلين.
 
 ## طابور تحويل الصور · IMG-001
 
@@ -10,7 +10,7 @@
 
 - يحفظ `image_jobs` نوع العمل `kind` ومعرّف السجل `owner_id` ومفتاح الأصل أو مراجعة الشعار أو بصمة ملف الفاتورة في `source`. يُكتب الطلب في معاملة ربط الصورة. يفهرس `run_at` مع المعرّف لقراءة المستحق ويستخدم `attempts` لمنع عامل قديم من اعتماد نتيجة بعد انتهاء حجزه. يتحقق المعالج من بقاء السجل ومطابقة مرجعه قبل النشر. تُزال المهمة عند النجاح أو زوال الحاجة إليها، وتبقى بعد الفشل المؤقت.
 - يحفظ `invoice_previews` معاينة واحدة لكل `invoice_files.id` وبصمتها الخاصة. يكتب [مصدر الفاتورة](../apps/api/src/invoice-source.ts) إما البايتات في القاعدة أو مفتاحًا في مخزن الفواتير الخاص بحسب مكان الأصل. يزول صف المعاينة بحذف صف الملف. تبقى أجزاء الأصل وبصمته ونسخ JSON دون تغيير.
-- يبقى مصدر صور الأصناف والشيف في مخزن الصور مع مشتقاته بعد التحويل. يشير `items.image_object_key` أو `chef_photos.object_key` للأصل أثناء الانتظار ثم للنسخة الجاهزة. يحلّ الشعار المحوّل محل النسخة المصغّرة في `branch_pos_settings.logo_data_url`. لا تُحفظ نسخة بالحجم الكامل لشعار الفرع.
+- يبقى مصدر صور الأصناف والشيف في مخزن الصور مع مشتقاته بعد التحويل. يشير `items.image_object_key` أو `chef_photos.object_key` للأصل أثناء الانتظار ثم للنسخة الجاهزة. يحلّ الشعار المحوّل محل النسخة المصغّرة في `branch_pos_settings.logo_data_url`. يضيف [الترحيل 26](../prisma/migrations/20261230110000_logo_original/migration.sql) العمود الاختياري `branch_pos_settings.logo_original` من النوع MEDIUMBLOB. يحمل أصل الشعار الحالي من الرفعات الجديدة حتى استبداله أو حذفه. لا يغيّر الترحيل الشعارات السابقة. لا يستعيد أحجامًا مفقودة، والعميل القديم يرسل النسخة المصغّرة فقط.
 
 ## وصفات الشيف وطلب مكونات التست · CHEF-001
 
@@ -147,7 +147,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-60 جدولًا · 477 عمودًا · 110 علاقة · 7 مجموعات قيم · 25 ترحيلًا في المشروع
+60 جدولًا · 478 عمودًا · 110 علاقة · 7 مجموعات قيم · 26 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -176,6 +176,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261228120000_invoice_buyer](../prisma/migrations/20261228120000_invoice_buyer/migration.sql)
 - [20261229160000_chef_workspace](../prisma/migrations/20261229160000_chef_workspace/migration.sql)
 - [20261229200000_image_jobs](../prisma/migrations/20261229200000_image_jobs/migration.sql)
+- [20261230110000_logo_original](../prisma/migrations/20261230110000_logo_original/migration.sql)
 
 ### القيم المتاحة
 
@@ -248,6 +249,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 | --- | --- | --- | --- |
 | `branch_id` | `branchId` | `String` | `@id @db.Char(36)` |
 | `logo_data_url` | `logoDataUrl` | `String?` | `@db.MediumText` |
+| `logo_original` | `logoOriginal` | `Bytes?` | `@db.MediumBlob` |
 | `category_order` | `categoryOrder` | `Json` | — |
 | `revision` | `revision` | `Int` | `@default(1)` |
 

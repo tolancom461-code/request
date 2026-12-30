@@ -294,6 +294,20 @@ describe("Phase 5 branch requisition workflow", () => {
     expect(other.body).toMatchObject({ categories: [], logoDataUrl: null, popularCount: 0 });
     expect((await save({ ...body, revision: 1, logoDataUrl: null })).status).toBe(200);
     expect((await view()).body.logoDataUrl).toBeNull();
+    const bytes = Buffer.from(body.logoDataUrl.split(",")[1]!, "base64");
+    const upload = (cookie: string, csrf: string) => request(server).patch(path).set(mutate(cookie,csrf))
+      .field("settings",JSON.stringify({...body, revision:2, logoDataUrl:null}))
+      .attach("logo",bytes,{filename:"wrong.jpg",contentType:"image/jpeg"});
+    expect((await upload(ownerCookie,ownerCsrf)).status).toBe(403);
+    expect((await upload(session.cookie,session.csrf)).status).toBe(200);
+    expect((await view()).body.logoDataUrl).toBe(body.logoDataUrl);
+    expect((await view()).body).not.toHaveProperty("logoOriginal");
+    const original = async () => (await prisma.branchPosSettings.findUniqueOrThrow({where:{branchId}})).logoOriginal;
+    expect(Buffer.from((await original())!).equals(bytes)).toBe(true);
+    expect((await save({...body, revision:3, keepLogo:true, logoDataUrl:null})).status).toBe(200);
+    expect(Buffer.from((await original())!).equals(bytes)).toBe(true);
+    expect((await save({...body, revision:4, logoDataUrl:null})).status).toBe(200);
+    expect(await original()).toBeNull();
   });
 
   it("includes only recent approved and still requestable products in branch popularity", async () => {

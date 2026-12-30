@@ -1,4 +1,5 @@
-import type { ChangeEvent } from "react";
+import { useRef, type ChangeEvent } from "react";
+import { imageUploadFile } from "./upload-file";
 import { useTranslation } from "react-i18next";
 import { Box, Button } from "@mui/material";
 import CameraIcon from "@mui/icons-material/PhotoCameraOutlined";
@@ -18,17 +19,25 @@ export function PhotoPicker({disabled, onSelect, setError}: {
   disabled:boolean; onSelect:(file: File)=>void; setError:(message: string|null)=>void;
 }) {
   const {t} = useTranslation();
-  const choosePhoto = (event: ChangeEvent<HTMLInputElement>) => {
+  const sequence = useRef(0);
+  const choosePhoto = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
     if (!file) return;
     input.value = ""; // Allow picking the same file or retaking the shot.
-    if (!imageTypes.includes(file.type) || !file.size || file.size > maxImageBytes) {
-      setError(t("imageRules"));
-      return;
+    const token = ++sequence.current;
+    try {
+      if (!file.size || file.size > maxImageBytes) throw Error();
+      // Known types go straight to the preview / offline queue. The server
+      // checks the bytes on every upload, including replayed older entries.
+      const image = imageTypes.includes(file.type) ? file : await imageUploadFile(file);
+      if (token !== sequence.current || !input.isConnected) return;
+      if (!imageTypes.includes(image.type)) throw Error();
+      onSelect(image);
+      setError(null);
+    } catch {
+      if (token === sequence.current) setError(t("imageRules"));
     }
-    onSelect(file);
-    setError(null);
   };
   return (
     <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>

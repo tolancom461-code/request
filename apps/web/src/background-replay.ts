@@ -2,7 +2,7 @@ import { binding, carts, removeTrialReplicas, syncLock, type Binding, type Repli
 import { CART_GENERATION, CART_PREFIX, isRetiredWork } from "./cart-storage";
 import { acknowledge, sendHead, type Reply, type Send } from "./components/cart-commands";
 import { acknowledgeTask, forgetRequestPages, pages, pending, removeTrialWork } from "./offline-db";
-import { cartSize, imagePath, imageTimeoutMs, isId, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
+import { cartSize, isImageUpload, imageTimeoutMs, isId, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 import type { Work } from "./workspace-store";
 
 class SessionEnded extends Error {}
@@ -34,7 +34,7 @@ async function write(owner: Binding, token: string, path: string, method: string
     headers.set("X-Cart-Generation", CART_GENERATION);
   }
   const payload = wireBody(path, body, headers);
-  const res = await fetch(path, { ...options(imagePath.test(path) ? imageTimeoutMs : undefined), method, headers, body: payload });
+  const res = await fetch(path, { ...options(isImageUpload(path, body) ? imageTimeoutMs : undefined), method, headers, body: payload });
   if (res.status === 401) throw new SessionEnded();
   if (res.status === 403) {
     const code = (await res.json().catch(() => null))?.code;

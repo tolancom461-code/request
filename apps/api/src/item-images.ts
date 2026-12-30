@@ -35,16 +35,19 @@ async function inspect(bytes: Uint8Array, declaredType?: string) {
   }
 }
 
-export async function inspectUpload(bytes: Uint8Array, declaredType: string, logo = false) {
-  const {image, meta, extension} = await inspect(bytes, declaredType);
-  if (logo && (meta.width > 640 || meta.height > 320)) throw new BadRequestException("Oversized restaurant logo.");
+// A multipart type or filename is only a hint. Use the decoder's format for
+// both storage metadata and the suffix. Keep narrower policies per document.
+export async function inspectUpload(bytes: Uint8Array, purpose: "item" | "logo" | "invoice") {
+  const {image, extension, meta} = await inspect(bytes);
+  if (purpose !== "item" && !["jpeg", "png", "webp"].includes(extension))
+    throw new BadRequestException("Unsupported document image format.");
   // Check decodability before accepting a damaged image, independently of the WebP encoder.
   try {
     await image.resize(8,8).raw().toBuffer();
   } catch {
     throw new BadRequestException("Damaged image.");
   }
-  return extension;
+  return { extension, mime: "image/" + extension, width:meta.width, height:meta.height };
 }
 
 export async function webpPair(bytes: Uint8Array, declaredType?: string) {

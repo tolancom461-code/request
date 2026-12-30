@@ -1,7 +1,7 @@
 import { CART_GENERATION, isRetiredWork } from "./cart-storage";
 import { scheduleSync } from "./background-client";
 import { workspaceRequest } from "./operation-metrics";
-import { taskPath, myTasks, imagePath, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
+import { taskPath, myTasks, isImageUpload, imageTimeoutMs, photoConfirmed, resourceFor, wireBody } from "./sync-contract";
 export { resourceFor } from "./sync-contract";
 import { acknowledgeTask, forgetRequestPages, pageKey, pages, pending, requestStorageOnce } from "./offline-db";
 import { offlineWindow } from "./branch-cache";
@@ -218,7 +218,7 @@ export async function syncWork(scope: string, signal: AbortSignal) {
   if (!work.resource || work.resource !== resourceFor(work.path, work.method, work.body)) throw new Error("Invalid operation");
   const headers = scopedHeaders(scope);
   const options = { credentials: "same-origin", cache: "no-store", headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(imagePath.test(work.path) ? imageTimeoutMs : 60000)]) } as const;
+    signal: AbortSignal.any([signal, AbortSignal.timeout(isImageUpload(work.path, work.body) ? imageTimeoutMs : 60000)]) } as const;
   const token = await workspaceRequest(scope, "/api/v1/auth/csrf", options);
   if (!active()) return;
   if ([401,403].includes(token.status)) return endSession();

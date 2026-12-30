@@ -128,6 +128,8 @@ it("converts chef photos after lease expiry and preserves transparent restaurant
   await makeWorker().tick();
   expect((await db.chefPhoto.findUniqueOrThrow({where:{id:photo}})).objectKey).toEqual(readyKey(key));
   const logo=(await db.branchPosSettings.findUniqueOrThrow({where:{branchId}})).logoDataUrl!;
+  const stored=(await db.branchPosSettings.findUniqueOrThrow({where:{branchId}})).logoOriginal!;
+  expect(Buffer.from(stored).equals(png)).toBe(true);
   expect(logo.startsWith("data:image/webp;")).toBe(true);
   expect((await sharp(Buffer.from(logo.split(",")[1]!,"base64")).metadata()).hasAlpha).toBe(true);
 });

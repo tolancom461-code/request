@@ -1,8 +1,8 @@
-import { inspectUpload } from "./item-images.js";
+import { prepareBranchLogo } from "./branch-logo.js";
 import { rejectBuyerAsSeller } from "./invoice-buyer.js";
 import { indexSellers, requestMatches, liveAlias, supplierSearch } from "./invoice-search.js";
 import { sellerName, aliasKey } from "./invoice-keys.js";
-import { readBranchPos, validateLogo, type PosInput } from "./branch-pos.js";
+import { readBranchPos, type PosInput } from "./branch-pos.js";
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { ActorType, Prisma, RecordStatus } from "@prisma/client";
 import argon2 from "argon2";
@@ -134,12 +134,9 @@ export class AdminService {
     return readBranchPos(this.prisma, id);
   }
 
-  async saveBranchPos(id: string, input: PosInput, actorUserId: string) {
-    validateLogo(input.logoDataUrl);
-    if (input.logoDataUrl) {
-      const [prefix, raw] = input.logoDataUrl.split(",");
-      await inspectUpload(Buffer.from(raw!, "base64"), prefix!.split(";")[0]!.slice(5), true);
-    }
+  async saveBranchPos(id: string, input: PosInput, actorUserId: string, file?: Buffer) {
+    if (input.keepLogo && (file || input.logoDataUrl !== null)) throw new BadRequestException("Conflicting logo change.");
+    const logo = await prepareBranchLogo(input.logoDataUrl, file);
     return this.prisma.$transaction(async tx => {
       const branches = await tx.$queryRaw<{id: string}[]>`SELECT id FROM branches WHERE id = ${id} FOR UPDATE`;
       if (!branches.length) throw new NotFoundException("Branch was not found.");
@@ -150,9 +147,14 @@ export class AdminService {
           order.length !== proposed.size || order.some(key => !proposed.has(key))) {
         throw new ConflictException("Branch settings changed. Reload and retry.");
       }
-      const data = { categoryOrder: input.categoryOrder, logoDataUrl: input.logoDataUrl, revision: current.revision + 1 };
+      const logoDataUrl = input.keepLogo ? current.logoDataUrl : logo?.url ?? null;
+      const data = {
+        categoryOrder: input.categoryOrder, logoDataUrl, revision: current.revision + 1,
+        ...(input.keepLogo || (!file && logoDataUrl && logoDataUrl === current.logoDataUrl)
+          ? {} : { logoOriginal: logo?.original ?? null }),
+      };
       if (current.revision === 0) {
-        await tx.branchPosSettings.create({ data: { branchId: id, ...data } });
+        await tx.branchPosSettings.create({ data: { branchId: id, ...data }, select:{branchId:true} });
       } else {
         const result = await tx.branchPosSettings.updateMany({ where: { branchId: id, revision: current.revision }, data });
         if (!result.count) throw new ConflictException("Branch settings changed.");

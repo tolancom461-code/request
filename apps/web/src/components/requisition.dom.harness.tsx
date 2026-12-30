@@ -356,6 +356,26 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(await screen.findByText(label)).toBeTruthy();
   });
 
+  test("sends the unchanged original logo bytes even if the file is named JPEG instead of PNG", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    const decode = vi.fn().mockResolvedValue(undefined);
+    const previous = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
+    Object.defineProperty(HTMLImageElement.prototype,"decode",{configurable:true, value:decode});
+    try {
+      render(<PosSettingsDialog branchId={branch.id} name="DOM Branch" online save={save} close={vi.fn()} />);
+      const input = await screen.findByLabelText(i18n.t("posUpload"));
+      const bytes = Uint8Array.from(atob(pos.logoDataUrl.split(",")[1]!), x=>x.charCodeAt(0));
+      await user.upload(input,new File([bytes],"logo.jpg",{type:"image/jpeg"}));
+      await waitFor(()=>expect(decode).toHaveBeenCalled());
+      await user.click(screen.getByText(i18n.t("save")));
+      expect(save).toHaveBeenCalledWith({revision:3,categoryOrder:["category-dom","category-other"],
+        logoDataUrl:null,logoUpload:pos.logoDataUrl.split(",")[1]});
+    } finally {
+      if (previous) Object.defineProperty(HTMLImageElement.prototype,"decode",previous);
+      else Reflect.deleteProperty(HTMLImageElement.prototype,"decode");
+    }
+  });
   test("renders Urdu category labels and saves reordered categories with explicit logo removal", async () => {
     await i18n.changeLanguage("ur");
     const user = userEvent.setup();

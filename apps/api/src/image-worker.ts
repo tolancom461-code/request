@@ -82,7 +82,7 @@ export class ImageWorker {
     }
     if (kind === "logo") {
       const branchId = id, revision = Number(source);
-      const row = await this.db.branchPosSettings.findUnique({where:{branchId}});
+      const row = await this.db.branchPosSettings.findUnique({where:{branchId},select:{revision:true,logoDataUrl:true}});
       if (!row?.logoDataUrl || row.revision !== revision || row.logoDataUrl.startsWith("data:image/webp;")) return;
       const bytes = Buffer.from(row.logoDataUrl.split(",")[1]!, "base64");
       const webp = await sharp(bytes,{limitInputPixels:640*320,failOn:"error"})
