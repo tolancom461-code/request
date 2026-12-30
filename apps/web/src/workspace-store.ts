@@ -5,6 +5,7 @@ import { taskPath, myTasks, isImageUpload, imageTimeoutMs, photoConfirmed, resou
 export { resourceFor } from "./sync-contract";
 import { acknowledgeTask, forgetRequestPages, pageKey, pages, pending, requestStorageOnce } from "./offline-db";
 import { offlineWindow } from "./branch-cache";
+import { workspacePhoto } from "./photo-cache";
 import { endSession } from "./session-events";
 import i18n from "./i18n";
 
@@ -131,7 +132,7 @@ export async function workspaceFetch(path: string, init: RequestInit = {}): Prom
           if (scope !== current.scope || /"(passwordHash|password|csrfToken|accessToken)"\s*:/i.test(json)) return;
           if (/X-Amz-Signature=/i.test(json)) {
             json = JSON.stringify(JSON.parse(json), (_, value) =>
-              typeof value === "string" && /X-Amz-Signature=/i.test(value) ? null : value);
+              typeof value === "string" && /X-Amz-Signature=/i.test(value) ? workspacePhoto(scope,value) ?? null : value);
           }
           return pages.put({ time: Date.now(), json }, key);
         }).catch(storageFailed);

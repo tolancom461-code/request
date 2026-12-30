@@ -17,6 +17,7 @@ import { endSession, notifyApiAccess } from "../session-events";
 import { Alert, Badge, Box, Button, Card, CardActionArea, InputAdornment, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, InputLabel, MenuItem, Paper, Select, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from "@mui/material";
 import { QuantityDialog, validQuantity } from "./quantity-dialog";
 import { CatalogImage } from "./catalog-image";
+import { prioritizePhotos } from "../photo-cache";
 import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 import ShoppingCartOutlinedIcon from "@mui/icons-material/ShoppingCartOutlined";
 import { BusyButton, EmptyState, LoadingState, SectionCard } from "./foundation";
@@ -274,10 +275,18 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
   };
   const displayedRequest = preview ?? request;
   const activeLines = request?.items.filter((line) => line.lineStatus === "active") ?? [];
+  const nextImages = useMemo(() => snapshot && items && items.total > catalogPage * POS_PAGE_SIZE
+    ? localPage(snapshot, categoryId, term, locale, catalogPage+1, POS_PAGE_SIZE).data : [],
+    [snapshot,items,categoryId,term,locale,catalogPage]);
+  useEffect(() => {
+    if (!snapshot) return;
+    const cart = request?.items.filter(l=>l.lineStatus==="active").map(l=>catalogByLink.get(l.branchItemId)) ?? [];
+    return prioritizePhotos(items?.data ?? [],cart,nextImages);
+  },[snapshot,items,request,catalogByLink,nextImages]);
   const cartIds = new Set(request && isEditable(request) && request.branch.id === branchId ? activeLines.map(line => line.branchItemId) : []);
   const singleBranch = branches.length === 1;
   const selectedBranch = branches.find((branch) => branch.id === branchId) ?? null;
-  const banner = <PosBanner name={selectedBranch ? branchName(selectedBranch, i18n.language) : ""} logo={pos?.logoDataUrl} />;
+  const banner = <PosBanner branchId={selectedBranch?.id} name={selectedBranch ? branchName(selectedBranch, i18n.language) : ""} logo={pos?.logoDataUrl} />;
   const hardFailure = sync.submitting || (!!failure && !sync.transient);
   const blocked = !!pending || !!failure;
   const waitingToSubmit = sync.submitting && (!online || sync.transient) && (!failure || sync.transient);
@@ -414,7 +423,7 @@ function CatalogWorkspace({ online, cached, sidebarTarget, actor, snapshot }: Pa
                     return <Card key={item.branchItemId} variant="outlined" className="pos-card" data-selected={inCart}>
                       <CardActionArea disabled={(!online && !item.units) || busy || hardFailure} onClick={() => void choose(item)} className="pos-product">
                         <div className="pos-photo">
-                          <CatalogImage item={item} key={item.imageUrl} />
+                          <CatalogImage item={item} />
                           {inCart && <span>{t("posInCart")}</span>}
                         </div>
                         {groups.length > 1 && <span className="pos-item-category">{categoryNames.get(item.categoryId)}</span>}
@@ -507,7 +516,7 @@ function CartItemCell({line, photo, language}: {line: RequestLine; photo?: CartP
         border: "1px solid", borderColor: "divider", borderRadius: 1.5, bgcolor: "background.paper",
         "& .MuiSvgIcon-root": { fontSize: 26 } }}>
         <CatalogImage item={photo ?? {imageUrl:null}} alt={name} loading="lazy"
-          key={JSON.stringify([line.branchItemId, photo?.localImage, photo?.imageUrl])} />
+          key={line.branchItemId} />
       </Box>
       <Box sx={{minWidth: 0, overflowWrap: "anywhere"}}>
         {name}

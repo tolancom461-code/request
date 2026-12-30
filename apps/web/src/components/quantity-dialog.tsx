@@ -98,7 +98,7 @@ export function QuantityDialog({ title, name, item, editing, syncError, error, b
         <Box sx={{ display: "grid", gap: 1, textAlign: "center", gridTemplateColumns: "minmax(0,1fr)" }}>
           {item && (item.imageUrl || item.localImage) && (
             <Box sx={{ height: padOpen ? "clamp(64px, 12dvh, 120px)" : "clamp(130px, 30dvh, 260px)" }}>
-              <CatalogImage item={item} key={item.imageUrl} alt={name} />
+              <CatalogImage item={item} alt={name} />
             </Box>
           )}
           <Typography sx={{ fontWeight: 800, fontSize: "1.15rem", overflowWrap: "anywhere" }}>{name}</Typography>

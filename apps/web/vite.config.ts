@@ -52,7 +52,7 @@ export default defineConfig({
       registerType: "prompt",
       // app-updates.ts owns activation and reload, including changes from other tabs.
       injectRegister: false,
-      includeAssets: ["manifest-ar.webmanifest", "al-malqa.jpg"],
+      includeAssets: ["manifest-ar.webmanifest", "al-malqa.jpg", "al-malqa.webp", "rom-192.webp"],
       manifest: {
         id: "/",
         name: brandTitle("en"),

@@ -1,4 +1,5 @@
 import { imageUploadFile } from "./upload-file";
+import { logoFallback, retryImage } from "./image-fallback";
 import { encodePhoto } from "./photo-picker";
 import { maxLogoBytes } from "../sync-contract";
 import { useId, useRef, useState } from "react";
@@ -28,11 +29,11 @@ function categoryName(c: PosCategory, lang: string) {
   return lang.startsWith("ar") ? c.nameAr : (lang.startsWith("ur") && c.nameUr) || c.nameEn || c.nameAr;
 }
 
-export function PosBanner({ name, logo }: { name: string; logo?: string | null }) {
+export function PosBanner({ name, logo, branchId }: { name: string; logo?: string | null; branchId?:string }) {
   return <div className="pos-banner">
-    <div><img src="/al-malqa.jpg" alt="مؤسسة الملقا لتقديم الوجبات · Al Malqa Fast Food Est." /></div>
+    <div><img src="/al-malqa.webp" onError={e=>retryImage(e.currentTarget,"/al-malqa.jpg")} alt="مؤسسة الملقا لتقديم الوجبات · Al Malqa Fast Food Est." /></div>
     {name && <div className="pos-branch">
-      {logo && <img src={logo} alt="" />}
+      {logo && <img key={logo} src={logo} alt="" onError={e=>retryImage(e.currentTarget,branchId?logoFallback(branchId):undefined)} />}
       <strong dir="auto">{name}</strong>
     </div>}
   </div>;
@@ -142,7 +143,7 @@ export function PosSettingsDialog({ branchId, name, online, save, close }: {
       {source.loading && <PageProgress />}
       {(source.error || error) && <Alert severity="error">{error || t("loadFailed")}</Alert>}
       {view && <>
-        <PosBanner name={name} logo={view.logoDataUrl} />
+        <PosBanner name={name} logo={view.logoDataUrl} branchId={newLogo?undefined:branchId} />
         <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1, my: 2 }}>
           <Button component="label" variant="outlined" disabled={disabled}>{t("posUpload")}
             <input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={disabled}

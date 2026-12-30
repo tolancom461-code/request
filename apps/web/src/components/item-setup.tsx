@@ -1,4 +1,5 @@
 import { current, Queued, withQueue } from "../workspace-store";
+import { ProductPhoto } from "./catalog-image";
 import { encodePhoto, PhotoPicker } from "./photo-picker";
 import { branchName, type BranchNames } from "../branch-name";
 import { useLookup, PAGE_SIZE, PageNav, PageProgress, invalidatePages, usePage, usePageData, useSearchTerm } from "../data-pages";
@@ -837,15 +838,14 @@ function ItemEditor({
                 {image?.name ?? t("imageRules")}
               </Typography>
               {preview && (
-                <Box
-                  component="img"
+                <ProductPhoto
                   alt={t("itemImagePreview")}
                   src={preview}
-                  sx={{
+                  style={{
                     display: "block",
                     maxHeight: 160,
                     maxWidth: "100%",
-                    mt: 1,
+                    marginTop: 8,
                   }}
                 />
               )}

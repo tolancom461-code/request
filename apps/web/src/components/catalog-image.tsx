@@ -1,54 +1,95 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Box } from "@mui/material";
 import CategoryOutlinedIcon from "@mui/icons-material/CategoryOutlined";
-import { localPhotoBlob } from "../branch-cache";
+import { evictPhoto, photoIdentity, requestPhoto, retryAfter, savedPhoto, workspacePhoto, type Result } from "../photo-cache";
+import { current } from "../workspace-store";
+
+type Props = {src:string; local?:string; alt?:string; loading?:"eager"|"lazy"; style?:CSSProperties};
+const brand = "/al-malqa.webp";
+
+export function ProductPhoto(props:Props) {
+  const local = props.local ?? (props.src.startsWith("/_rom_photo/") ? props.src : workspacePhoto(current.scope,props.src));
+  if (!local) return <img alt={props.alt ?? ""} loading={props.loading ?? "lazy"} style={props.style}
+    key={props.src} src={props.src} onError={e=>{
+      const img=e.currentTarget;
+      if(img.getAttribute("src")!==brand) img.src=brand;
+      else img.hidden=true;
+    }}/>;
+  return <StoredPhoto {...props} local={local} key={photoIdentity(local)} />;
+}
+
+function StoredPhoto({src,local,alt="",loading="lazy",style}:Props & {local:string}) {
+  const ref = useRef<HTMLImageElement>(null);
+  const [visible,show] = useState(loading==="eager" || typeof IntersectionObserver==="undefined");
+  const [copy,setCopy] = useState<{url:string;key?:string}>();
+  const [retry,refresh] = useState(0);
+  const remote = src.startsWith("/_rom_photo/") ? undefined : src;
+  const tried = useRef("");
+  useEffect(()=>{
+    if (visible || !ref.current) return;
+    const observer = new IntersectionObserver(entries=>{
+      if (entries.some(entry=>entry.isIntersecting)) show(true);
+    },{rootMargin:"200px"});
+    observer.observe(ref.current);
+    return ()=>observer.disconnect();
+  },[visible]);
+  useEffect(()=>{
+    const url = copy?.url;
+    return ()=>{ if (url?.startsWith("blob:")) URL.revokeObjectURL(url); };
+  },[copy]);
+  useEffect(()=>{
+    const controller = new AbortController();
+    const signal = controller.signal;
+    let attempt = 0;
+    const display = (result:Result) => {
+      if (signal.aborted) return;
+      if (result.direct) {
+        if (result.direct === tried.current) return;
+        tried.current = result.direct;
+        // Keep a valid local rendition rather than replacing it with a remote fallback.
+        setCopy(old=>old ?? {url:result.direct!});
+      } else {
+        const url = result.blob ? URL.createObjectURL(result.blob) : result.key;
+        setCopy({url,key:result.key});
+      }
+    };
+    const update = async () => {
+      if (!remote || signal.aborted) return;
+      try {
+        const result = await requestPhoto(local,remote,signal);
+        display(result);
+        if (result.direct && !result.volatile) retryAfter(attempt++,signal,update);
+      } catch { retryAfter(attempt++,signal,update); }
+    };
+    if (!visible) return;
+    void savedPhoto(local).catch(()=>undefined).then(saved=>{
+      if (signal.aborted) return;
+      if (saved) display(saved);
+      if (saved?.key !== local) void update();
+    });
+    return ()=>controller.abort();
+  },[local,remote,visible,retry]);
+  return <img ref={ref} alt={alt} loading={loading} decoding="async" style={style} src={copy?.url ?? brand}
+    onError={()=>{
+      if (!copy) return;
+      setCopy(undefined);
+      if (copy.key) void evictPhoto(copy.key).catch(()=>undefined).then(()=>{
+        if (retry < 2) refresh(n=>n+1);
+      });
+    }}/>;
+}
 
 export function CatalogImage({ item, alt = "", loading }: {
   alt?: string;
   loading?: "eager" | "lazy";
   item: {localImage?:string; imageUrl:string|null};
 }) {
-  const [workerFailed, setWorkerFailed] = useState(false);
-  const [remoteFailed, setRemoteFailed] = useState(false);
-  const [blobFailed, setBlobFailed] = useState(false);
-  const [blobUrl, setBlobUrl] = useState<string>();
-  const local = item.localImage;
-  const remote = item.imageUrl !== local ? item.imageUrl : null;
-  const controlled = !!navigator.serviceWorker?.controller;
-  const direct = !!local && (!controlled || workerFailed) && !blobFailed;
-  useEffect(() => {
-    if (!local || !direct) return;
-    let disposed = false;
-    let url: string | undefined;
-    void localPhotoBlob(local).then(blob => {
-      if (!disposed && blob) {
-        url = URL.createObjectURL(blob);
-        setBlobUrl(url);
-      }
-    }).catch(() => undefined);
-    return () => { disposed = true; if (url) URL.revokeObjectURL(url); };
-  }, [local, direct]);
-  const src = controlled && local && !workerFailed ? local :
-    direct && blobUrl ? blobUrl : remoteFailed ? null : remote;
-  if (!src) {
-    return (
-      <Box sx={{ alignItems: "center", bgcolor: "action.hover", display: "flex", height: "100%", justifyContent: "center", width: "100%" }}>
-        <CategoryOutlinedIcon color="disabled" sx={{ fontSize: 64 }} />
-      </Box>
-    );
-  }
-  return (
-    <Box
-      alt={alt}
-      component="img"
-      loading={loading ?? (alt ? "eager" : "lazy")}
-      onError={() => {
-        if (src === local) setWorkerFailed(true);
-        else if (src === blobUrl) setBlobFailed(true);
-        else setRemoteFailed(true);
-      }}
-      src={src}
-      sx={{ display: "block", height: "100%", objectFit: "contain", width: "100%" }}
-    />
+  const src = item.imageUrl ?? item.localImage;
+  if (!src) return (
+    <Box sx={{ alignItems:"center", bgcolor:"action.hover", display:"flex", height:"100%", justifyContent:"center", width:"100%" }}>
+      <CategoryOutlinedIcon color="disabled" sx={{fontSize:64}} />
+    </Box>
   );
+  return <ProductPhoto src={src} local={item.localImage} alt={alt} loading={loading ?? (alt ? "eager" : "lazy")}
+    style={{display:"block",height:"100%",objectFit:"contain",width:"100%"}}/>;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScopeDialog } from "./foundation";
+import { retryImage } from "./image-fallback";
 import { resolveLocale } from "../theme";
 
 type InstallEvent = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
@@ -139,7 +140,7 @@ export function InstallBanner() {
   if (hidden) return null;
   return <>
     <button className="rom-install" ref={bar} type="button" disabled={busy} onClick={install}>
-      <img width="34" height="34" alt="" src="/rom-192.png" />
+      <img width="34" height="34" alt="" src="/rom-192.webp" onError={e=>retryImage(e.currentTarget,"/rom-192.png")} />
       <span>{copy.title}</span>
       <strong>{copy.install}</strong>
     </button>

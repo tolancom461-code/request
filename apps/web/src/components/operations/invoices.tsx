@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { workspaceFetch } from "../../workspace-store";
+import { retryAfter } from "../../photo-cache";
 import { Modal, read, useText } from "./core";
 import "./invoices.css";
 const endpoint = "/api/v1/invoices";
@@ -232,15 +233,17 @@ function Lookup({ kind, onPick }: { kind: string; onPick: (v: MapRow) => void })
     </div>
   );
 }
-function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
+export function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
   const { t } = useText(),
     [index, pick] = useState(0),
     [url, set] = useState(""),
+    [originalId, setOriginalId] = useState(""),
     [failed, fail] = useState(false),
     [zoom, size] = useState(100),
     [angle, turn] = useState(0);
   const file = files[index] || files[0],
     pdf = file.mime === "application/pdf";
+  const preview=!pdf && file.mime!=="image/webp" && originalId!==file.id;
   const first = 1 + files.slice(0, index).reduce((n, f) => n + f.pages, 0),
     page = line?.page || 1;
   useEffect(() => {
@@ -255,23 +258,36 @@ function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
     fail(false);
     turn(0);
     size(100);
-    workspaceFetch(endpoint + "/file/" + file.id + (pdf ? "" : "?view=preview"), { cache: "no-store" })
-      .then(async r => {
-        if (!r.ok) throw Error();
+    const controller = new AbortController();
+    let attempt = 0;
+    const load = async () => {
+      try {
+        const r = await workspaceFetch(endpoint + "/file/" + file.id + (preview ? "?view=preview" : ""), {
+          cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])
+        });
+        if (!active) return;
+        if (preview && [404,410].includes(r.status)) return setOriginalId(file.id);
+        if (r.status >= 500 || r.status === 408) throw Error();
+        if (!r.ok) return fail(true);
         const blob = await r.blob();
         if (active) {
           src = URL.createObjectURL(blob);
           set(src);
+          fail(false);
         }
-      })
-      .catch(() => {
-        if (active) fail(true);
-      });
+      } catch {
+        if (!active) return;
+        if (attempt >= 3 || !navigator.onLine) fail(true);
+        retryAfter(attempt++,controller.signal,load);
+      }
+    };
+    void load();
     return () => {
       active = false;
+      controller.abort();
       if (src) URL.revokeObjectURL(src);
     };
-  }, [file.id]);
+  }, [file.id,preview]);
   const box = line?.box;
   return (
     <section className="iv-source">
@@ -311,7 +327,7 @@ function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
           <iframe title={file.name} src={url + "#page=" + Math.max(1, page - first + 1)} />
         ) : (
           <div style={{ position: "relative", width: zoom + "%", transform: "rotate(" + angle + "deg)" }}>
-            <img alt={file.name} src={url} />
+            <img key={url} alt={file.name} src={url} onError={()=>preview ? setOriginalId(file.id) : fail(true)} />
             {page === first && box && (
               <div
                 className="iv-box"

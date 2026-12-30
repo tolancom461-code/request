@@ -1,4 +1,5 @@
 import {DailySwitch,orderKind} from "../daily-switch";
+import { logoFallback, retryImage } from "../image-fallback";
 import {useTranslation} from "react-i18next";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { WORKFLOW_CHANGED } from "../../session-events";
@@ -174,7 +175,8 @@ export function InboxPage(p: Props) {
               >
                 <div className="product">
                   {d.logos[x.branch.id] ? (
-                    <img className="logo" alt="" src={d.logos[x.branch.id]} />
+                    <img key={d.logos[x.branch.id]} className="logo" alt="" src={d.logos[x.branch.id]}
+                      onError={e=>retryImage(e.currentTarget,logoFallback(x.branch.id))} />
                   ) : (
                     <Icon name="store" />
                   )}

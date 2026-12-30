@@ -1,6 +1,6 @@
 import { renewBackground } from "../background-client";
 import { useEffect, useState } from "react";
-import { ACCESS_KEY, branchAccess, cachePhotos, missingPhotos, forgetAccess, offlineWindow, photoKey, readSnapshot,
+import { ACCESS_KEY, branchAccess, warmPhotos, missingPhotos, forgetAccess, offlineWindow, photoKey, readSnapshot,
   saveSnapshot, scopeKey, mergeCatalog, usableBaseline, type CatalogDelta, type Snapshot } from "../branch-cache";
 import { CATALOG_CHANGED, endSession } from "../session-events";
 import { normalizeSearch } from "../data-pages";
@@ -104,13 +104,13 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
         photos?.abort();
         photos = new AbortController();
         const download = photos.signal;
-        const missing = await cachePhotos(key, catalog.items, download, (done, count) => {
+        warmPhotos(key, catalog.items, download, (done, count) => {
           if (!download.aborted && (done % 5 === 0 || done === count)) setPhotoProgress({done,total:count});
-        }).catch(() => total);
-        if (!download.aborted && missing !== undefined && total) {
+        }, missing => {
+          if (!total) return;
           setPhotoProgress({done: total - missing, total});
-          if (missing) setWarning("cachePhotos");
-        }
+          setWarning(missing ? "cachePhotos" : null);
+        });
       } catch {
         if (signal.aborted) return;
         setLoaded(old => old && { ...old, verified: false });

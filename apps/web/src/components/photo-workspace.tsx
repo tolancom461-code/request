@@ -4,7 +4,8 @@ import { Alert, Box, Button, Card, CardActionArea, Dialog, DialogActions, Dialog
   DialogTitle, LinearProgress, MenuItem, TextField, Typography, useMediaQuery } from "@mui/material";
 import PhotoCameraOutlined from "@mui/icons-material/PhotoCameraOutlined";
 import { branchName, type BranchNames } from "../branch-name";
-import { cachePhotos } from "../branch-cache";
+import { warmPhotos } from "../branch-cache";
+import { prioritizePhotos } from "../photo-cache";
 import { normalizeSearch, PageNav, usePage, usePageData } from "../data-pages";
 import { current, Queued, withQueue, type Work } from "../workspace-store";
 import { PosCategories, type PosCategory } from "./pos";
@@ -59,7 +60,7 @@ function BranchPhotos({branch,online,pending}:{branch:string; online:boolean; pe
     if (!catalog.data) return;
     const controller = new AbortController();
     setSaved(0);
-    void cachePhotos(scope,items,controller.signal,setSaved).catch(()=>undefined);
+    if (online) warmPhotos(scope,items,controller.signal,setSaved);
     return ()=>controller.abort();
   },[items,scope,catalog.data,online]);
   const selected = categories.some(c=>c.id === category) ? category : "all";
@@ -70,6 +71,7 @@ function BranchPhotos({branch,online,pending}:{branch:string; online:boolean; pe
   const total = items.filter(i=>i.imageAvailable).length;
   const visible = matching.filter(i=>filter === "all" || i.imageAvailable === (filter === "with"));
   const [page,setPage] = usePage(JSON.stringify([selected,query,filter,visible.length]));
+  useEffect(()=>prioritizePhotos(visible.slice((page-1)*pageSize,(page+1)*pageSize)),[visible,page]);
   const pendingItems = new Set(pending.map(row=>row.resource));
   const filters = <PosCategories mobile={mobile} value={selected} categories={categories} onSelect={setCategory} popularCount={0}/>;
   if (catalog.error) return <Alert severity="warning" action={<Button onClick={()=>void catalog.refresh()}>{t("retry")}</Button>}>
@@ -95,7 +97,7 @@ function BranchPhotos({branch,online,pending}:{branch:string; online:boolean; pe
           const waiting = pendingItems.has("item-photo:" + item.id);
           return <Card className="pos-card" variant="outlined" key={item.id}>
             <CardActionArea className="pos-product" disabled={waiting} onClick={()=>setEditing(item)}>
-              <div className="pos-photo"><CatalogImage key={item.imageUrl ?? item.localImage} item={item}/></div>
+              <div className="pos-photo"><CatalogImage item={item}/></div>
               <strong dir="auto">{branchName(item,i18n.language)}</strong>
               <span className="pos-sku" dir="ltr">{item.sku}</span>
               <span className="pos-unit">{t(waiting ? "photoPending" : item.imageAvailable ? "replaceImage" : "uploadImage")}<PhotoCameraOutlined/></span>

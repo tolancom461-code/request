@@ -62,10 +62,12 @@ describe("Phase 5 requisition UI contract", () => {
       "pageSize=${PAGE_SIZE}",
       "page={catalogPage}",
       "setCatalogPage(next)",
-      "CatalogImage",
-      "item.imageUrl",
+      "<CatalogImage item={item}",
       "item.baseUnit",
     ]) expect(ui).toContain(contract);
+    const photo = await read("apps/web/src/components/catalog-image.tsx");
+    expect(photo).toContain("item.imageUrl");
+    expect(photo).toContain("item.localImage");
   });
 
   it("exposes an all-category catalog endpoint and returns touch-card image and base-unit metadata", async () => {

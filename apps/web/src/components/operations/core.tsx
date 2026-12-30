@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { ProductPhoto } from "../catalog-image";
 import { Tooltip } from "@mui/material";
 import { workspaceFetch, Queued, withQueue } from "../../workspace-store";
 import { invalidatePages } from "../../data-pages";
@@ -313,7 +314,7 @@ export function Pic({ item }: { item: Item }) {
   return (
     <div className="product">
       {item.image ? (
-        <img src={item.image} alt="" loading="lazy" onError={e => (e.currentTarget.hidden = true)} />
+        <ProductPhoto src={item.image} />
       ) : (
         <Icon name="box" />
       )}

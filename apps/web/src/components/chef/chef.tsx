@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { ProductPhoto } from "../catalog-image";
 import { Loading, Pages, read, useRead, useText, type Named } from "../operations/core";
 import { useSearchTerm } from "../../data-pages";
 import { imageUploadFile } from "../upload-file";
@@ -141,7 +142,7 @@ function useAction() {
   };
 }
 function Img({ url }: { url?: string | null }) {
-  return url ? <img loading="lazy" alt="" src={url} /> : null;
+  return url ? <ProductPhoto src={url} /> : null;
 }
 function Selector({
   rows,

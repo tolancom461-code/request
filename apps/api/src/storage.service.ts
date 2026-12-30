@@ -16,6 +16,20 @@ export class StorageService {
   }
 
   private s3?: S3Client;
+  private legacyMap?: Promise<Record<string,string>>;
+
+  // Old webp-v1 pairs have random names. Only use an exact, recorded source.
+  async legacyOriginal(key:string) {
+    this.legacyMap ??= this.client().send(new GetObjectCommand({
+      Bucket:this.config.S3_BUCKET!, Key:"rom-display/originals-v1.json"
+    }),{abortSignal:AbortSignal.timeout(5000)}).then(async r=>{
+      if (!r.Body || !r.ContentLength || r.ContentLength>1024*1024) throw Error("Invalid image index");
+      return JSON.parse(await r.Body.transformToString()) as Record<string,string>;
+    }).catch(error=>{this.legacyMap=undefined;throw error});
+    const value=(await this.legacyMap)[key];
+    return typeof value==="string" && /^items\/[\w-]+\/[\w-]+\.(?:jpg|jpeg|png|webp)$/.test(value)
+      && value.split("/")[1]===key.split("/")[1] ? value : null;
+  }
 
   client() {
     if (!this.config.S3_ENDPOINT || !this.config.S3_BUCKET || !this.config.S3_ACCESS_KEY_ID || !this.config.S3_SECRET_ACCESS_KEY) {

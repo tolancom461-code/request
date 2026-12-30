@@ -23,6 +23,7 @@ import { workspaceScope, AccessGuard, AccessService, BranchScopeService, Permiss
 import { SessionService } from "./session.service.js";
 import { SessionEvents, SessionEventsController } from "./session-events.service.js";
 import { StorageService } from "./storage.service.js";
+import { DisplayController } from "./display.controller.js";
 import { RequisitionController } from "./requisition.controller.js";
 import { RequisitionService } from "./requisition.service.js";
 import { ManagerApprovalController } from "./manager-approval.controller.js";
@@ -171,7 +172,7 @@ class FoundationController {
 }
 
 @Module({
-  controllers: [ChefController, InvoiceController, AssignmentController, OperationsController, AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, PurchaseController, PurchaseHistoryController, NotificationController],
+  controllers: [DisplayController, ChefController, InvoiceController, AssignmentController, OperationsController, AuthController, SessionEventsController, HealthController, FoundationController, AdminController, DocumentNumberingController, AuditActivityController, ReportsController, HistoricalController, ItemSetupController, ItemPhotosController, ItemsController, RequisitionController, ManagerApprovalController, PurchaseController, PurchaseHistoryController, NotificationController],
   providers: [
     { provide: PrismaService, useFactory: PrismaService.create },
     SessionService,
