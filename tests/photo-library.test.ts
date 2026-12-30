@@ -58,3 +58,13 @@ it("limits the data entry manifest to current invoice matches and candidates",as
   expect(findMany.mock.calls[0]![0].where.OR[0].OR).toEqual([{id:{in:["candidate"]}},
     {invoiceLines:{some:{invoice:{status:{in:["attention","draft"]}}}}}]);
 });
+
+it("keeps test shopping photos limited to outstanding purchases assigned to that agent",async()=>{
+  const a=actor("purchase.tasks","purchase.confirm");
+  const key=(n:number)=>"items/"+n+"/webp-v1/abc.webp";
+  const pending=vi.fn().mockResolvedValue([{state:"shopping",lines:[{buy:1,key:key(1)},{buy:0,key:key(2)},{buy:3,key:key(3),result:"bought"}]}]);
+  const result=await photoManifest({item:{findMany:async()=>[]},chefPurchase:{findMany:pending}} as never,
+    {signedItemImageUrl:async(k:string)=>k} as never,a);
+  expect(pending.mock.calls[0][0].where.OR).toMatchObject([{agentId:a.id,state:"shopping"}]);
+  expect(result.urls).toEqual([key(1).replace(".webp","-pos.webp")]);
+});

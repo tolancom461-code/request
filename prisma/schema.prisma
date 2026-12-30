@@ -42,6 +42,8 @@ enum ApprovalDecision {
 }
 
 model User {
+  mealOrders ChefPurchase[] @relation("MealChef")
+  mealTasks ChefPurchase[] @relation("MealAgent")
   matchRequests InvoiceMatchTarget[]
   supplierRuleDecisions InvoiceSupplierRule[] @relation("SellerReviewer")
   supplierRuleWithdrawals InvoiceSupplierRule[] @relation("SellerWithdrawer")
@@ -1155,6 +1157,13 @@ model ChefPhoto {
 }
 
 model ChefPurchase {
+  chefId String? @map("chef_id") @db.Char(36)
+  chef User? @relation("MealChef",fields:[chefId],references:[id],onDelete:Restrict)
+  agentId String? @map("agent_id") @db.Char(36)
+  agent User? @relation("MealAgent",fields:[agentId],references:[id],onDelete:Restrict)
+  workflow Json?
+  @@index([chefId,state])
+  @@index([agentId,state])
   id String @id @default(uuid()) @db.Char(36)
   recipeId String @unique @map("recipe_id") @db.Char(36)
   recipe ChefRecipe @relation(fields:[recipeId], references:[id], onDelete:Restrict)

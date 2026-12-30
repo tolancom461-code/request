@@ -8,6 +8,12 @@ import { StorageService } from "../apps/api/src/storage.service";
 import { secureMysqlUrl } from "../apps/api/src/config";
 import { requestableItem } from "../apps/api/src/branch-pos";
 
+if (
+  !process.env.TEST_DATABASE_URL ||
+  process.env.DATABASE_URL !== process.env.TEST_DATABASE_URL ||
+  !/^\/REQUEST_verify_[a-f0-9]{8}$/.test(new URL(process.env.TEST_DATABASE_URL).pathname)
+)
+  throw Error("Isolated test database required");
 const db = new PrismaClient({ datasources: { db: { url: secureMysqlUrl(process.env.DATABASE_URL!) } } });
 let app: Awaited<ReturnType<typeof createApplication>>;
 const suffix = randomUUID().slice(0, 8),
@@ -55,8 +61,10 @@ beforeAll(async () => {
     await db.branch.create({ data: { id, code: id, nameAr: "فرع تجربة", nameEn: "Chef test" } });
   await db.unit.create({ data: { id: unitId, code: suffix, nameAr: "وحدة تجربة" } });
   await db.category.create({ data: { id: categoryId, code: suffix, nameAr: "فئة تجربة" } });
-  if (!(await db.supplier.count({ where: { supplierName: "مورد داخلي", deletedAt: null, status: "active" } })))
-    await db.supplier.create({ data: { id: supplierId, supplierCode: suffix, supplierName: "مورد داخلي" } });
+
+  await db.supplier.create({
+    data: { id: supplierId, supplierCode: suffix, supplierName: "مورد تجريبي " + suffix },
+  });
   app = await createApplication();
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
@@ -124,35 +132,233 @@ it("takes a trial through ordering, tasting, approval, conversion and scoped dea
   });
   const convert = { trial: { id: line.id, revision: 1 }, create: { ...fresh, categoryId } };
   await post(b + "/products", convert).expect(400);
-  const buy = { revision: 1, lines: [{ id: line.id, unit: "عبوة", qty: 1 }], notes: "" };
-  await post(path + "/purchase", buy).expect(201);
-  await post(path + "/purchase", buy).expect(409);
-  const order = (await get("warehouse", warehouse).expect(200)).body[0];
-  expect(order.lines[0].market).toEqual(fresh.name);
-  expect((await get("warehouse", outsider)).body).toEqual([]);
-  const move = "warehouse/" + order.id + "/status";
-  await post(move, { state: "buying" }, outsider).expect(403);
-  await post(move, { state: "purchased" }, warehouse).expect(409);
-  await post(move, { state: "buying" }, warehouse).expect(201);
-  await post(move, { state: "purchased" }, warehouse).expect(201);
-  expect(await db.notification.count({ where: { recipientUserId: accounts[2], type: "chef.sent" } })).toBe(1);
-  const taste = (state: string, revision: number, photos: string[] = []) =>
-    post(path + "/taste", { state, revision, photos, tasting: "" });
-  await taste("approved", 2).expect(409);
-  await taste("testing", 2).expect(201);
-  await taste("approved", 3, [photoId]).expect(201);
-  await taste("rejected", 4).expect(409);
-  const itemId = (await post(b + "/products", convert).expect(201)).body.id;
-  expect(await db.item.count({ where: { id: itemId, ...requestableItem } })).toBe(1);
+
+  const worker = await login("warehouse_worker"),
+    agent = await login("purchase_agent"),
+    senior = await login("senior_management"),
+    otherChef = await login("branch_manager");
+  const order = (await get("meals/worker", worker).expect(200)).body.rows[0];
+  const move = "meals/" + order.id + "/advance";
+  const step = (actor: Auth, action: string, revision: number, fields: object = {}) =>
+    post(move, { action, revision, ...fields }, actor);
+  const part = { id: line.id };
+  expect((await get("meals/warehouse", outsider).expect(200)).body.rows).toHaveLength(0);
+  await post(path + "/taste", { revision: 1, state: "testing", tasting: "", photos: [] }).expect(409);
+  await step(chef, "inspect", 1, { lines: [] }).expect(403);
+  await step(worker, "inspect", 1, { lines: [] }).expect(400);
+  await step(worker, "inspect", 1, { lines: [{ ...part, stock: 0, stockUnit: "جرام" }] }).expect(201);
+  await step(worker, "inspect", 1, { lines: [] }).expect(409);
+  const plan = {
+    lines: [{ ...part, buy: 1, buyUnit: "وحدة تجربة", draw: 0, unitId, supplierId, categoryId }],
+    agentId: accounts[5],
+  };
+  await step(outsider, "plan", 2, plan).expect(403);
+  await step(warehouse, "plan", 2, plan).expect(201);
+  expect((await get("meals/agent", agent).expect(200)).body.rows[0].lines[0].buy).toBe(1);
+  await step(agent, "shop", 3, { lines: [{ ...part, result: "unavailable", reason: "تاخر" }] }).expect(201);
+  await step(worker, "dispatch", 4).expect(409);
+  await step(warehouse, "plan", 4, plan).expect(201);
+  await step(agent, "shop", 5, { lines: [{ ...part, result: "bought" }] }).expect(201);
+  await step(worker, "dispatch", 6).expect(201);
+  await step(otherChef, "receive", 7).expect(403);
+  await step(chef, "issue", 7, { lineId: line.id, reason: "ناقص" }).expect(201);
+  await step(chef, "receive", 8).expect(409);
+  await step(worker, "dispatch", 8).expect(201);
+  await step(chef, "receive", 9).expect(201);
+  await post(path + "/taste", { revision: 10, state: "approved", tasting: "ok", photos: [photoId] }).expect(
+    400
+  );
+  await post(path + "/taste", { revision: 10, state: "review", tasting: "", photos: [] }).expect(400);
+  await post(path + "/taste", { revision: 10, state: "review", tasting: "ok", photos: [photoId] }).expect(201);
+  await step(chef, "approve", 11).expect(403);
+  expect((await get("meals/management", senior).expect(200)).body.rows[0].recipe.tasting).toBe("ok");
+  expect(await db.item.count({ where: { nameAr: fresh.name } })).toBe(0);
+  const itemId = (await step(senior, "approve", 11).expect(201)).body.items[0];
+  await step(senior, "approve", 11).expect(409);
+  expect(
+    await db.item.count({
+      where: { id: itemId, ...requestableItem, defaultSupplierId: supplierId, categoryId },
+    })
+  ).toBe(1);
   expect((await get(b + "/catalog?mode=active&page=1&q=" + suffix)).body.total).toBe(1);
+  expect(await db.branchItem.count({ where: { itemId } })).toBe(1);
   await db.branchItem.create({ data: { itemId, branchId: other } });
   await post(b + "/items/" + itemId + "/link", { active: false }).expect(201);
   expect(await db.branchItem.count({ where: { itemId, status: "active", branchId: other } })).toBe(1);
   await post(b + "/items/" + itemId + "/link", { active: true }).expect(201);
-  await post(b + "/recipes", { ...recipe, id: randomUUID(), previous: { id, revision: 4 }, lines: [line] }).expect(
-    201
-  );
+  await post(b + "/recipes", {
+    ...recipe,
+    id: randomUUID(),
+    previous: { id, revision: 12 },
+    lines: [line],
+  }).expect(201);
   const versions = (await get(b + "/work")).body.recipes;
   expect(versions.map((r: any) => r.photos)).toEqual([[], [photoId]]);
   expect(versions[0].lines[0].id).toEqual(itemId);
+});
+
+it("checks all seven lines, splits supply, rejects premature approval and promotes three cards atomically", async () => {
+  const worker = await login("warehouse_worker"),
+    senior = await login("senior_management");
+  const real: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const item = await db.item.create({
+      data: {
+        sku: randomUUID(),
+        nameAr: suffix + " stock " + i,
+        categoryId,
+        defaultSupplierId: supplierId,
+        status: "inactive",
+      },
+    });
+    await db.itemUnit.create({
+      data: { itemId: item.id, unitId, isBaseUnit: true, activeBaseItemId: item.id, conversionFactorToBase: 1 },
+    });
+    await db.itemSupplier.create({ data: { itemId: item.id, supplierId } });
+    await db.item.update({ where: { id: item.id }, data: { status: "active" } });
+    await db.branchItem.create({ data: { branchId: b, itemId: item.id } });
+    real.push(item.id);
+  }
+  const extras = [randomUUID(), randomUUID(), randomUUID()];
+  for (const id of extras) {
+    const photoId = (
+      await request(app.getHttpServer())
+        .post(base + b + "/photo")
+        .set(chef)
+        .attach("file", Buffer.from("mock"), "trial.png")
+        .expect(201)
+    ).body.id;
+    await post(b + "/trials", { id, name: "تجريبي " + id, photoId, unitId }).expect(201);
+  }
+  expect((await get(b + "/work")).body.trials.filter((t: any) => !t.itemId)).toHaveLength(3);
+  const lines = real.concat(extras).map(id => ({ id, qty: 2, unit: "وحدة تجربة", name: id }));
+  const id = randomUUID();
+  await post(b + "/recipes", { id, name: "تجربة سبعة", lines, notes: "", servings: 1 }).expect(201);
+  const order = await db.chefPurchase.findUniqueOrThrow({ where: { recipeId: id } });
+  const path = "meals/" + order.id + "/advance";
+  const counts = lines.map((l, i) => ({ id: l.id, stock: i === 0 ? 1 : 2, stockUnit: l.unit }));
+  await post(path, { action: "inspect", revision: 1, lines: counts.slice(0, 6) }, worker).expect(400);
+  await post(path, { action: "inspect", revision: 1, lines: counts }, worker).expect(201);
+  const plan = counts.map((l, i) => ({
+    id: l.id,
+    buy: 2 - l.stock,
+    draw: l.stock,
+    buyUnit: l.stockUnit,
+    ...(i < 4 ? {} : { categoryId, supplierId, unitId }),
+  }));
+  const agent = await login("purchase_agent");
+  await post(path, { action: "plan", revision: 2, lines: plan, agentId: accounts.at(-1) }, warehouse).expect(
+    201
+  );
+  expect((await get("meals/agent", agent)).body.rows[0].lines.length).toBe(1);
+  await post(path, { action: "shop", revision: 3, lines: [{ id: real[0], result: "bought" }] }, agent).expect(
+    201
+  );
+  await post(path, { action: "dispatch", revision: 4 }, worker).expect(201);
+  await post(path, { action: "receive", revision: 5 }).expect(201);
+  const mealPhoto = (
+    await request(app.getHttpServer())
+      .post(base + b + "/photo")
+      .set(chef)
+      .attach("file", Buffer.from("mock"), "meal.png")
+      .expect(201)
+  ).body.id;
+  await post(b + "/recipes/" + id + "/taste", {
+    revision: 6,
+    state: "review",
+    tasting: "تمت التجربة",
+    photos: [mealPhoto],
+  }).expect(201);
+  const cards = () => db.chefTrial.count({ where: { id: { in: extras }, itemId: { not: null } } });
+  expect(await cards()).toBe(0);
+  const storage = app.get(StorageService);
+  vi.mocked(storage.readItemImage).mockRejectedValueOnce(new Error("Simulated image failure"));
+  await post(path, { action: "approve", revision: 7 }, senior).expect(500);
+  expect(await cards()).toBe(0);
+  expect((await db.chefRecipe.findUniqueOrThrow({ where: { id } })).state).toBe("review");
+  const saved = await post(path, { action: "approve", revision: 7 }, senior).expect(201);
+  expect(saved.body.items).toHaveLength(3);
+  expect(await cards()).toBe(3);
+  expect(await db.branchItem.count({ where: { branchId: b, itemId: { in: saved.body.items } } })).toBe(3);
+});
+
+it("supports withdrawal only, revision and rejection without enabling experimental stock", async () => {
+  const worker = await login("warehouse_worker"),
+    senior = await login("senior_management");
+  const freshId = randomUUID();
+  const photo = async () =>
+    (
+      await request(app.getHttpServer())
+        .post(base + b + "/photo")
+        .set(chef)
+        .attach("file", Buffer.from("mock"), "meal.png")
+        .expect(201)
+    ).body.id;
+  await post(b + "/trials", { id: freshId, name: "تست " + freshId, photoId: await photo(), unitId }).expect(
+    201
+  );
+  let previous: { id: string; revision: number } | undefined;
+  for (const action of ["revise", "reject"]) {
+    const id = randomUUID(),
+      line = { id: freshId, name: "تجريبي", qty: 1, unit: "حبة" };
+    await post(b + "/recipes", {
+      id,
+      name: "تجربة سحب",
+      previous,
+      servings: 1,
+      notes: "",
+      lines: [line],
+    }).expect(201);
+    const order = await db.chefPurchase.findUniqueOrThrow({ where: { recipeId: id } });
+    const path = "meals/" + order.id + "/advance";
+    await post(
+      path,
+      { action: "inspect", revision: 1, lines: [{ id: freshId, stock: 1, stockUnit: "حبة" }] },
+      worker
+    ).expect(201);
+    const plan = {
+      action: "plan",
+      revision: 2,
+      lines: [{ id: freshId, buy: 0, buyUnit: "وحدة تجربة", draw: 1, unitId, supplierId, categoryId }],
+    };
+    await post(path, { ...plan, lines: [{ ...plan.lines[0], draw: 2 }] }, warehouse).expect(400);
+    expect((await post(path, plan, warehouse).expect(201)).body.state).toBe("transfer");
+    await post(path, { action: "dispatch", revision: 3 }, worker).expect(201);
+    await post(path, { action: "receive", revision: 4 }).expect(201);
+    await post(b + "/recipes/" + id + "/taste", {
+      revision: 5,
+      state: "review",
+      tasting: "تمت",
+      photos: [await photo()],
+    }).expect(201);
+    await post(path, { action, revision: 6, reason: "تغيير الرسبي" }, senior).expect(201);
+    expect((await db.chefTrial.findUniqueOrThrow({ where: { id: freshId } })).itemId).toBeNull();
+    previous = { id, revision: 7 };
+  }
+});
+
+it("creates a dedicated senior-management account through the admin API and requires branch scope", async () => {
+  const admin = await login("system_admin");
+  const seniorRole = await db.role.findUniqueOrThrow({ where: { code: "senior_management" } });
+  const chefRole = await db.role.findUniqueOrThrow({ where: { code: "branch_manager" } });
+  const username = "review" + suffix;
+  const password = randomUUID();
+  const create = (roleIds: string[], branchIds: string[]) =>
+    request(app.getHttpServer()).post("/api/v1/admin/users").set(admin).send({ username, password, roleIds, branchIds });
+  await create([seniorRole.id], []).expect(400);
+  await create([seniorRole.id, chefRole.id], [b]).expect(400);
+  await create([seniorRole.id], [b]).expect(201);
+  const user = await db.user.findUniqueOrThrow({ where: { username } });
+  accounts.push(user.id);
+  const session = await request(app.getHttpServer())
+    .post("/api/v1/auth/login")
+    .send({ username, password })
+    .expect(201);
+  // Simulate the review workstation separately from the kitchen and warehouse clients.
+  const headers = {cookie: session.headers["set-cookie"][0].split(";")[0]};
+  const review = (path: string) => app.inject({method:"GET", url:base+path, headers, remoteAddress:"127.0.1.32"});
+  expect((await review("meals/management")).statusCode).toBe(200);
+  await get("meals/management", admin).expect(200);
+  expect((await review("meals/worker")).statusCode).toBe(403);
+  expect((await review(b+"/work")).statusCode).toBe(403);
 });

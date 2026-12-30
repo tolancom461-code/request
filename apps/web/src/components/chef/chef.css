@@ -277,3 +277,42 @@
     font-size: clamp(9px, 2.7vw, 12px);
   }
 }
+
+.ch .ch-task {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 12px;
+  text-align: start;
+  padding: 14px;
+  margin: 5px 0;
+}
+.ch .ch-task:hover {
+  background: #f2faf6;
+}
+.ch .ch-counter {
+  position: sticky;
+  top: 64px;
+  background: #edf8f4;
+  padding: 10px;
+  z-index: 1;
+  border-radius: 10px;
+}
+.ch .ch-line[aria-invalid="true"] {
+  outline: 2px solid #bf292c;
+  background: #fff6f6;
+  border-radius: 10px;
+  padding: 12px;
+}
+.ch .ch-tabs button[hidden] {
+  display: none;
+}
+@media (max-width: 650px) {
+  .ch .ch-task {
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .ch .ch-fields label {
+    min-width: 125px;
+  }
+}

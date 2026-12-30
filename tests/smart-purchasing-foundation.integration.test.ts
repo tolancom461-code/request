@@ -18,7 +18,7 @@ if (!url || !/^\/REQUEST_verify_[a-f0-9]{8}$/.test(new URL(url).pathname) ||
 const db = new PrismaClient({ datasources: { db: { url: secureMysqlUrl(url) } } });
 const tag = randomUUID().slice(0, 8);
 const roles = ["system_admin", "branch_employee", "branch_manager", "warehouse_worker",
-  "warehouse_manager", "restaurant_assistant", "purchase_agent", "data_entry"] as const;
+  "warehouse_manager", "restaurant_assistant", "purchase_agent", "data_entry","senior_management"] as const;
 type Role = typeof roles[number];
 type Session = { id: string; headers: Record<string,string>; permissions: string[]; ip: string };
 const sessions = {} as Record<Role, Session>;
@@ -98,7 +98,7 @@ afterAll(async () => {
 });
 
 // Keep the expected access matrix independent of route metadata and seed grants.
-it("SP-01 checks every primary workspace against a live controller for eight roles", async () => {
+it("SP-01 checks every primary workspace against a live controller for nine roles", async () => {
   const endpoints: Record<string,string> = {
     "#/purchases/tasks":"/operations/my-assignments", "#/purchases/invoices":"/operations/invoice-workspace",
     "#dashboard":"/reports/dashboard", "#/requisitions":"/requisitions",
@@ -110,7 +110,8 @@ it("SP-01 checks every primary workspace against a live controller for eight rol
     "#/chef/approved":"/chef/"+branchId+"/work",
     "#/chef/metrics":"/chef/"+branchId+"/work",
     "#/chef/purchases":"/chef/purchases",
-    "#/chef/warehouse":"/chef/warehouse",
+    "#/chef/warehouse":"/chef/meals/warehouse", "#/chef/worker":"/chef/meals/worker",
+    "#/chef/agent":"/chef/meals/agent", "#/chef/management":"/chef/meals/management",
     "#/item-photos":"/item-photos/branches", "#/admin/items":"/admin/items",
     "#/admin/audit":"/admin/audit-logs", "#/admin/user-activity":"/admin/users/"+sessions[admin].id+"/activity",
     "#/admin/history":"/admin/history/summary",
@@ -119,11 +120,11 @@ it("SP-01 checks every primary workspace against a live controller for eight rol
   };
   expect(workspaceRoutes.map(r=>r.path).sort()).toEqual(Object.keys(endpoints).sort());
   const allowed: Record<Role,string[]> = {
-    system_admin:Object.keys(endpoints), branch_employee:["#/requisitions"],
+    senior_management:["#/chef/management"],system_admin:Object.keys(endpoints), branch_employee:["#/requisitions"],
     branch_manager:["#dashboard","#/manager/requisitions","#/reports","#/chef/catalog","#/chef/recipes","#/chef/trials","#/chef/approved","#/chef/metrics","#/chef/purchases"],
-    warehouse_worker:["#/warehouse/inspection"],
+    warehouse_worker:["#/warehouse/inspection","#/chef/worker"],
     warehouse_manager:["#dashboard","#/warehouse/requests","#/reports","#/chef/warehouse"],
-    purchase_agent:["#/purchases/tasks"],data_entry:["#/purchases/invoices"],
+    purchase_agent:["#/purchases/tasks","#/chef/agent"],data_entry:["#/purchases/invoices"],
     restaurant_assistant:["#/item-photos"],
   };
   for (const role of roles) {
@@ -371,7 +372,8 @@ it("SP-002 splits a frozen line, handles retries, transfers and concurrent manag
   await call(warehouse,path,{...a,agentId:second.id},409);
   const tasks=await call(rep,mine);
   expect(tasks).toHaveLength(1);
-  expect(Object.keys(tasks[0]).sort()).toEqual(["id","version","number","supplier","supplierId","runId","event","name","sku","unit","quantity"].sort());
+  expect(Object.keys(tasks[0]).sort()).toEqual(["id","itemId","version","number","supplier","supplierId","runId","event","name","sku","unit","quantity"].sort());
+  expect(tasks[0].itemId).toBe(milk.itemId);
   expect(tasks[0].quantity).toBe(part.quantity);
   expect(await secondTasks()).toEqual([]);
   const split={...a,operationId:randomUUID(),agentId:second.id,revision:1};

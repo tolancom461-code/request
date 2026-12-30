@@ -62,7 +62,7 @@ const frozen = z.object({
   factor: label.optional(),
 });
 const agentSelect = { id: true, username: true } as const;
-const activeAgent = {
+export const activeAgent = {
   status: "active",
   deletedAt: null,
   roles: {

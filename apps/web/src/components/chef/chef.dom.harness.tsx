@@ -18,7 +18,7 @@ beforeEach(async () => {
   await i18n.changeLanguage("ar");
   vi.stubGlobal("scrollTo", vi.fn());
 });
-it("opens on Create, skips purchasing available ingredients and saves the chef decision inline", async () => {
+it("opens on Create and sends every ingredient for inspection before tasting", async () => {
   let recipe: any = null;
   const calls: string[] = [];
   vi.mocked(workspaceFetch).mockImplementation(async (url, init) => {
@@ -31,7 +31,7 @@ it("opens on Create, skips purchasing available ingredients and saves the chef d
       const data = JSON.parse(String(init.body));
       recipe = recipe
         ? { ...recipe, ...data, revision: recipe.revision + 1 }
-        : { ...data, family: data.id, version: 1, photos: [], tasting: "", state: "ready", revision: 1 };
+        : { ...data, family: data.id, version: 1, photos: [], tasting: "", state: "checking", revision: 1 };
       return Response.json(recipe);
     }
     throw Error(url);
@@ -40,28 +40,49 @@ it("opens on Create, skips purchasing available ingredients and saves the chef d
   expect((await button(/إنشاء/)).getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByText("الكل")).toBeNull();
   fireEvent.change(screen.getByPlaceholderText("مثال برجر الدجاج"), { target: { value: "الطبق" } });
-  await press(/إضافة مكوّن/);
+  await press(/أصناف متوفرة/);
   await press("اختيار");
-  await press("إضافة للرسبي");
-  await press("حفظ ومتابعة");
-  await button("بدء التجربة الفعلية");
+  await press("حفظ المكوّن");
+  await press("حفظ الوجبة وإرسالها للمستودع");
+  await button("التستات");
   expect(screen.queryByText("تصوير")).toBeNull();
-  fireEvent.click(screen.getByRole("checkbox"));
-  await button("إرسال لمدير المستودع");
-  fireEvent.click(screen.getByRole("checkbox"));
-  await press("بدء التجربة الفعلية");
-  await screen.findByText("تصوير");
-  fireEvent.change(screen.getByLabelText("ملاحظات التجربة"), { target: { value: "جاهزة" } });
-  await press("اعتماد الوجبة");
-  await button("تعديل الرسبي");
-  expect(recipe.state).toBe("approved");
-  expect(recipe.tasting).toBe("جاهزة");
-  expect(calls.map(s => s.split("/").pop())).toEqual(["recipes", "taste", "taste"]);
-  expect(document.querySelector("dialog")).toBeNull();
+  expect(screen.queryByText("اعتماد الوجبة")).toBeNull();
+  expect(recipe.lines[0].id).toBe("a");
+  expect(calls.map(s => s.split("/").pop())).toEqual(["recipes"]);
   await press("التستات");
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: /معتمد/ }).getAttribute("aria-pressed")).toBe("true")
+    expect(screen.getByRole("button", { name: /بانتظار الفحص/ }).getAttribute("aria-pressed")).toBe("true")
   );
+});
+it("requires an explicit zero and sends each inspected line to the manager", async () => {
+  const posted: any[] = [];
+  vi.mocked(workspaceFetch).mockImplementation(async (url, init) => {
+    if (url.endsWith("csrf")) return Response.json({ csrfToken: "t" });
+    if (init?.method === "POST") {
+      posted.push(JSON.parse(String(init.body)));
+      return Response.json({});
+    }
+    return Response.json({
+      ...work,
+      rows: [
+        {
+          id: "order",
+          number: "TST-1",
+          state: "checking",
+          recipe: { branch, name: "طبق", version: 1, revision: 1 },
+          lines: [{ id: "a", market: "بطاطس", qty: 2, unit: "كيلو" }],
+        },
+      ],
+    });
+  });
+  render(<ChefPage section="worker" live />);
+  await press(/TST-1/);
+  await press("حفظ وإرسال لمدير المستودع");
+  expect(posted).toHaveLength(0);
+  expect(document.querySelector('[aria-invalid="true"]')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("المتوفر بالمستودع"), { target: { value: "0" } });
+  await press("حفظ وإرسال لمدير المستودع");
+  await waitFor(() => expect(posted[0]?.lines).toEqual([{ id: "a", stock: 0, stockUnit: "كيلو" }]));
 });
 it("corrects a JPEG named PNG in the new ingredient form and reports file errors separately", async () => {
   const sent: File[] = [];
@@ -72,14 +93,15 @@ it("corrects a JPEG named PNG in the new ingredient form and reports file errors
     if (url.endsWith("/work")) return Response.json({ ...work, recipes: [] });
     if (url.endsWith("/photo")) {
       sent.push((init!.body as FormData).get("file") as File);
-      return sent.length === 1 ? Response.json({ error: "invalid" }, { status: 400 })
+      return sent.length === 1
+        ? Response.json({ error: "invalid" }, { status: 400 })
         : Response.json({ id: "photo", url: "/fixture" });
     }
     throw Error(url);
   });
   render(<ChefPage section="recipes" live />);
-  await press(/إضافة مكوّن/);
-  await press("مكوّن جديد");
+  fireEvent.change(await screen.findByPlaceholderText("مثال برجر الدجاج"), { target: { value: "وجبة" } });
+  await press(/أصناف جديدة/);
   const input = screen.getByLabelText("رفع صورة");
   const upload = (file: File) => fireEvent.change(input, { target: { files: [file] } });
   upload(new File(["damaged"], "bad.png", { type: "image/png" }));
@@ -106,4 +128,56 @@ it("does not post a trial order offline", async () => {
   render(<ChefPage section="warehouse" live={false} />);
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(vi.mocked(workspaceFetch).mock.calls.length).toBe(before);
+});
+
+it("opens the correct meal after named receipt, then submits results and photos without an approval button", async () => {
+  const order = {
+    id: "o",
+    recipeId: "r",
+    state: "receipt",
+    number: "TST-3",
+    lines: [],
+    canReceive: true,
+    recipe: { branch, name: "وجبة", revision: 4, version: 1 },
+  };
+  let state = "receipt";
+  const actions: string[] = [];
+  vi.mocked(workspaceFetch).mockImplementation(async (url, init) => {
+    if (url.endsWith("csrf")) return Response.json({ csrfToken: "t" });
+    if (url.endsWith("branches")) return Response.json([branch]);
+    if (url.endsWith("/work"))
+      return Response.json({
+        ...work,
+        recipes: [
+          {
+            ...order.recipe,
+            id: "r",
+            state,
+            canReceive: true,
+            family: "r",
+            purchase: { ...order, chefId: "chef" },
+            lines: [],
+            photos: ["p"],
+            tasting: "",
+            revision: 5,
+          },
+        ],
+      });
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      actions.push(body.action || body.state);
+      state = body.action === "receive" ? "testing" : body.state;
+      return Response.json({ revision: 6 });
+    }
+    return Response.json({ ...work, rows: [order] });
+  });
+  render(<ChefPage section="purchases" live />);
+  await press(/TST-3/);
+  expect(screen.queryByText("تصوير")).toBeNull();
+  await press(/تم استلام المكونات/);
+  await screen.findByText("تصوير");
+  fireEvent.change(screen.getByLabelText("ملاحظات التجربة"), { target: { value: "ناجحة" } });
+  await press(/حفظ النتيجة وإرسالها/);
+  await waitFor(() => expect(actions).toEqual(["receive", "review"]));
+  expect(screen.queryByText("اعتماد نهائي")).toBeNull();
 });

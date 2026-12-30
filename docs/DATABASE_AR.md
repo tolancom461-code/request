@@ -35,11 +35,11 @@
 | الجدول | العلاقة وقاعدة الحفظ |
 | --- | --- |
 | `chef_recipes` | إصدار لفرع واحد. يتفرّد رقم الإصدار داخل `family`، وتمنع `revision` الكتابة فوق مراجعة أحدث. تضم `lines` معرّف المكوّن ونوعه واسمه في الوصفة والسوق والكمية والوحدة ومفتاح الصورة، وتحفظ `photos` معرّفات صور التجربة بالترتيب. |
-| `chef_trials` | مكوّن تجريبي اسمه فريد داخل الفرع مرتبط بوحدة وصورة. يبقى `item_id` فارغًا حتى التحويل اليدوي بعد اعتماد آخر إصدار يستخدمه. |
+| `chef_trials` | مكوّن تجريبي اسمه فريد داخل الفرع مرتبط بوحدة وصورة. يبقى `item_id` فارغًا حتى الاعتماد النهائي الذي يحوّله تلقائيًا، مع دعم التحويل اليدوي للإصدارات القديمة المعتمدة. |
 | `chef_photos` | مفتاح للصورة في التخزين مع الفرع. يتحقق الخادم من انتماء الصور المشار إليها داخل JSON للفرع. |
-| `chef_purchases` | رقم فريد وطلب واحد لكل إصدار، مع نسخة من البنود المختارة والكميات والوحدات المستقلة عن الوصفة. |
+| `chef_purchases` | رقم فريد وطلب واحد لكل إصدار، مع نسخة من المكونات وقياسات العامل وخطة السحب والشراء ونتائج المندوب. يرتبط الشيف والمندوب بجدول المستخدمين عبر `chef_id` و`agent_id` وفهرسين مع الحالة. يسجل `workflow` التحويل والمستلم والبلاغ والقرار، ويحتفظ التدقيق بالحركات المتتابعة. |
 
-يتبع [منطق الحفظ](../apps/api/src/chef.controller.ts) انتقال الوصفة من `ready` إلى `testing` ثم `approved` أو `revise` أو `rejected`. يجمع العرض الحالتين الأوليين في «قيد التجربة». ينتقل طلب التست من `sent` إلى `buying` ثم `purchased`. لا تدخل هذه الحالات في تكلفة المشتريات أو أرصدة المستودع.
+[ترحيل 28](../prisma/migrations/20261230190000_meal_workflow/migration.sql) يترك حقول الطلبات القديمة فارغة ولا يعيد توجيهها. يتبع [المسار الجديد](../apps/api/src/meal-workflow.ts) الفحص `checking` ثم التخطيط `planning` والشراء الاختياري `shopping` والتحويل `transfer` والاستلام `receipt`. يعيد التعذر الطلب للتخطيط، ويعيد الاختلاف الطلب للعامل `correction`. يبدأ `testing` بعد الاستلام، يتبعه `review` ثم `approved` أو `revise` أو `rejected`. تتطابق حالة الإصدار والطلب الجديد. يحفظ سجل التدقيق معرّف المنفذ وتوقيت كل انتقال. لا تتغير تكاليف المشتريات أو أرصدة المستودع المحاسبية.
 
 ## نسخ فاتورة المشتريات · SP-004
 
@@ -163,7 +163,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-62 جدولًا · 484 عمودًا · 110 علاقة · 7 مجموعات قيم · 27 ترحيلًا في المشروع
+62 جدولًا · 487 عمودًا · 112 علاقة · 7 مجموعات قيم · 28 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -194,6 +194,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261229200000_image_jobs](../prisma/migrations/20261229200000_image_jobs/migration.sql)
 - [20261230110000_logo_original](../prisma/migrations/20261230110000_logo_original/migration.sql)
 - [20261230160000_catalog_changes](../prisma/migrations/20261230160000_catalog_changes/migration.sql)
+- [20261230190000_meal_workflow](../prisma/migrations/20261230190000_meal_workflow/migration.sql)
 
 ### القيم المتاحة
 
@@ -1218,6 +1219,9 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 | العمود | الحقل | النوع | الخصائص |
 | --- | --- | --- | --- |
+| `chef_id` | `chefId` | `String?` | `@db.Char(36)` |
+| `agent_id` | `agentId` | `String?` | `@db.Char(36)` |
+| `workflow` | `workflow` | `Json?` | — |
 | `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
 | `recipe_id` | `recipeId` | `String` | `@unique @db.Char(36)` |
 | `number` | `number` | `String` | `@unique @db.VarChar(40)` |
@@ -1226,8 +1230,10 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 | `notes` | `notes` | `String` | `@db.VarChar(500)` |
 | `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
 
-`@@index([state,createdAt])`
+`@@index([chefId,state])` · `@@index([agentId,state])` · `@@index([state,createdAt])`
 
+- `chef` ← `users` · `@relation("MealChef",fields:[chefId],references:[id],onDelete:Restrict)`
+- `agent` ← `users` · `@relation("MealAgent",fields:[agentId],references:[id],onDelete:Restrict)`
 - `recipe` ← `chef_recipes` · `@relation(fields:[recipeId], references:[id], onDelete:Restrict)`
 
 ### invoice_previews · InvoicePreview

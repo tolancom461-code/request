@@ -23,6 +23,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 async function csrf() { return api<{ csrfToken: string }>("/auth/csrf"); }
 
 const eventKey: Record<string, string> = {
+  "chef.checking":"chef_checking", "chef.planning":"chef_planning", "chef.shopping":"chef_shopping", "chef.transfer":"chef_transfer", "chef.correction":"chef_correction", "chef.receipt":"chef_receipt", "chef.review":"chef_review", "chef.approved":"chef_approvalNotice", "chef.revise":"chef_revise", "chef.rejected":"chef_rejected", "chef.testing":"chef_testing",
   "chef.sent":"chef_sent", "chef.buying":"chef_buying", "chef.purchased":"chef_purchased",
   "request.pending_approval": "notificationPending", "request.returned": "notificationReturned", "request.rejected": "notificationRejected", "request.approved": "notificationApproved",
   "warehouse.adjusted": "warehouseAdjusted", "warehouse.request_available": "notificationWarehouseAvailable", "warehouse.ready": "notificationReady", "warehouse.dispatched": "notificationDispatched", "warehouse.completed": "notificationCompleted",

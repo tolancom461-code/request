@@ -22,7 +22,7 @@ export class NotificationController {
     if (request.restaurantAccess?.roles.includes("restaurant_assistant")) throw new ForbiddenException();
     const access = request.restaurantAccess!;
     const id = request.restaurantSession!.userId;
-    return access.roles.includes("branch_manager") && !access.roles.includes("system_admin")
+    return (access.roles.includes("branch_manager") || access.roles.includes("senior_management")) && !access.roles.includes("system_admin")
       ? {id, branchIds:access.branchIds} : id;
   }
 

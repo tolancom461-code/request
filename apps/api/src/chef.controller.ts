@@ -1,3 +1,15 @@
+import { activeAgent } from "./assignments.js";
+import {
+  operation,
+  requireLane,
+  routing,
+  advance,
+  validateActor,
+  activateCards,
+  prepareCards,
+  type Copy,
+  type Part,
+} from "./meal-workflow.js";
 import { recordCatalog } from "./catalog-changes.js";
 import { queuePhoto } from "./image-queue.js";
 import { readyKey, sourceKey, uploadKey } from "./item-images.js";
@@ -37,7 +49,13 @@ const amount = z
   .refine(x => Number(x.toFixed(6)) === x);
 const version = z.number().int().positive();
 const trial = z.object({ name: label, unitId: uuid, photoId: uuid });
-const ingredient = z.object({ id: uuid, name: label, qty: amount, unit: label.max(100), fresh: trial.optional() });
+const ingredient = z.object({
+  id: uuid,
+  name: label,
+  qty: amount,
+  unit: label.max(100),
+  fresh: trial.optional(),
+});
 const source = z.object({ id: uuid, revision: version });
 const recipe = z.object({
   id: uuid,
@@ -49,7 +67,7 @@ const recipe = z.object({
 });
 const cooking = z.object({
   revision: version,
-  state: z.enum(["testing", "approved", "revise", "rejected"]),
+  state: z.enum(["testing", "review"]),
   photos: z.array(uuid).max(30),
   tasting: z.string().max(1000),
 });
@@ -111,7 +129,8 @@ async function allowed(tx: Tx, req: AuthenticatedRequest, id: string) {
 }
 async function current(tx: Tx, branchId: string, s: z.infer<typeof source>) {
   const v = await tx.chefRecipe.findFirst({ where: { branchId, ...s } });
-  if (!v || (await tx.chefRecipe.count({ where: { family: v.family, version: { gt: v.version } } }))) conflict();
+  if (!v || (await tx.chefRecipe.count({ where: { family: v.family, version: { gt: v.version } } })))
+    conflict();
   return v;
 }
 async function bump(tx: Tx, v: ChefRecipe, data: Prisma.ChefRecipeUpdateManyMutationInput = {}) {
@@ -142,9 +161,16 @@ async function snapshots(tx: Tx, user: UserAccess, branchId: string, lines: z.in
     if (await tx.item.count({ where: { deletedAt: null, nameAr: { in: fresh.map(f => f.name) } } })) conflict();
     await tx.chefTrial.createMany({ data: fresh });
   }
-  const trials = await tx.chefTrial.findMany({ where: { branchId, id: { in: ids } }, include: { photo: true } });
+  const trials = await tx.chefTrial.findMany({
+    where: { branchId, id: { in: ids } },
+    include: { photo: true },
+  });
   const items = await tx.item.findMany({
-    where: { ...requestableItem, AND: chefItems(user), id: { in: ids.concat(trials.flatMap(t => (t.itemId ? [t.itemId] : []))) } },
+    where: {
+      ...requestableItem,
+      AND: chefItems(user),
+      id: { in: ids.concat(trials.flatMap(t => (t.itemId ? [t.itemId] : []))) },
+    },
     select: { id: true, nameAr: true, imageObjectKey: true },
   });
   const result = lines.map(({ id, qty, unit, name }) => {
@@ -178,13 +204,17 @@ export class ChefController {
   // Signed previews are scoped to a single authorized response.
   // Immutable snapshots may have been written before conversion. Resolve them in one batch.
   private async previewLinks(groups: Prisma.JsonValue[]) {
-    const keys = new Set(groups.flatMap(group => (group as Snapshot[]).flatMap(
-      line => line.key && uploadKey(line.key) ? [line.key] : []
-    )));
-    const jobs = keys.size ? await this.db.imageJob.findMany({
-      where: {kind: {in:["item","chef"]}, ownerId: {in: [...keys].map(key => key.split("/")[1]!) }},
-      select: {source:true}
-    }) : [];
+    const keys = new Set(
+      groups.flatMap(group =>
+        (group as Snapshot[]).flatMap(line => (line.key && uploadKey(line.key) ? [line.key] : []))
+      )
+    );
+    const jobs = keys.size
+      ? await this.db.imageJob.findMany({
+          where: { kind: { in: ["item", "chef"] }, ownerId: { in: [...keys].map(key => key.split("/")[1]!) } },
+          select: { source: true },
+        })
+      : [];
     for (const job of jobs) keys.delete(job.source);
     const urls = new Map<string, Promise<string>>();
     return (key: string | null) => {
@@ -229,7 +259,9 @@ export class ChefController {
       ...(mode === "all"
         ? {}
         : {
-            branchItems: { some: { branchId, status: mode, ...(mode === "active" ? { deletedAt: null } : {}) } },
+            branchItems: {
+              some: { branchId, status: mode, ...(mode === "active" ? { deletedAt: null } : {}) },
+            },
           }),
       OR: [
         { nameAr: { contains: q } },
@@ -272,7 +304,11 @@ export class ChefController {
 
   @Get(":branch/work")
   @Permissions("chef.manage")
-  async work(@Req() req: AuthenticatedRequest, @Param("branch") branchId: string, @Query("view") view?: string) {
+  async work(
+    @Req() req: AuthenticatedRequest,
+    @Param("branch") branchId: string,
+    @Query("view") view?: string
+  ) {
     const catalog = view === "catalog";
     await allowed(this.db, req, branchId);
     const [units, categories, recipes, trials] = await Promise.all([
@@ -291,11 +327,19 @@ export class ChefController {
           }),
       catalog
         ? []
-        : this.db.chefTrial.findMany({ where: { branchId }, include: { photo: true }, orderBy: { name: "asc" } }),
+        : this.db.chefTrial.findMany({
+            where: { branchId },
+            include: { photo: true },
+            orderBy: { name: "asc" },
+          }),
     ]);
-    const preview = await this.previewLinks(recipes.flatMap(v => v.purchase ? [v.lines, v.purchase.lines] : [v.lines]));
+    const preview = await this.previewLinks(
+      recipes.flatMap(v => (v.purchase ? [v.lines, v.purchase.lines] : [v.lines]))
+    );
     const ids = recipes.flatMap(v => v.photos as string[]);
-    const photos = !ids.length ? [] : await this.db.chefPhoto.findMany({ where: { branchId, id: { in: ids } } });
+    const photos = !ids.length
+      ? []
+      : await this.db.chefPhoto.findMany({ where: { branchId, id: { in: ids } } });
     return {
       units,
       categories,
@@ -305,6 +349,9 @@ export class ChefController {
       recipes: await Promise.all(
         recipes.map(async v => ({
           ...v,
+          canReceive:
+            req.restaurantAccess.roles.includes("system_admin") ||
+            v.purchase?.chefId === req.restaurantAccess.id,
           lines: await this.lines(v.lines, preview),
           purchase: v.purchase ? { ...v.purchase, lines: await this.lines(v.purchase.lines, preview) } : null,
         }))
@@ -322,7 +369,7 @@ export class ChefController {
       id = randomUUID();
     const objectKey = await this.storage.putItemImage(id, bytes, mime, bytes.length);
     await this.db.$transaction(async tx => {
-      await allowed(tx,req,branchId);
+      await allowed(tx, req, branchId);
       await tx.chefPhoto.create({ data: { id, objectKey, branchId } });
       await queuePhoto(tx, "chef", id, objectKey);
     });
@@ -367,21 +414,39 @@ export class ChefController {
   save(@Req() req: AuthenticatedRequest, @Param("branch") branchId: string, @Body() input: unknown) {
     const { previous, id, lines, ...value } = recipe.parse(input);
     return this.db.$transaction(async tx => {
-      await allowed(tx, req, branchId);
+      const branch = await allowed(tx, req, branchId);
       const last = previous ? await current(tx, branchId, previous) : null;
-      if (last) await bump(tx, last);
+      if (last) {
+        const prior = await tx.chefPurchase.findUnique({ where: { recipeId: last.id } });
+        if (prior?.chefId && !["revise", "rejected", "approved"].includes(last.state)) conflict();
+        await bump(tx, last);
+      }
       const snapshot = await snapshots(tx, req.restaurantAccess, branchId, lines);
       const v = await tx.chefRecipe.create({
         data: {
           id,
           ...value,
           branchId,
+          state: "checking",
           lines: snapshot,
           photos: [],
           family: last?.family ?? id,
           version: (last?.version ?? 0) + 1,
         },
       });
+      const number = "TST-" + id.slice(0, 13).toUpperCase();
+      await tx.chefPurchase.create({
+        data: {
+          number,
+          recipeId: id,
+          chefId: req.restaurantAccess.id,
+          state: "checking",
+          lines: snapshot,
+          workflow: {},
+          notes: "",
+        },
+      });
+      await this.notify.meal(tx, branch, number, "checking", req.restaurantAccess.id);
       await audit(tx, req.restaurantAccess.id, id, "chef.recipe", { branchId, version: v.version });
       return { id };
     }, options);
@@ -400,15 +465,21 @@ export class ChefController {
     return this.db.$transaction(async tx => {
       await allowed(tx, req, branchId);
       const v = await current(tx, branchId, { id, revision });
-      if (
-        v.state !== "testing" &&
-        !(v.state === "ready" && data.state === "testing" && !data.photos.length && !data.tasting)
-      )
-        conflict();
+      const order = await tx.chefPurchase.findUnique({ where: { recipeId: id } });
+      if (!order?.chefId || order.state !== "testing" || v.state !== "testing") conflict();
+      if (order.chefId !== req.restaurantAccess.id && !req.restaurantAccess.roles.includes("system_admin"))
+        throw new ForbiddenException();
+      if (data.state === "review") check(data.tasting.trim() && data.photos.length);
       distinct(data.photos);
       if (data.photos.length)
-        check((await tx.chefPhoto.count({ where: { branchId, id: { in: data.photos } } })) === data.photos.length);
-      await bump(tx, v, { ...data, decidedAt: data.state === "testing" ? null : new Date() });
+        check(
+          (await tx.chefPhoto.count({ where: { branchId, id: { in: data.photos } } })) === data.photos.length
+        );
+      await bump(tx, v, data);
+      if (data.state === "review") {
+        await tx.chefPurchase.update({ where: { id: order.id }, data: { state: "review" } });
+        await this.notify.meal(tx, await allowed(tx, req, branchId), order.number, "review", order.chefId);
+      }
       await audit(tx, req.restaurantAccess.id, id, "chef." + data.state, { branchId, revision });
       return { id, revision: revision + 1 };
     }, options);
@@ -456,6 +527,27 @@ export class ChefController {
       id = uuid.parse(raw);
     return this.db.$transaction(async tx => {
       await allowed(tx, req, branchId);
+      if (
+        await tx.chefRecipe.count({
+          where: {
+            branchId,
+            state: {
+              in: [
+                "checking",
+                "planning",
+                "shopping",
+                "transfer",
+                "correction",
+                "receipt",
+                "testing",
+                "review",
+              ],
+            },
+            lines: { array_contains: [{ id }] },
+          },
+        })
+      )
+        conflict();
       await validTrial(tx, branchId, data);
       if (
         !(
@@ -486,7 +578,7 @@ export class ChefController {
       const original = sourceKey(p.objectKey)!;
       const bytes = await this.storage.readItemImage(original);
       const mime = uploadKey(original) ? "image/" + original.split(".").pop() : "image/webp";
-      imageObjectKey = await this.storage.putItemImage(id,bytes,mime,bytes.length);
+      imageObjectKey = await this.storage.putItemImage(id, bytes, mime, bytes.length);
     }
     try {
       return await this.db.$transaction(async tx => {
@@ -504,7 +596,9 @@ export class ChefController {
             records.some(v => {
               if (seen.has(v.family)) return false;
               seen.add(v.family);
-              return v.state === "approved" && (v.lines as Snapshot[]).some(l => l.experimental && l.id === t.id);
+              return (
+                v.state === "approved" && (v.lines as Snapshot[]).some(l => l.experimental && l.id === t.id)
+              );
             })
           );
         }
@@ -515,7 +609,9 @@ export class ChefController {
               where: { branchId, name: create.name, itemId: null, ...(from ? { NOT: { id: from.id } } : {}) },
             }))
           );
-          check(await tx.category.count({ where: { id: create.categoryId, deletedAt: null, status: "active" } }));
+          check(
+            await tx.category.count({ where: { id: create.categoryId, deletedAt: null, status: "active" } })
+          );
           const suppliers = await tx.supplier.findMany({
             where: { supplierName: "مورد داخلي", status: "active", deletedAt: null },
             take: 2,
@@ -587,6 +683,197 @@ export class ChefController {
     }
   }
 
+  @Post(":branch/trials")
+  @Permissions("chef.manage")
+  addTrial(@Req() req: AuthenticatedRequest, @Param("branch") branchId: string, @Body() input: unknown) {
+    const data = trial.extend({ id: uuid }).parse(input);
+    return this.db.$transaction(async tx => {
+      await allowed(tx, req, branchId);
+      await validTrial(tx, branchId, data);
+      if (await tx.chefTrial.count({ where: { branchId, name: data.name } })) conflict();
+      await tx.chefTrial.create({ data: { ...data, branchId } });
+      await audit(tx, req.restaurantAccess.id, data.id, "chef.newTrial", { branchId });
+      return { id: data.id };
+    }, options);
+  }
+
+  @Get("meals/:lane")
+  @Permissions()
+  async meals(@Req() req: AuthenticatedRequest, @Param("lane") raw: string) {
+    const lane = z.enum(["worker", "warehouse", "agent", "management", "chef"]).parse(raw);
+    const user = req.restaurantAccess;
+    requireLane(user, lane);
+    const admin = user.roles.includes("system_admin");
+    const states = {
+      worker: ["checking", "transfer", "correction"],
+      warehouse: ["planning"],
+      agent: ["shopping"],
+      management: ["review"],
+      chef: [],
+    };
+    const orders = await this.db.chefPurchase.findMany({
+      where: {
+        chefId: { not: null },
+        ...(lane === "agent"
+          ? { recipe: { branch: { status: "active" } }, ...(admin ? {} : { agentId: user.id }) }
+          : { recipe: { branch: branchWhere(user) } }),
+        ...(lane === "chef" ? {} : { state: { in: states[lane] } }),
+      },
+      include: {
+        chef: { select: { username: true } },
+        recipe: {
+          select: {
+            name: true,
+            branch: { select: named },
+            revision: true,
+            version: true,
+            tasting: true,
+            photos: true,
+            notes: true,
+            servings: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    const assigned = orders.map(o => ({
+      ...o,
+      lines: (o.lines as unknown as Part[]).filter(p => lane !== "agent" || (p.buy > 0 && !p.result)),
+    }));
+    const preview = await this.previewLinks(assigned.map(o => o.lines));
+    const photos =
+      lane === "management"
+        ? await this.db.chefPhoto.findMany({
+            where: { id: { in: orders.flatMap(o => o.recipe.photos as string[]) } },
+          })
+        : [];
+    const planning = lane === "warehouse";
+    const [units, categories, suppliers, agents] = await Promise.all([
+      planning || lane === "worker"
+        ? this.db.unit.findMany({ where: { status: "active" }, select: named, orderBy: { nameAr: "asc" } })
+        : [],
+      planning
+        ? this.db.category.findMany({
+            where: { status: "active", deletedAt: null },
+            select: named,
+            orderBy: { nameAr: "asc" },
+          })
+        : [],
+      planning || lane === "agent"
+        ? this.db.supplier.findMany({
+            where: {
+              status: "active",
+              deletedAt: null,
+              ...(planning
+                ? {}
+                : {
+                    id: {
+                      in: assigned.flatMap(o => o.lines.flatMap(p => (p.supplierId ? [p.supplierId] : []))),
+                    },
+                  }),
+            },
+            select: { id: true, supplierName: true },
+            orderBy: { supplierName: "asc" },
+          })
+        : [],
+      planning ? this.db.user.findMany({ where: activeAgent, select: { id: true, username: true } }) : [],
+    ]);
+    const rows = await Promise.all(
+      assigned.map(async o => {
+        const lines = await this.lines(o.lines, preview);
+        const { photos: ids, ...recipe } = o.recipe;
+        const images = await Promise.all(
+          photos
+            .filter(p => p.branchId === recipe.branch.id && (ids as string[]).includes(p.id))
+            .map(p => preview(p.objectKey))
+        );
+        const canReceive = admin || o.chefId === user.id;
+        if (lane === "agent")
+          return {
+            number: o.number,
+            id: o.id,
+            state: o.state,
+            recipeId: o.recipeId,
+            recipe: {
+              name: recipe.name,
+              branch: recipe.branch,
+              version: recipe.version,
+              revision: recipe.revision,
+            },
+            lines: lines.map(l => {
+              const { buy, buyUnit, supplierId } = o.lines.find(p => p.id === l.id)!;
+              return { id: l.id, market: l.market, image: l.image, buy, buyUnit, supplierId };
+            }),
+          };
+        return { ...o, lines, recipe: { ...recipe, images }, canReceive };
+      })
+    );
+    return {
+      rows,
+      units,
+      categories,
+      suppliers: suppliers.map(s => ({ id: s.id, nameAr: s.supplierName })),
+      agents: agents.map(a => ({ id: a.id, nameAr: a.username })),
+    };
+  }
+
+  @Post("meals/:id/advance")
+  @Permissions()
+  async advanceMeal(@Req() req: AuthenticatedRequest, @Param("id") raw: string, @Body() input: unknown) {
+    const id = uuid.parse(raw),
+      user = req.restaurantAccess;
+    const revision = z.object({ revision: version }).parse(input).revision;
+    const cmd = operation.parse(input);
+    const copies: Copy[] = [];
+    requireLane(user, routing[cmd.action][0]);
+    const load = async (tx: Tx) => {
+      const order = await tx.chefPurchase.findUnique({
+        where: { id },
+        include: { recipe: { include: { branch: { select: { ...named, nameUr: true, code: true } } } } },
+      });
+      if (!order) throw new ForbiddenException();
+      validateActor(user, order, cmd.action);
+      const { recipe: v } = order;
+      if (cmd.action !== "shop") await allowed(tx, req, v.branchId);
+      else if (!(await tx.branch.count({ where: { id: v.branchId, status: "active" } })))
+        throw new ForbiddenException();
+      if (v.state !== order.state || v.revision !== revision) conflict();
+      return order;
+    };
+    try {
+      if (cmd.action === "approve") {
+        const o = await load(this.db);
+        await prepareCards(this.db, this.storage, o.recipe.branchId, o.lines as unknown as Part[], copies);
+      }
+      return await this.db.$transaction(async tx => {
+        const order = await load(tx),
+          v = order.recipe;
+        const next = await advance(tx, order, cmd, user.id);
+        const final = ["approved", "revise", "rejected"].includes(next.state);
+        await bump(tx, v, { state: next.state, decidedAt: final ? new Date() : null });
+        const items = cmd.action === "approve" ? await activateCards(tx, v.branchId, next.lines, copies) : [];
+        if (!(await tx.chefPurchase.updateMany({ where: { id, state: order.state }, data: next })).count)
+          conflict();
+        await audit(tx, user.id, id, "meal." + cmd.action, {
+          branchId: v.branchId,
+          recipeId: v.id,
+          revision,
+          command: cmd,
+          state: next.state,
+          flow: next.workflow,
+          items,
+        });
+        await this.notify.meal(tx, v.branch, order.number, next.state, order.chefId!, next.agentId);
+        return { state: next.state, revision: revision + 1, items };
+      }, options);
+    } finally {
+      for (const copy of copies) {
+        const used = await this.db.item.count({ where: { id: copy.id } }).catch(() => 1);
+        if (!used) await this.storage.removeItemImage(copy.key).catch(() => undefined);
+      }
+    }
+  }
+
   @Get("warehouse")
   @Permissions("warehouse.process", "purchase.prepare")
   warehouse(@Req() req: AuthenticatedRequest) {
@@ -599,7 +886,7 @@ export class ChefController {
   }
   private async orders(req: AuthenticatedRequest) {
     const orders = await this.db.chefPurchase.findMany({
-      where: { recipe: { branch: branchWhere(req.restaurantAccess) } },
+      where: { chefId: null, recipe: { branch: branchWhere(req.restaurantAccess) } },
       orderBy: { createdAt: "desc" },
       include: { recipe: { select: { name: true, version: true, branch: { select: named } } } },
     });

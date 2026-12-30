@@ -52,11 +52,27 @@ export async function photoManifest(db:PrismaService, storage:StorageService, us
       if (Array.isArray(ids)) for(const id of ids) if(typeof id==="string") candidates.push(id);
     }
   }
-  const meals=has("chef.manage") ? await db.chefRecipe.findMany({where:{branch},select:{photos:true}}) : [];
+  const review=has("meal.approve") && user.roles.includes("senior_management");
+  const meals=has("chef.manage") || review ? await db.chefRecipe.findMany({
+    where:{branch,...(has("chef.manage")?{}:{state:"review",purchase:{chefId:{not:null}}})},select:{photos:true}
+  }) : [];
+  // A test assignment must not unlock the other components or the full branch catalog.
+  const jobs:Prisma.ChefPurchaseWhereInput[]=[];
+  if(!admin){
+    if(has("warehouse.inspect"))jobs.push({recipe:{branch},state:{in:["checking","transfer","correction"]}});
+    if(has("warehouse.process") && has("purchase.prepare"))jobs.push({recipe:{branch},state:"planning"});
+    if(review)jobs.push({recipe:{branch},state:"review"});
+    if(has("purchase.tasks") && has("purchase.confirm"))jobs.push({recipe:{branch:{status:"active"}},agentId:user.id,state:"shopping"});
+  }
+  const pending=jobs.length ? await db.chefPurchase.findMany({
+    where:{chefId:{not:null},OR:jobs},select:{lines:true,state:true}
+  }):[];
+  const taskKeys=pending.flatMap(o=>(o.lines as {key?:string;buy?:number;result?:string}[])
+    .filter(p=>o.state!=="shopping" || (!!p.buy && !p.result)).map(p=>p.key));
   const mealPhotos=meals.flatMap(m=>Array.isArray(m.photos)?m.photos.filter((id):id is string=>typeof id==="string"):[]);
   const [items,experiments,logos]=await Promise.all([
     db.item.findMany({where:{...photoFilter(user,[...new Set(candidates)]),imageObjectKey:{not:null}},select:{imageObjectKey:true}}),
-    has("chef.manage") ? db.chefPhoto.findMany({where:{branch,OR:[{trials:{some:{branch}}},{id:{in:mealPhotos}}]},select:{objectKey:true}}) : [],
+    has("chef.manage") || review ? db.chefPhoto.findMany({where:{branch,OR:[...(has("chef.manage")?[{trials:{some:{branch}}}]:[]),{id:{in:mealPhotos}}]},select:{objectKey:true}}) : [],
     admin || (has("request.review") && user.branchIds.length) ? db.$queryRaw<{branchId:string;hash:string}[]>(Prisma.sql`
       SELECT s.branch_id AS branchId, SHA2(s.logo_data_url,256) AS hash
       FROM branch_pos_settings s JOIN branches b ON b.id=s.branch_id
@@ -65,7 +81,7 @@ export async function photoManifest(db:PrismaService, storage:StorageService, us
         AND EXISTS (SELECT 1 FROM user_branch_scopes bs WHERE bs.branch_id=b.id AND bs.user_id=${user.id})`}`) : []
   ]);
   const keys=new Set<string>();
-  for(const key of [...items.map(i=>i.imageObjectKey),...experiments.map(i=>i.objectKey)])
+  for(const key of [...taskKeys,...items.map(i=>i.imageObjectKey),...experiments.map(i=>i.objectKey)])
     if (key && isPair(key)) keys.add(posKey(key));
   const brands=logos.map(row=>logoPath(row.branchId,row.hash));
   const version=createHash("sha256").update(JSON.stringify([scope,[...keys].sort(),brands.sort()])).digest("hex");

@@ -32,6 +32,8 @@ type UserInput = { username: string; email?: string | null; status?: RecordStatu
 type Assignments = { roleIds?: string[]; branchIds?: string[] };
 
 function requireEmployeeBranch(roles: { code: string }[], hasBranch: boolean) {
+  if (roles.some(r=>r.code==="senior_management") && (roles.length!==1 || !hasBranch))
+    throw new BadRequestException("Senior management requires a dedicated account and assigned branches.");
   if (roles.length !== 1 && roles.some(r => ["purchase_agent", "data_entry"].includes(r.code))) throw new BadRequestException("Purchasing staff require dedicated accounts.");
   if (roles.some(role => role.code === "restaurant_assistant") && (roles.length !== 1 || !hasBranch)) {
     throw new BadRequestException("The photo assistant requires a dedicated account and at least one active branch.");
@@ -43,7 +45,7 @@ function requireEmployeeBranch(roles: { code: string }[], hasBranch: boolean) {
 type RoleInput = { code: string; name: string; description?: string | null };
 
 const txOptions = { maxWait: 10_000, timeout: 60_000 };
-const builtInRoleCodes = new Set(["system_admin", "branch_employee", "branch_manager", "warehouse_manager", "warehouse_worker", "purchase_agent", "data_entry", "restaurant_assistant"]);
+const builtInRoleCodes = new Set(["system_admin", "branch_employee", "branch_manager", "warehouse_manager", "warehouse_worker", "purchase_agent", "data_entry", "restaurant_assistant", "senior_management"]);
 
 const toUser = (user: { id: string; username: string; email: string | null; status: RecordStatus; deletedAt: Date | null; createdAt: Date; updatedAt: Date }) => ({
   id: user.id,
@@ -511,11 +513,14 @@ export class AdminService {
     return this.prisma.$transaction(async (tx) => {
       const role = await tx.role.findUnique({ where: { id }, include: { permissions: true } });
       if (!role) throw new NotFoundException("Role was not found.");
-      if (["purchase_agent","data_entry"].includes(role.code)) throw new ForbiddenException("Purchasing staff permissions are fixed.");
+      if (["purchase_agent","data_entry","senior_management"].includes(role.code)) throw new ForbiddenException("Purchasing staff permissions are fixed.");
       if (role.code === "restaurant_assistant") throw new ForbiddenException("The photo assistant permissions are fixed.");
       const permissions = await tx.permission.findMany({ where: { id: { in: permissionIds } } });
       if (permissions.length !== permissionIds.length) throw new BadRequestException("One or more permissions do not exist.");
-      if (role.code === "system_admin" && !permissions.some((permission) => permission.code === "admin.manage")) throw new ConflictException("system_admin must retain admin.manage.");
+      if (role.code !== "system_admin" && permissions.some(p=>p.code==="meal.approve"))
+        throw new ForbiddenException("Final meal approval is reserved for senior management.");
+      if (role.code === "system_admin" && !["admin.manage","meal.approve"].every(code=>permissions.some(p=>p.code===code)))
+        throw new ConflictException("system_admin must retain admin.manage and meal.approve.");
       await tx.rolePermission.deleteMany({ where: { roleId: id } });
       if (permissionIds.length) await tx.rolePermission.createMany({ data: permissionIds.map((permissionId) => ({ roleId: id, permissionId })) });
       await this.audit(tx, actorUserId, "role", id, "permissions_replaced", { permissionIds: role.permissions.map((entry) => entry.permissionId) }, { permissionIds });

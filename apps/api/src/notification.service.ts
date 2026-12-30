@@ -50,14 +50,14 @@ export class NotificationService {
   }
 
   private notifyScoped(tx: Tx, branchId: string, occurredAt: Date,
-    permission: "request.review" | "warehouse.process" | "chef.manage", type: string, payload: Prisma.InputJsonValue,
+    permission: "request.review" | "warehouse.process" | "chef.manage" | "warehouse.inspect" | "meal.approve", type: string, payload: Prisma.InputJsonValue,
     owner?: { id: string; payload: Prisma.InputJsonValue }) {
     // EXISTS gives one delivery per user even when several roles grant permission.
     // An administrator bypasses branch scope only. The creator's approval is a separate event.
     const approved = owner ? Prisma.sql`
       UNION ALL SELECT UUID(), ${owner.id}, 'request.approved', ${JSON.stringify(owner.payload)}, ${occurredAt}`
       : Prisma.empty;
-    const extraGrant = type === "chef.sent" ? Prisma.sql`AND EXISTS (
+    const extraGrant = (type === "chef.sent" || type === "chef.planning") ? Prisma.sql`AND EXISTS (
       SELECT 1 FROM user_roles ru JOIN role_permissions rr ON rr.role_id=ru.role_id
       JOIN permissions pp ON pp.id=rr.permission_id WHERE ru.user_id=u.id AND pp.code='purchase.prepare'
     )` : Prisma.empty;
@@ -78,6 +78,17 @@ export class NotificationService {
                      WHERE ar.user_id = u.id AND r.code = 'system_admin')
         )
       ${approved}`;
+  }
+
+  async meal(tx:Tx,branch:RequestWithBranch["branch"],number:string,state:string,chefId:string,agentId?:string|null) {
+    const occurredAt = new Date(), type = "chef."+state;
+    const worker = ["checking","transfer","correction"].includes(state);
+    const route = worker ? "worker" : state==="planning" ? "warehouse" : state==="shopping" ? "agent"
+      : state==="review" ? "management" : "purchases";
+    const payload={branch,requestNumber:number,occurredAt:occurredAt.toISOString(),route:"#/chef/"+route};
+    if (worker || state==="planning" || state==="review")
+      return this.notifyScoped(tx,branch.id,occurredAt,worker?"warehouse.inspect":state==="planning"?"warehouse.process":"meal.approve",type,payload);
+    return tx.notification.create({data:{recipientUserId:state==="shopping"?agentId!:chefId,type,payload}});
   }
 
   chefOrder(tx: Tx, branch: RequestWithBranch["branch"], number: string, state: string) {

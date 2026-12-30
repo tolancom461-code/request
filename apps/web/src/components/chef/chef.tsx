@@ -1,3 +1,4 @@
+import { current as workspace } from "../../workspace-store";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ProductPhoto } from "../catalog-image";
@@ -29,6 +30,8 @@ type Line = {
   experimental?: boolean;
 };
 type Order = {
+  chefId?: string;
+  workflow?: Transfer;
   id: string;
   number: string;
   state: "sent" | "buying" | "purchased";
@@ -48,7 +51,20 @@ type Recipe = {
   lines: Line[];
   photos: string[];
   tasting: string;
-  state: "ready" | "testing" | "approved" | "revise" | "rejected";
+  canReceive?: boolean;
+  state:
+    | "checking"
+    | "planning"
+    | "transfer"
+    | "shopping"
+    | "correction"
+    | "receipt"
+    | "review"
+    | "ready"
+    | "testing"
+    | "approved"
+    | "revise"
+    | "rejected";
   purchase?: Order;
   createdAt: string;
 };
@@ -56,17 +72,25 @@ type Work = { units: Option[]; categories: Option[]; trials: Trial[]; recipes: R
 type Action = (job: () => Promise<void>, msg?: string, invalid?: string) => Promise<void>;
 type Context = { base: string; data: Work; act: Action; busy: boolean; reload: () => void };
 const status = {
-  ready: "قيد التجربة",
+  checking: "بانتظار الفحص",
+  planning: "قرار المستودع",
+  shopping: "قيد الشراء",
+  transfer: "بانتظار التحويل",
+  receipt: "بانتظار الاستلام",
+  correction: "اختلاف في التحويل",
+  review: "بانتظار الإدارة العليا",
+  ready: "إصدار سابق",
   testing: "قيد التجربة",
   revise: "يحتاج تعديل",
   approved: "معتمد",
   rejected: "مرفوض",
 };
-const states = ["قيد التجربة", "يحتاج تعديل", "معتمد", "مرفوض"];
+const states = [...new Set(Object.values(status))];
+const approvedTab = states.indexOf("معتمد") + 1;
 const stages = { sent: "أُرسل للمستودع", buying: "قيد الشراء", purchased: "تم الشراء" };
 const time = (v: string) =>
   new Date(v).toLocaleString("ar-SA-u-ca-gregory", { dateStyle: "medium", timeStyle: "short" });
-const unitNames = (data: Work) =>
+const unitNames = (data: Pick<Work, "units">) =>
   Array.from(
     new Set([
       ...data.units.map(u => u.nameAr),
@@ -121,7 +145,7 @@ function useAction() {
           : code === "403"
             ? "لا تملك صلاحية هذا الإجراء."
             : code === "400"
-              ? invalid ?? "تعذر الحفظ. راجع الحقول والصورة والوحدة والمورد الداخلي."
+              ? (invalid ?? "تعذر الحفظ. راجع الحقول والصورة والوحدة والمورد الداخلي.")
               : "تعذر تأكيد الحفظ. تحقّق من الاتصال وحدّث الصفحة."
       );
     } finally {
@@ -359,8 +383,8 @@ export default function ChefPage({ section, live }: { section: string; live: boo
         <h1>{t("chef_" + section)}</h1>
         {!live ? (
           <p role="alert">{t("liveRequired")}</p>
-        ) : section === "warehouse" || section === "purchases" ? (
-          <Orders warehouse={section === "warehouse"} />
+        ) : ["warehouse", "worker", "agent", "management", "purchases"].includes(section) ? (
+          <MealInbox lane={section === "purchases" ? "chef" : section} />
         ) : (
           <Branches section={section} />
         )}
@@ -368,8 +392,8 @@ export default function ChefPage({ section, live }: { section: string; live: boo
     </div>
   );
 }
-function Branches({ section }: { section: string }) {
-  const [b, set] = useState(""),
+function Branches({ section, start }: { section: string; start?: { branch: string; id: string } }) {
+  const [b, set] = useState(start?.branch ?? ""),
     [tick, refresh] = useState(0);
   const { value, failed } = useRead<Option[]>(root + "branches", tick);
   const dirty = useRef(false);
@@ -401,15 +425,31 @@ function Branches({ section }: { section: string }) {
           }}
         />
       </div>
-      <Kitchen key={branch} branch={branch} section={section} dirty={dirty} />
+      <Kitchen
+        initialId={start?.branch === branch ? start.id : ""}
+        key={branch}
+        branch={branch}
+        section={section}
+        dirty={dirty}
+      />
     </>
   );
 }
-function Kitchen({ branch, section, dirty }: { branch: string; section: string; dirty: { current: boolean } }) {
+function Kitchen({
+  branch,
+  section,
+  dirty,
+  initialId,
+}: {
+  initialId: string;
+  branch: string;
+  section: string;
+  dirty: { current: boolean };
+}) {
   const base = root + branch,
     [tick, set] = useState(0),
-    [tab, select] = useState(section === "approved" ? 3 : 0),
-    [id, open] = useState(""),
+    [tab, select] = useState(section === "approved" ? approvedTab : 0),
+    [id, open] = useState(initialId),
     [q, search] = useState("");
   const { value: data, failed } = useRead<Work>(
     base + (section === "catalog" ? "/work?view=catalog" : "/work"),
@@ -442,7 +482,9 @@ function Kitchen({ branch, section, dirty }: { branch: string; section: string; 
     if (i !== tab && (!dirty.current || confirm("مغادرة الرسبي دون حفظ؟"))) close(i);
   };
   const eligible = (t: Trial) =>
-    recipes.some(r => r.state === "approved" && r.lines.some(l => l.id === t.id && l.experimental));
+    recipes.some(
+      r => !r.purchase?.chefId && r.state === "approved" && r.lines.some(l => l.id === t.id && l.experimental)
+    );
   return (
     <fieldset disabled={busy}>
       {notice}
@@ -471,7 +513,7 @@ function Kitchen({ branch, section, dirty }: { branch: string; section: string; 
             current={!!order}
             v={v}
             show={show}
-            close={() => close(section === "approved" ? 3 : states.indexOf(status[v.state]) + 1)}
+            close={() => close(section === "approved" ? approvedTab : states.indexOf(status[v.state]) + 1)}
             dirty={dirty}
           />
         )
@@ -480,13 +522,23 @@ function Kitchen({ branch, section, dirty }: { branch: string; section: string; 
           {section !== "approved" && (
             <div className="ch-tabs ch-stepsTabs">
               {["إنشاء", ...states].map((s, i) => (
-                <button key={s} aria-pressed={tab === i} onClick={() => change(i)}>
+                <button
+                  hidden={!counts[i - 1] && i !== 0 && (i !== tab || s === "إصدار سابق")}
+                  key={s}
+                  aria-pressed={tab === i}
+                  onClick={() => change(i)}
+                >
                   {s} <span>{i ? counts[i - 1] : "+"}</span>
                 </button>
               ))}
+              <button aria-pressed={tab === -1} onClick={() => change(-1)}>
+                أصناف تستات جديدة <span>{data.trials.filter(t => !t.itemId).length}</span>
+              </button>
             </div>
           )}
-          {tab === 0 ? (
+          {tab === -1 ? (
+            <Trials ctx={ctx} eligible={eligible} />
+          ) : tab === 0 ? (
             <Editor ctx={ctx} show={show} dirty={dirty} cancel={() => close(1)} />
           ) : (
             <>
@@ -511,7 +563,7 @@ function Kitchen({ branch, section, dirty }: { branch: string; section: string; 
                         <small>
                           V{r.version} · {r.lines.length} مكونات
                         </small>
-                        {tab === 1 ? "متابعة التست" : "عرض النتيجة"}
+                        {["approved", "rejected"].includes(r.state) ? "عرض النتيجة" : "متابعة التست"}
                       </button>
                     ))}
                 </List>
@@ -752,6 +804,13 @@ function Trials({ ctx, eligible }: { ctx: Context; eligible: (t: Trial) => boole
               </div>
               {t.itemId ? (
                 "تم التحويل"
+              ) : ctx.data.recipes.some(
+                  v =>
+                    v.purchase?.chefId &&
+                    !["approved", "revise", "rejected"].includes(v.state) &&
+                    v.lines.some(l => l.id === t.id)
+                ) ? (
+                "ضمن تست جارٍ"
               ) : (
                 <>
                   <button
@@ -799,40 +858,52 @@ function Steps({ step, children }: { step: number; children: ReactNode }) {
 function Ingredient({
   ctx,
   initial,
+  create,
   done,
   cancel,
 }: {
   ctx: Context;
   initial?: Line;
+  create: boolean;
   done: (line: Line) => void;
   cancel: () => void;
 }) {
-  const [line, set] = useState<Line>(initial ?? { id: "", name: "", market: "", unit: "جرام", qty: 1 });
-  const [fresh, mode] = useState(!!initial?.fresh),
-    [card, update] = useState<Card>(initial?.fresh ?? blank);
+  const [line, set] = useState<Line>(
+    initial ?? { id: "", name: "", market: "", unit: ctx.data.units[0]?.nameAr || "حبة", qty: 1 }
+  );
+  const [pic, photo] = useState<Photo>();
   const trials = ctx.data.trials.filter(t => !t.itemId);
+  const unit = ctx.data.units.find(u => u.nameAr === line.unit);
   function choose(id: string, name: string, unit: string, image?: string | null, experimental = false) {
-    set({ ...line, id, name, market: name, unit, image, experimental, fresh: undefined });
+    set({ ...line, id, name, market: name, unit, image, experimental });
+  }
+  function save() {
+    if (!create) return done(line);
+    if (!pic || !unit) return;
+    const id = crypto.randomUUID(),
+      name = line.name.trim();
+    void ctx.act(
+      async () => {
+        await send(ctx.base + "/trials", { id, name, photoId: pic.id, unitId: unit.id });
+        done({ ...line, id, name, market: name, image: pic.url, experimental: true });
+        ctx.reload();
+      },
+      "حُفظ الصنف التجريبي وأُضيف للمكونات",
+      "راجع الاسم والوحدة وصورة العبوة."
+    );
   }
   return (
     <div>
-      <div className="ch-tabs">
-        <button aria-pressed={!fresh} onClick={() => mode(false)}>
-          اختيار صنف موجود
-        </button>
-        <button aria-pressed={fresh} onClick={() => mode(true)}>
-          مكوّن جديد
-        </button>
-      </div>
-      {!fresh && !line.id ? (
+      <h3>{create ? "صنف تجريبي جديد" : initial ? "تعديل المكوّن" : "إضافة صنف متوفر"}</h3>
+      {!create && !line.id ? (
         <>
           {trials.length > 0 && (
             <label>
-              مكوّن تجريبي سابق
+              اختيار صنف تجريبي سابق
               <select
                 value=""
                 onChange={e => {
-                  const t = trials.find(x => x.id === e.target.value);
+                  const t = trials.find(t => t.id === e.target.value);
                   if (t)
                     choose(
                       t.id,
@@ -858,7 +929,7 @@ function Ingredient({
         </>
       ) : (
         <>
-          {!fresh && (
+          {!create && (
             <div className="ch-row">
               <Img url={line.image} />
               <b>{line.market}</b>
@@ -866,37 +937,27 @@ function Ingredient({
             </div>
           )}
           <label>
-            اسم المكوّن في الرسبي
-            <input
-              value={line.name}
-              maxLength={200}
-              onChange={e => {
-                if (fresh && (!card.name || card.name === line.name)) update({ ...card, name: e.target.value });
-                set({ ...line, name: e.target.value });
-              }}
-            />
+            {create ? "الاسم التجاري للصنف" : "اسم المكوّن في الرسبي"}
+            <input value={line.name} maxLength={200} onChange={e => set({ ...line, name: e.target.value })} />
           </label>
-          <Qty line={line} change={set} units={unitNames(ctx.data)} />
-          {fresh && <CardFields card={card} set={update} ctx={ctx} />}
+          <Qty
+            line={line}
+            change={set}
+            units={create ? ctx.data.units.map(u => u.nameAr) : unitNames(ctx.data)}
+          />
+          {create && (
+            <div className="ch-row">
+              <b>صورة العبوة</b>
+              <Img url={pic?.url} />
+              <Upload ctx={ctx} done={([p]) => photo(p)} />
+            </div>
+          )}
           <button
             className="ch-main"
-            disabled={!valid(line.qty) || !line.name.trim() || (fresh && !complete(card))}
-            onClick={() =>
-              done(
-                fresh
-                  ? {
-                      ...line,
-                      id: initial?.fresh ? initial.id : crypto.randomUUID(),
-                      market: card.name,
-                      image: card.image,
-                      experimental: true,
-                      fresh: card,
-                    }
-                  : line
-              )
-            }
+            disabled={!valid(line.qty) || !line.name.trim() || (create && (!pic || !unit))}
+            onClick={save}
           >
-            {initial ? "حفظ المكوّن" : "إضافة للرسبي"}
+            حفظ المكوّن
           </button>
         </>
       )}
@@ -910,6 +971,7 @@ function Editor({ ctx, v, show, cancel, dirty }: DraftProps & { v?: Recipe; canc
     [name, setName] = useState(v?.name ?? ""),
     [servings, count] = useState(v?.servings ?? 1),
     [notes, note] = useState(v?.notes ?? ""),
+    [creating, create] = useState(false),
     [index, edit] = useState(-1);
   const [lines, set] = useState<Line[]>(
     () =>
@@ -947,11 +1009,14 @@ function Editor({ ctx, v, show, cancel, dirty }: DraftProps & { v?: Recipe; canc
         {index >= 0 ? (
           <Ingredient
             ctx={ctx}
+            create={creating}
             initial={lines[index]}
             cancel={() => edit(-1)}
             done={l => {
               if (
-                lines.some((old, i) => i !== index && (l.id === old.id || old.market.trim() === l.market.trim()))
+                lines.some(
+                  (old, i) => i !== index && (l.id === old.id || old.market.trim() === l.market.trim())
+                )
               ) {
                 alert("المكوّن مضاف بالفعل");
                 return;
@@ -982,7 +1047,24 @@ function Editor({ ctx, v, show, cancel, dirty }: DraftProps & { v?: Recipe; canc
             </div>
             <div className="ch-row">
               <h3 className="ch-grow">المكونات ({lines.length})</h3>
-              <button onClick={() => edit(lines.length)}>+ إضافة مكوّن</button>
+              <button
+                disabled={!name.trim()}
+                onClick={() => {
+                  create(false);
+                  edit(lines.length);
+                }}
+              >
+                + أصناف متوفرة
+              </button>
+              <button
+                disabled={!name.trim()}
+                onClick={() => {
+                  create(true);
+                  edit(lines.length);
+                }}
+              >
+                + أصناف جديدة
+              </button>
             </div>
             {lines.map((l, i) => (
               <div className="ch-row ch-line" key={l.id}>
@@ -992,7 +1074,15 @@ function Editor({ ctx, v, show, cancel, dirty }: DraftProps & { v?: Recipe; canc
                   <small>{l.market}</small>
                 </div>
                 {l.qty} {l.unit}
-                <button onClick={() => edit(i)}>تعديل</button>
+                <span className="ch-tag">{l.experimental ? "تجريبي" : "متوفر"}</span>
+                <button
+                  onClick={() => {
+                    create(false);
+                    edit(i);
+                  }}
+                >
+                  تعديل
+                </button>
                 <button
                   onClick={() => {
                     dirty.current = true;
@@ -1014,7 +1104,7 @@ function Editor({ ctx, v, show, cancel, dirty }: DraftProps & { v?: Recipe; canc
               }
               onClick={save}
             >
-              حفظ ومتابعة
+              حفظ الوجبة وإرسالها للمستودع
             </button>
             <button
               onClick={() => {
@@ -1041,7 +1131,7 @@ function Flow({
   const [edit, set] = useState(false),
     [promote, pick] = useState<Trial>();
   const versions = ctx.data.recipes.filter(r => r.family === v.family).sort((a, b) => b.version - a.version);
-  const done = !current || !["ready", "testing"].includes(v.state);
+  const done = !current || v.state !== "testing" || !v.canReceive;
   if (edit)
     return (
       <Editor
@@ -1071,7 +1161,33 @@ function Flow({
           التستات
         </button>
       </div>
-      <Steps step={v.state === "ready" && !done ? 1 : 2}>
+      <Steps step={["testing", "review", "approved", "rejected", "revise"].includes(v.state) ? 2 : 1}>
+        {current && (
+          <button onClick={ctx.reload} disabled={dirty.current}>
+            تحديث الحالة
+          </button>
+        )}
+        {v.purchase?.chefId && (
+          <>
+            <bdi>{v.purchase.number}</bdi>
+            <Shipment flow={v.purchase.workflow} lines={v.purchase.lines} />
+            {current && v.state === "receipt" && v.canReceive && (
+              <Receipt
+                lines={v.lines}
+                commit={(action, fields) =>
+                  void ctx.act(async () => {
+                    await send(root + "meals/" + v.purchase!.id + "/advance", {
+                      revision: v.revision,
+                      action,
+                      ...fields,
+                    });
+                    ctx.reload();
+                  })
+                }
+              />
+            )}
+          </>
+        )}
         {done ? (
           <>
             <div className="ch-grid">
@@ -1083,8 +1199,13 @@ function Flow({
               ))}
             </div>
             <p>{v.tasting}</p>
-            {current && <button onClick={() => set(true)}>تعديل الرسبي</button>}
+            {current && (!v.purchase?.chefId || ["revise", "approved", "rejected"].includes(v.state)) && (
+              <button onClick={() => set(true)}>
+                {!v.purchase?.chefId ? "إنشاء إصدار بالمسار الجديد" : "تعديل الرسبي"}
+              </button>
+            )}
             {current &&
+              !v.purchase?.chefId &&
               v.state === "approved" &&
               ctx.data.trials
                 .filter(t => !t.itemId && v.lines.some(l => l.experimental && l.id === t.id))
@@ -1095,8 +1216,6 @@ function Flow({
                   </div>
                 ))}
           </>
-        ) : v.state === "ready" ? (
-          <Supply ctx={ctx} v={v} edit={() => set(true)} />
         ) : (
           <Taste ctx={ctx} v={v} dirty={dirty} />
         )}
@@ -1105,7 +1224,7 @@ function Flow({
           <Summary lines={v.lines} />
           <p>{v.notes}</p>
         </details>
-        {v.state !== "ready" && v.purchase && (
+        {v.purchase && !v.purchase.chefId && (
           <details>
             <summary>طلب شراء التست</summary>
             <OrderCard o={v.purchase} />
@@ -1131,86 +1250,6 @@ function Flow({
           </details>
         )}
       </Steps>
-    </>
-  );
-}
-function Supply({ ctx, v, edit }: { ctx: Context; v: Recipe; edit: () => void }) {
-  const [lines, set] = useState<Line[]>([]),
-    [notes, note] = useState("");
-  const url = ctx.base + "/recipes/" + v.id;
-  const buy = lines.length > 0 && !v.purchase;
-  return (
-    <>
-      {v.purchase ? (
-        <OrderCard o={v.purchase} />
-      ) : (
-        <>
-          <div className="ch-row">
-            <div className="ch-grow">
-              <h3>هل ينقصك شيء؟</h3>
-              <small>حدّد ما تحتاج شراءه فقط</small>
-            </div>
-            <button onClick={edit}>تعديل الرسبي</button>
-          </div>
-          {v.lines.map(l => {
-            const row = lines.find(x => x.id === l.id);
-            return (
-              <div className="ch-line" key={l.id}>
-                <label className="ch-row">
-                  <input
-                    type="checkbox"
-                    checked={!!row}
-                    onChange={() => set(row ? lines.filter(x => x !== row) : [...lines, l])}
-                  />
-                  <Img url={l.image} />
-                  <span className="ch-grow">
-                    {l.name}
-                    <small>{l.market}</small>
-                  </span>
-                  {l.qty} {l.unit}
-                </label>
-                {row && (
-                  <Qty
-                    line={row}
-                    change={next => set(lines.map(x => (x === row ? next : x)))}
-                    units={unitNames(ctx.data)}
-                  />
-                )}
-              </div>
-            );
-          })}
-          {buy && (
-            <>
-              <small>راجع كمية الشراء عند تغيير الوحدة</small>
-              <label>
-                ملاحظات للمستودع
-                <textarea maxLength={500} value={notes} onChange={e => note(e.target.value)} />
-              </label>
-            </>
-          )}
-        </>
-      )}
-      <button
-        className="ch-main"
-        disabled={buy && lines.some(l => !valid(l.qty))}
-        onClick={() =>
-          void ctx.act(
-            async () => {
-              if (buy)
-                await send(url + "/purchase", {
-                  revision: v.revision,
-                  notes,
-                  lines: lines.map(({ id, qty, unit }) => ({ id, qty, unit })),
-                });
-              else await send(url + "/taste", { revision: v.revision, state: "testing", photos: [], tasting: "" });
-              ctx.reload();
-            },
-            buy ? "تم إرسال طلب الشراء إلى مدير المستودع" : "بدأت التجربة الفعلية"
-          )
-        }
-      >
-        {buy ? "إرسال لمدير المستودع" : "بدء التجربة الفعلية"}
-      </button>
     </>
   );
 }
@@ -1267,7 +1306,7 @@ function Taste({ ctx, v, dirty }: { ctx: Context; v: Recipe; dirty: { current: b
       await storeNext(notes, photos, state);
       dirty.current = false;
       ctx.reload();
-    }, "تم تسجيل القرار");
+    }, "أُرسلت النتيجة للإدارة العليا");
   }
   return (
     <>
@@ -1327,16 +1366,530 @@ function Taste({ ctx, v, dirty }: { ctx: Context; v: Recipe; dirty: { current: b
         <textarea rows={3} maxLength={1000} value={notes} onChange={e => change(e.target.value, photos, 650)} />
       </label>
       <small role="status">{sync}</small>
-      <h3>قرار الشيف</h3>
-      <div className="ch-row">
-        <button className="ch-main" onClick={() => decide("approved")}>
-          اعتماد الوجبة
+      <button className="ch-main" disabled={!notes.trim() || !photos.length} onClick={() => decide("review")}>
+        حفظ النتيجة وإرسالها للإدارة العليا
+      </button>
+      <small>أضف نتائج التجربة وصورة للوجبة قبل الإرسال.</small>
+    </>
+  );
+}
+
+type Transfer = {
+  transfer?: { number: string; at: string };
+  issue?: { id: string; reason: string };
+  reason?: string;
+  received?: { at: string };
+};
+type MealLine = Line & {
+  stock?: number;
+  stockUnit?: string;
+  draw?: number;
+  buy?: number;
+  buyUnit?: string;
+  result?: string;
+  reason?: string;
+  supplierId?: string;
+  unitId?: string;
+  categoryId?: string;
+};
+type MealOrder = {
+  id: string;
+  recipeId: string;
+  number: string;
+  state: Recipe["state"];
+  lines: MealLine[];
+  workflow?: Transfer;
+  chef?: { username: string };
+  canReceive: boolean;
+  recipe: Pick<Recipe, "name" | "version" | "revision" | "tasting" | "notes" | "servings"> & {
+    branch: Option;
+    images: string[];
+  };
+};
+type QueueData = {
+  rows: MealOrder[];
+  units: Option[];
+  categories: Option[];
+  agents: Option[];
+  suppliers: Option[];
+};
+type Commit = (action: string, fields?: object) => void;
+function Shipment({ flow, lines }: { flow?: Transfer; lines: MealLine[] }) {
+  if (!flow) return null;
+  return (
+    <>
+      {flow.transfer && (
+        <p>
+          تحويل <bdi>{flow.transfer.number}</bdi> · {time(flow.transfer.at)}
+        </p>
+      )}
+      {flow.received && <p>تم الاستلام · {time(flow.received.at)}</p>}
+      {flow.reason && <p className="ch-alert">{flow.reason}</p>}
+      {flow.issue && (
+        <p role="alert" className="ch-alert">
+          اختلاف في {lines.find(p => p.id === flow.issue?.id)?.market} · {flow.issue.reason}
+        </p>
+      )}
+      {lines
+        .filter(p => p.draw || p.buy)
+        .map(p => (
+          <div className="ch-line ch-row" key={p.id}>
+            <Img url={p.image} />
+            <b className="ch-grow">{p.market}</b>
+            {!!p.draw && (
+              <span>
+                سحب {p.draw} {p.stockUnit}
+              </span>
+            )}
+            {!!p.buy && (
+              <span>
+                شراء {p.buy} {p.buyUnit}{" "}
+                {p.result === "bought" ? "✓" : p.result === "unavailable" ? "· تعذّر الشراء" : ""}
+              </span>
+            )}
+          </div>
+        ))}
+    </>
+  );
+}
+function Receipt({ lines, commit }: { lines: Line[]; commit: Commit }) {
+  const [issue, set] = useState(false),
+    [lineId, pick] = useState(""),
+    [reason, note] = useState("");
+  return issue ? (
+    <section>
+      <Selector
+        rows={lines.map(p => ({ id: p.id, nameAr: p.market }))}
+        value={lineId}
+        set={pick}
+        label="المكوّن المختلف"
+      />
+      <label>
+        وصف النقص أو الاختلاف
+        <textarea maxLength={500} value={reason} onChange={e => note(e.target.value)} />
+      </label>
+      <button disabled={!lineId || !reason.trim()} onClick={() => commit("issue", { lineId, reason })}>
+        إرسال البلاغ لعامل المستودع
+      </button>
+      <button onClick={() => set(false)}>إلغاء</button>
+    </section>
+  ) : (
+    <div className="ch-row">
+      <button className="ch-main" onClick={() => commit("receive")}>
+        تم استلام المكونات — بدء التجربة
+      </button>
+      <button className="ch-danger" onClick={() => set(true)}>
+        الإبلاغ عن نقص أو اختلاف
+      </button>
+    </div>
+  );
+}
+function MealInbox({ lane }: { lane: string }) {
+  const [tick, refresh] = useState(0),
+    [q, search] = useState(""),
+    [open, select] = useState(""),
+    [legacy, archive] = useState(false);
+  const [start, begin] = useState<{ branch: string; id: string }>();
+  const { value, failed } = useRead<QueueData>(root + "meals/" + lane, tick);
+  const { act, busy, notice } = useAction();
+  const reload = () => refresh(t => t + 1);
+  if (!value) return <Loading failed={failed} retry={reload} />;
+  if (start) return <Branches section="recipes" start={start} />;
+  const active = value.rows.find(o => o.id === open);
+  const commit: Commit = (action, fields) => {
+    if (active)
+      void act(
+        async () => {
+          await send(root + "meals/" + active.id + "/advance", {
+            ...fields,
+            action,
+            revision: active.recipe.revision,
+          });
+          if (action === "inspect")
+            try {
+              sessionStorage.removeItem(draftKey(active));
+            } catch {}
+          if (action === "receive") begin({ branch: active.recipe.branch.id, id: active.recipeId });
+          select("");
+          reload();
+        },
+        action === "receive" ? "تم الاستلام. افتح التست من تبويب قيد التجربة." : "تم الحفظ",
+        "راجع الكميات والوحدات وبيانات الأصناف والمندوب."
+      );
+  };
+  return (
+    <fieldset disabled={busy}>
+      {notice}
+      {active ? (
+        <section>
+          <div className="ch-row">
+            <b className="ch-grow">
+              {active.recipe.branch.nameAr} · {active.recipe.name} · V{active.recipe.version}
+            </b>
+            <button onClick={() => select("")}>رجوع</button>
+          </div>
+          <bdi>{active.number}</bdi> · {status[active.state]}{" "}
+          {active.chef && " · الشيف " + active.chef.username}
+          {lane === "chef" && active.state === "testing" && active.canReceive && (
+            <button
+              className="ch-main"
+              onClick={() => begin({ id: active.recipeId, branch: active.recipe.branch.id })}
+            >
+              تسجيل نتائج التجربة
+            </button>
+          )}
+          <MealTask
+            key={active.id + "-" + active.recipe.revision}
+            o={active}
+            data={value}
+            lane={lane}
+            commit={commit}
+          />
+        </section>
+      ) : (
+        <>
+          <div className="ch-row">
+            <input
+              type="search"
+              placeholder="رقم التست أو الوجبة أو المطعم"
+              value={q}
+              onChange={e => search(e.target.value)}
+            />
+            <button onClick={reload}>تحديث</button>
+          </div>
+          <List>
+            {value.rows
+              .filter(o =>
+                [o.number, o.recipe.name, o.recipe.branch.nameAr]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(q.trim().toLowerCase())
+              )
+              .map(o => (
+                <button className="ch-task" key={o.id} onClick={() => select(o.id)}>
+                  <bdi>{o.number}</bdi>
+                  <strong>
+                    {o.recipe.branch.nameAr} · {o.recipe.name}
+                  </strong>
+                  <small>{o.lines.length} مكونات</small>
+                  <span className="ch-tag">{status[o.state]}</span>
+                </button>
+              ))}
+          </List>
+          {["chef", "warehouse"].includes(lane) && (
+            <>
+              <button onClick={() => archive(!legacy)}>طلبات المسار السابق</button>
+              {legacy && <Orders warehouse={lane === "warehouse"} />}
+            </>
+          )}
+        </>
+      )}
+    </fieldset>
+  );
+}
+const draftKey = (o: MealOrder) => ["meal-inspection", workspace.scope, o.id, o.recipe.revision].join("/");
+function MealTask({ o, data, lane, commit }: { o: MealOrder; data: QueueData; lane: string; commit: Commit }) {
+  const [reason, note] = useState(""),
+    [agentId, assign] = useState(""),
+    [attempt, validate] = useState(false);
+  const [subset, filter] = useState<string[]>();
+  const [lines, set] = useState<MealLine[]>(() => {
+    if (o.state === "checking")
+      try {
+        const draft = JSON.parse(sessionStorage.getItem(draftKey(o)) || "{}");
+        return o.lines.map(p => ({
+          ...p,
+          stock: draft[p.id]?.stock,
+          stockUnit: draft[p.id]?.stockUnit || p.unit,
+        }));
+      } catch {}
+    return o.lines.map(p => {
+      const same = p.stockUnit === p.unit;
+      const draw = same ? Math.min(p.qty, p.stock ?? 0) : 0;
+      return {
+        ...p,
+        stockUnit: p.stockUnit || p.unit,
+        draw: p.draw ?? draw,
+        buy: p.buy ?? +(p.qty - draw).toFixed(6),
+        buyUnit: p.buyUnit || p.unit,
+      };
+    });
+  });
+  const [draftError, warn] = useState(false);
+  function patch(p: MealLine, change: Partial<MealLine>) {
+    const next = lines.map(l => (l.id === p.id ? { ...l, ...change } : l));
+    set(next);
+    if (o.state === "checking")
+      try {
+        sessionStorage.setItem(
+          draftKey(o),
+          JSON.stringify(Object.fromEntries(next.map(l => [l.id, { stock: l.stock, stockUnit: l.stockUnit }])))
+        );
+        warn(false);
+      } catch {
+        warn(true);
+      }
+  }
+  const measured = (n?: number) => n === 0 || valid(n ?? NaN);
+  const missing = lines.filter(l => !measured(l.stock));
+  const shop = lines.some(p => p.buy && p.result !== "bought");
+  const units = unitNames(data);
+  function field(p: MealLine, key: "stock" | "draw" | "buy", label: string, disabled = false) {
+    return (
+      <label>
+        {label}
+        <input
+          type="number"
+          inputMode="decimal"
+          min="0"
+          step="any"
+          value={p[key] ?? ""}
+          disabled={disabled}
+          onChange={e => patch(p, { [key]: e.target.value === "" ? undefined : +e.target.value })}
+        />
+      </label>
+    );
+  }
+  function choose(p: MealLine, key: "stockUnit" | "buyUnit", label: string) {
+    return (
+      <label>
+        {label}
+        <select value={p[key]} onChange={e => patch(p, { [key]: e.target.value })}>
+          {Array.from(new Set([p.unit, ...units])).map(u => (
+            <option key={u}>{u}</option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  if (lane === "chef")
+    return (
+      <>
+        <Shipment flow={o.workflow} lines={lines} />
+        {o.state === "receipt" && o.canReceive && <Receipt lines={lines} commit={commit} />}
+        <details open={!o.workflow?.transfer}>
+          <summary>المكونات المطلوبة</summary>
+          <Summary lines={lines} />
+        </details>
+      </>
+    );
+  if (lane === "management")
+    return (
+      <>
+        <p>
+          {o.recipe.servings} وجبات · {o.recipe.notes}
+        </p>
+        <Summary lines={lines} />
+        <h3>نتائج التجربة</h3>
+        <p>{o.recipe.tasting}</p>
+        <div className="ch-grid">
+          {o.recipe.images.map(url => (
+            <div key={url}>
+              <Img url={url} />
+            </div>
+          ))}
+        </div>
+        <p>الاعتماد النهائي يضيف المكونات الجديدة إلى دليل الأصناف ويربطها بهذا المطعم.</p>
+        <button
+          className="ch-main"
+          onClick={() => {
+            if (confirm("اعتماد الوجبة نهائيًا وتفعيل أصنافها الجديدة للمطعم؟")) commit("approve");
+          }}
+        >
+          اعتماد نهائي
         </button>
-        <button onClick={() => decide("revise")}>يحتاج تعديل</button>
-        <button className="ch-danger" onClick={() => decide("rejected")}>
+        <label>
+          سبب التعديل أو الرفض
+          <textarea maxLength={500} value={reason} onChange={e => note(e.target.value)} />
+        </label>
+        <button disabled={!reason.trim()} onClick={() => commit("revise", { reason })}>
+          إعادة للتعديل
+        </button>
+        <button className="ch-danger" disabled={!reason.trim()} onClick={() => commit("reject", { reason })}>
           رفض الوجبة
         </button>
-      </div>
+      </>
+    );
+  if (lane === "worker" && o.state !== "checking")
+    return (
+      <>
+        <Shipment flow={o.workflow} lines={lines} />
+        <p>
+          تأكد من توفر جميع المكونات فعليًا قبل تحويلها إلى {o.recipe.branch.nameAr} باسم {o.chef?.username}.
+        </p>
+        <button className="ch-main" onClick={() => commit("dispatch")}>
+          {o.state === "correction" ? "تم تصحيح الاختلاف وإعادة التحويل" : "تأكيد تحويل المكونات إلى الفرع"}
+        </button>
+      </>
+    );
+  const invalid = (p: MealLine) =>
+    lane === "worker"
+      ? !measured(p.stock)
+      : lane === "agent"
+        ? !p.result || (p.result === "unavailable" && !p.reason?.trim())
+        : !measured(p.draw) ||
+          !measured(p.buy) ||
+          (!p.draw && !p.buy) ||
+          p.draw! > p.stock! ||
+          ((!p.draw || p.stockUnit === p.unit) &&
+            (!p.buy || p.buyUnit === p.unit) &&
+            +(p.draw! + p.buy!).toFixed(6) < p.qty) ||
+          (p.experimental && (!p.categoryId || !p.unitId || !p.supplierId));
+  return (
+    <>
+      {lane === "worker" && (
+        <div className="ch-row ch-counter">
+          <b>
+            تم فحص {lines.length - missing.length} من {lines.length}
+          </b>
+          <button aria-pressed={!!subset} onClick={() => filter(subset ? undefined : missing.map(p => p.id))}>
+            غير المفحوصة فقط
+          </button>
+          {draftError && <small role="alert">تعذر حفظ المسودة على الجهاز</small>}
+        </div>
+      )}
+      {lines.map(p =>
+        subset && !subset.includes(p.id) ? null : (
+          <div className="ch-line" key={p.id} aria-invalid={!!(attempt && invalid(p))}>
+            <div className="ch-row">
+              <Img url={p.image} />
+              <b className="ch-grow">{p.market}</b>
+              {p.experimental && <small className="ch-tag">تجريبي</small>}
+              {lane === "agent" ? (
+                <>
+                  <span>
+                    {p.buy} {p.buyUnit}
+                  </span>
+                  <b>{data.suppliers.find(s => s.id === p.supplierId)?.nameAr}</b>
+                </>
+              ) : (
+                <span>
+                  المطلوب {p.qty} {p.unit}
+                </span>
+              )}
+            </div>
+            {lane === "worker" ? (
+              <div className="ch-fields">
+                {field(p, "stock", "المتوفر بالمستودع")}
+                {choose(p, "stockUnit", "الوحدة")}
+              </div>
+            ) : lane === "agent" ? (
+              <>
+                <button
+                  aria-pressed={p.result === "bought"}
+                  onClick={() => patch(p, { result: "bought", reason: undefined })}
+                >
+                  تم الشراء
+                </button>
+                <button
+                  aria-pressed={p.result === "unavailable"}
+                  onClick={() => patch(p, { result: "unavailable" })}
+                >
+                  تعذّر الشراء
+                </button>
+                {p.result === "unavailable" && (
+                  <label>
+                    السبب
+                    <input
+                      maxLength={500}
+                      value={p.reason || ""}
+                      onChange={e => patch(p, { reason: e.target.value })}
+                    />
+                  </label>
+                )}
+              </>
+            ) : (
+              <>
+                <p>
+                  المتوفر {p.stock} {p.stockUnit} ·{" "}
+                  {p.result === "bought"
+                    ? "تم الشراء"
+                    : p.reason || (p.draw && p.buy ? "سحب وشراء" : p.draw ? "سحب" : "شراء")}
+                </p>
+                <div className="ch-fields">
+                  {field(p, "draw", "سحب (" + p.stockUnit + ")")}
+                  {field(p, "buy", "شراء", p.result === "bought")}
+                  {p.result === "bought" ? (
+                    <span>{p.buyUnit}</span>
+                  ) : p.experimental ? (
+                    <Selector
+                      label="وحدة الشراء"
+                      rows={data.units}
+                      value={p.unitId || ""}
+                      set={unitId =>
+                        patch(p, { unitId, buyUnit: data.units.find(u => u.id === unitId)!.nameAr })
+                      }
+                    />
+                  ) : (
+                    choose(p, "buyUnit", "وحدة الشراء")
+                  )}
+                </div>
+                <div className="ch-fields">
+                  {p.experimental && (
+                    <Selector
+                      label="الفئة"
+                      rows={data.categories}
+                      value={p.categoryId || ""}
+                      set={categoryId => patch(p, { categoryId })}
+                    />
+                  )}
+                  {(p.experimental || !!p.buy) && p.result !== "bought" && (
+                    <Selector
+                      rows={data.suppliers}
+                      label={p.experimental ? "المورد" : "المورد (اختياري)"}
+                      value={p.supplierId || ""}
+                      set={supplierId => patch(p, { supplierId })}
+                    />
+                  )}
+                </div>
+                {(p.draw && p.stockUnit !== p.unit) || (p.buy && p.buyUnit !== p.unit) ? (
+                  <small>الوحدات مختلفة. تحقق من كفاية الكمية يدويًا.</small>
+                ) : null}
+              </>
+            )}
+          </div>
+        )
+      )}
+      {lane === "warehouse" && shop && (
+        <Selector rows={data.agents} label="مندوب المشتريات" value={agentId} set={assign} />
+      )}
+      {attempt && (
+        <p className="ch-alert" role="alert">
+          {lane === "worker"
+            ? "أدخل الكمية لكل مكوّن حتى لو كانت صفرًا."
+            : "أكمل الحقول المحددة وراجع الكميات والإسناد."}
+        </p>
+      )}
+      <button
+        className="ch-main"
+        onClick={() => {
+          if (lines.some(invalid) || (lane === "warehouse" && shop && !agentId)) {
+            validate(true);
+            filter(undefined);
+            return;
+          }
+          const body = lines.map(
+            ({ id, stock, stockUnit, buy, buyUnit, draw, categoryId, unitId, supplierId, result, reason }) =>
+              lane === "worker"
+                ? { id, stock, stockUnit }
+                : lane === "agent"
+                  ? { id, result, reason }
+                  : { id, draw, buy, buyUnit, unitId, supplierId, categoryId }
+          );
+          commit(lane === "worker" ? "inspect" : lane === "agent" ? "shop" : "plan", {
+            lines: body,
+            agentId: agentId || undefined,
+          });
+        }}
+      >
+        {lane === "worker"
+          ? "حفظ وإرسال لمدير المستودع"
+          : lane === "agent"
+            ? "حفظ نتيجة الشراء"
+            : shop
+              ? "اعتماد التوفير وإرسال الشراء"
+              : "اعتماد السحب والتحويل للعامل"}
+      </button>
     </>
   );
 }
