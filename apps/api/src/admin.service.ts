@@ -1,4 +1,5 @@
 import { prepareBranchLogo } from "./branch-logo.js";
+import { imageHash } from "./image-archive.js";
 import { rejectBuyerAsSeller } from "./invoice-buyer.js";
 import { indexSellers, requestMatches, liveAlias, supplierSearch } from "./invoice-search.js";
 import { sellerName, aliasKey } from "./invoice-keys.js";
@@ -161,6 +162,8 @@ export class AdminService {
       }
       if (data.logoDataUrl && !data.logoDataUrl.startsWith("data:image/webp;"))
         await tx.imageJob.create({data:{kind:"logo",ownerId:id,source:String(data.revision)}});
+      if (data.logoOriginal && process.env.S3_BUCKET)
+        await tx.imageJob.create({data:{kind:"logo_archive",ownerId:id,source:imageHash(data.logoOriginal)}});
       await this.audit(tx, actorUserId, "branch", id, "pos_settings_updated",
         { revision: current.revision, categoryOrder: order, hasLogo: Boolean(current.logoDataUrl) },
         { revision: data.revision, categoryOrder: data.categoryOrder, hasLogo: Boolean(data.logoDataUrl) });

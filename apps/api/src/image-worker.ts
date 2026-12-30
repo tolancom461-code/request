@@ -1,6 +1,6 @@
 import { Injectable, Inject } from "@nestjs/common";
 import type { ImageJob, Prisma } from "@prisma/client";
-import sharp from "sharp";
+import { archiveLogo, imageHash, logoWebp } from "./image-archive.js";
 import { InvoiceSource } from "./invoice-source.js";
 import { PrismaService } from "./prisma.service.js";
 import { StorageService } from "./storage.service.js";
@@ -64,7 +64,7 @@ export class ImageWorker {
           await this.db.imageJob.updateMany({
             where: { id, attempts }, data: { runAt: new Date(Date.now() + retryMs(attempts)) }
           });
-          console.warn("WebP conversion deferred", {job: id, kind: job.kind, attempts});
+          console.warn("Image processing deferred", {job: id, kind: job.kind, attempts});
         }
       }
     } finally {
@@ -74,6 +74,21 @@ export class ImageWorker {
 
   private async prepare(job: ImageJob): Promise<undefined | ((tx: Tx) => Promise<unknown>)> {
     const { kind, source, ownerId: id } = job;
+    if (kind === "invoice_archive") {
+      const file = await this.db.invoiceFile.findUnique({where:{id}});
+      if (!file || file.digest !== source || file.objectKey) return;
+      await this.invoices.archive(file);
+      return;
+    }
+    if (kind === "logo_archive") {
+      const row = await this.db.branchPosSettings.findUnique({
+        where:{branchId:id},select:{branchId:true,logoOriginal:true,logoDataUrl:true}
+      });
+      // Reordering categories changes revision but must not cancel the backup.
+      if (!row?.logoOriginal || !row.logoDataUrl || imageHash(row.logoOriginal) !== source) return;
+      await archiveLogo(this.storage.client(), process.env.S3_BUCKET!, row);
+      return;
+    }
     if (kind === "invoice") {
       const file = await this.db.invoiceFile.findUnique({ where: { id } });
       if (!file || file.digest !== source || !file.mime.startsWith("image/")) return;
@@ -85,9 +100,7 @@ export class ImageWorker {
       const row = await this.db.branchPosSettings.findUnique({where:{branchId},select:{revision:true,logoDataUrl:true}});
       if (!row?.logoDataUrl || row.revision !== revision || row.logoDataUrl.startsWith("data:image/webp;")) return;
       const bytes = Buffer.from(row.logoDataUrl.split(",")[1]!, "base64");
-      const webp = await sharp(bytes,{limitInputPixels:640*320,failOn:"error"})
-        .rotate().resize({width:640,height:320,fit:"inside",withoutEnlargement:true}).webp({quality:92}).toBuffer();
-      if (webp.length > 256*1024) throw Error("Logo too large");
+      const webp = await logoWebp(bytes);
       const logoDataUrl = "data:image/webp;base64," + webp.toString("base64");
       return tx => tx.branchPosSettings.updateMany({where:{branchId,revision},data:{logoDataUrl}});
     }

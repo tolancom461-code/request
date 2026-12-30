@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Inject, ServiceUnavailableException } from "@nestjs/common";
 import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { PDFDocument } from "pdf-lib";
-import sharp from "sharp";
+import { archiveInvoice, invoiceWebp } from "./image-archive.js";
 import { inspectUpload } from "./item-images.js";
 import type { InvoiceFile, Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
@@ -114,9 +114,7 @@ export class InvoiceSource {
     return data;
   }
   async makePreview(file: InvoiceFile) {
-    const data = await sharp(await this.read(file), {limitInputPixels:40000000, failOn:"error"})
-      .rotate().resize({width:3000,height:3000,fit:"inside",withoutEnlargement:true})
-      .webp({quality:94}).toBuffer();
+    const data = await invoiceWebp(await this.read(file));
     const hash = digest(data);
     if (!file.objectKey) return {bytes: Uint8Array.from(data), objectKey:null,digest:hash};
     const objectKey = "invoices/" + file.id + "/preview.webp";
@@ -124,6 +122,10 @@ export class InvoiceSource {
       Bucket:this.bucket(), Key:objectKey, Body:data, ContentType:"image/webp",
     }));
     return {bytes:null,objectKey,digest:hash};
+  }
+  async archive(file: InvoiceFile) {
+    if (file.objectKey) throw Error("Database original required");
+    return archiveInvoice(this.storage.client(), file, await this.read(file), await this.preview(file));
   }
   async preview(file: InvoiceFile) {
     const row = await this.db.invoicePreview.findUnique({where:{fileId:file.id}});

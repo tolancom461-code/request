@@ -30,9 +30,15 @@ const current = async () => (await db.item.findUniqueOrThrow({where:{id:itemId}}
 const getJob = (ownerId: string) => db.imageJob.findFirst({where:{ownerId}});
 beforeAll(async()=>{
   vi.stubEnv("ROM_INVOICE_BUCKET","");
+  vi.stubEnv("ROM_INVOICE_ARCHIVE_KEY",Buffer.alloc(32,1).toString("base64"));
+  vi.stubEnv("S3_BUCKET","isolated-catalog");
   vi.spyOn(storage,"client").mockReturnValue({send: async (cmd:any)=>{
-    const {Key,Body} = cmd.input;
-    if (Key.startsWith("invoices/")) expect(cmd.input.Bucket).toBe("isolated-invoice-images");
+    const {Key,Body,Bucket} = cmd.input;
+    if (cmd.constructor.name==="GetBucketAclCommand")
+      return {Owner:{ID:"test"},Grants:[{Grantee:{Type:"CanonicalUser",ID:"test"},Permission:"FULL_CONTROL"}]};
+    if (cmd.constructor.name==="GetBucketPolicyCommand")
+      throw Object.assign(Error(),{name:"NoSuchBucketPolicy"});
+    if (Key.startsWith("invoices/")) expect(Bucket).toBe(process.env.ROM_INVOICE_BUCKET || "isolated-catalog");
     if (Body) {
       if (failSmall && Key.endsWith("-pos.webp")) throw Error("simulated partial write");
       keys.set(Key,Buffer.from(Body));
@@ -40,8 +46,9 @@ beforeAll(async()=>{
     }
     if(cmd.constructor.name==="DeleteObjectCommand"){keys.delete(Key);return {}}
     const data=keys.get(Key);
-    if(!data) throw Error("missing object");
-    return {ContentLength:data.length,Body:{transformToByteArray: async()=>data}};
+    if(!data) throw Object.assign(Error("missing object"),{name:"NoSuchKey"});
+    return {ContentLength:data.length,ContentType:Key.endsWith(".enc")?"application/octet-stream":Key.endsWith(".png")?"image/png":Key.endsWith(".jpeg")?"image/jpeg":"image/webp",
+      Body:{transformToByteArray: async()=>data}};
   }} as never);
   jpg = await sharp({create:{width:780,height:640,channels:3,background:"#357"}}).jpeg().toBuffer();
   await db.user.create({data:{id:actor,username:actor,passwordHash:randomUUID()}});
@@ -130,6 +137,8 @@ it("converts chef photos after lease expiry and preserves transparent restaurant
   const logo=(await db.branchPosSettings.findUniqueOrThrow({where:{branchId}})).logoDataUrl!;
   const stored=(await db.branchPosSettings.findUniqueOrThrow({where:{branchId}})).logoOriginal!;
   expect(Buffer.from(stored).equals(png)).toBe(true);
+  expect(keys.get("logos/"+branchId+"/"+digest(png)+"/original.png")?.equals(png)).toBe(true);
+  expect(await getJob(branchId)).toBeNull();
   expect(logo.startsWith("data:image/webp;")).toBe(true);
   expect((await sharp(Buffer.from(logo.split(",")[1]!,"base64")).metadata()).hasAlpha).toBe(true);
 });
@@ -144,6 +153,8 @@ it("keeps invoice source, fingerprint and duplicate detection intact when genera
   await makeWorker().tick();
   expect((await sharp(await invoices.preview(row)).metadata()).format).toBe("webp");
   expect((await invoices.read(row)).equals(jpg)).toBe(true);
+  expect(keys.get("invoices/v1/"+fileId+"/"+digest(jpg)+"/original.jpeg.enc")?.equals(jpg)).toBe(false);
+  expect(await getJob(fileId)).toBeNull();
   expect(await service.create([file],actor)).toMatchObject({id:created.id,duplicate:true});
   await db.invoicePreview.update({where:{fileId},data:{bytes:Uint8Array.from([1,2])}});
   expect(await invoices.preview(row)).toBeNull();

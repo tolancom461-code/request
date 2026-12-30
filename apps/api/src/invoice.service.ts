@@ -83,6 +83,8 @@ export class InvoiceService {
         });
         const jobs = files.filter(f => f.mime.startsWith("image/") && f.mime !== "image/webp")
           .map(f => ({ kind:"invoice",ownerId:f.id,source:f.digest }));
+        if (process.env.S3_BUCKET && !process.env.ROM_INVOICE_BUCKET)
+          for (const f of files) jobs.push({kind:"invoice_archive",ownerId:f.id,source:f.digest});
         if (jobs.length) await tx.imageJob.createMany({data:jobs});
         return created;
       });
