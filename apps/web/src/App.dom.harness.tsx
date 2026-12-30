@@ -176,6 +176,41 @@ describe("Phase 10 rendered shell harness", () => {
     localStorage.removeItem(ACCESS_KEY);
   });
 
+  test.each(["same","legacy","actor","branch","role","scope","revoked"])("revalidates an offline branch after reconnect (%s)", async scenario => {
+    const { App } = await import("./App");
+    const scope = "a".repeat(64);
+    const grant = {actor:"worker", username:"test", branchId:"branch-a", expires:Date.now()+60000,
+      workspaceScope:scenario==="legacy" ? undefined : scope};
+    localStorage.setItem(ACCESS_KEY,JSON.stringify(grant));
+    const normal = vi.mocked(fetch).getMockImplementation()!;
+    let reconnected = false;
+    let calls = 0;
+    vi.mocked(fetch).mockImplementation(async (path,init)=>{
+      if (!String(path).endsWith("/auth/me")) return normal(path,init);
+      if (!reconnected) throw new TypeError("offline");
+      calls++;
+      if (scenario==="revoked") return json({},403);
+      return json({user:{id:scenario==="actor"?"other":grant.actor, username:grant.username,
+        workspaceScope:scenario==="scope" || calls>1 ? "b".repeat(64) : scope,
+        posBranchId:scenario==="branch"?"branch-b":grant.branchId,
+        roles:scenario==="role"?["branch_manager"]:["branch_employee"],permissions:["branch.read","request.submit"]}});
+    });
+    try {
+      render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+      const page = await screen.findByTestId("requisition-page");
+      reconnected = true;
+      await act(async()=>{window.dispatchEvent(new Event("online"));});
+      expect(calls).toBe(1);
+      if (scenario==="same" || scenario==="legacy") {
+        expect(branchAccess()?.actor).toBe("worker");
+        expect(screen.getByTestId("requisition-page")).toBe(page);
+        await act(async()=>{window.dispatchEvent(new Event("online"));});
+      }
+      await waitFor(()=>expect(branchAccess()).toBeNull());
+      expect(screen.queryByTestId("requisition-page")).toBeNull();
+    } finally {localStorage.removeItem(ACCESS_KEY);}
+  });
+
   test.each([401, 503, 200])("retries logout with a fresh token instead of reopening the dashboard after HTTP %i without confirmation", async status => {
     const { App } = await import("./App");
     const user = userEvent.setup();

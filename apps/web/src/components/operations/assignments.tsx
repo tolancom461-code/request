@@ -1,3 +1,4 @@
+import { LibraryPhoto } from "../catalog-image";
 import { useState } from "react";
 import { queueTask, type Work } from "../../workspace-store";
 import { taskPath } from "../../sync-contract";
@@ -399,6 +400,7 @@ export function Dispatch({ runId, live, close }: { runId: string; live: boolean;
 }
 
 type Task = {
+  itemId?:string;
   id: string;
   runId: string;
   version: number;
@@ -446,7 +448,7 @@ function TaskCard({
   return (
     <div className="sp-task">
       <div>
-        <strong>{row.name}</strong>
+        <strong><LibraryPhoto id={row.itemId}/>{row.name}</strong>
         <small>
           {row.sku} · {row.number}
         </small>

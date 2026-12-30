@@ -54,8 +54,8 @@ export class ItemsService {
     return category;
   }
 
-  private async item(tx: Prisma.TransactionClient, itemId: string) {
-    const item = await tx.item.findUnique({ where: { id: itemId } });
+  private async item(tx: Prisma.TransactionClient, itemId: string, filter?: Prisma.ItemWhereInput) {
+    const item = await tx.item.findUnique({ where: { id: itemId, AND: filter } });
     if (!item) throw new NotFoundException("Item was not found.");
     return item;
   }
@@ -221,10 +221,10 @@ export class ItemsService {
 
   async listBranches(itemId: string) { await this.item(this.prisma, itemId); return this.prisma.branchItem.findMany({ where: { itemId }, include: { branch: true }, orderBy: { branch: { code: "asc" } } }); }
 
-  async assignBranch(itemId: string, input: BranchItemInput, actorUserId: string) {
+  async assignBranch(itemId: string, input: BranchItemInput, actorUserId: string, filter?: Prisma.ItemWhereInput) {
     try {
       return await this.prisma.$transaction(async (tx) => {
-        const item = await this.item(tx, itemId);
+        const item = await this.item(tx, itemId, filter);
         const branch = await tx.branch.findUnique({ where: { id: input.branchId } });
         if (!branch || branch.status !== RecordStatus.active) throw new BadRequestException("Branch is not available.");
         if ((input.status ?? RecordStatus.active) === RecordStatus.active) {

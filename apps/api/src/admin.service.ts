@@ -1,3 +1,4 @@
+import { excludedChefBranches } from "./security.js";
 import { recordCatalog } from "./catalog-changes.js";
 import { prepareBranchLogo } from "./branch-logo.js";
 import { imageHash } from "./image-archive.js";
@@ -360,6 +361,9 @@ export class AdminService {
         ]);
         if (roles.length !== roleIds.length) throw new BadRequestException("One or more roles do not exist.");
         if (branches.length !== branchIds.length) throw new BadRequestException("One or more branch scopes do not exist or are inactive.");
+        if (roles.some(r=>r.code==="branch_manager") && !roles.some(r=>r.code==="system_admin")
+          && branches.some(b=>excludedChefBranches.includes(b.code.toUpperCase())))
+          throw new BadRequestException("Branch outside executive chef scope.");
         requireEmployeeBranch(roles, branches.length > 0);
         const passwordHash = await argon2.hash(input.password, { type: argon2.argon2id });
         const user = await tx.user.create({ data: { username: input.username, email: input.email ?? null, passwordHash, status: input.status ?? RecordStatus.active, roles: { create: roleIds.map((roleId) => ({ roleId })) }, branchScopes: { create: branchIds.map((branchId) => ({ branchId })) } } });
@@ -424,6 +428,9 @@ export class AdminService {
     if (roles.some(role => role.code === "restaurant_assistant") && roles.length !== 1) throw new BadRequestException("The photo assistant cannot have additional roles.");
     const wasAdmin = before.roles.some(entry => entry.role.code === "system_admin");
     const isAdmin = roles.some(role => role.code === "system_admin");
+    if (!isAdmin && roles.some(r=>r.code==="branch_manager") && await tx.branch.count({
+      where:{id:{in:branchIds ?? before.branchScopes.map(x=>x.branch.id)},code:{in:excludedChefBranches}}
+    })) throw new BadRequestException("Branch outside executive chef scope.");
     if (id === actorUserId && wasAdmin && !isAdmin) throw new ForbiddenException("You cannot remove your own System Admin role.");
     await this.assertSystemAdminRemains(tx, wasAdmin, isAdmin, status === RecordStatus.active);
     if (status === RecordStatus.active && (roleIds || branchIds || before.status !== status)) {

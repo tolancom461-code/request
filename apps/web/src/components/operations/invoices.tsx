@@ -1,3 +1,4 @@
+import { LibraryPhoto } from "../catalog-image";
 import { useState, useEffect, useRef } from "react";
 import { workspaceFetch } from "../../workspace-store";
 import { retryAfter } from "../../photo-cache";
@@ -1750,7 +1751,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                         ) : (
                           <>
                             <h4>
-                              {line.romName || labels.item} · {labels[line.evidence] || line.evidence}{" "}
+                              <LibraryPhoto id={line.itemId}/>{line.romName || labels.item} · {labels[line.evidence] || line.evidence}{" "}
                               {line.linked && !dirty ? t("· مرتبط بالمورد", "· linked", "· منسلک") : ""}
                             </h4>
                             <div className="iv-flex">
@@ -1768,7 +1769,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                                     })
                                   }
                                 >
-                                  {x.name} · {x.sku}
+                                  <LibraryPhoto id={x.id}/>{x.name} · {x.sku}
                                   {x.purchased && !dirty
                                     ? t(" · شراء سابق", " · purchased", " · سابقہ خریداری")
                                     : ""}

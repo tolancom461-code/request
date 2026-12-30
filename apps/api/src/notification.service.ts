@@ -3,6 +3,11 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
 
 type Tx = Prisma.TransactionClient;
+type Recipient = string | {id:string;branchIds:string[]};
+export function notificationScope(user:Recipient): Prisma.NotificationWhereInput {
+  if (typeof user === "string") return {recipientUserId:user};
+  return {recipientUserId:user.id, OR:user.branchIds.map(id=>({payload:{path:"$.branch.id",equals:id}}))};
+}
 type NotificationListInput = { page: number; pageSize: number; state: "all" | "read" | "unread"; direction: "asc" | "desc" };
 type RequestWithBranch = {
   id: string;
@@ -129,9 +134,9 @@ export class NotificationService {
       payload, branch.ownerId ? { id: branch.ownerId, payload: this.payload(request, "approved", occurredAt, "#/requisitions") } : undefined);
   }
 
-  async list(userId: string, input: NotificationListInput) {
+  async list(userId: Recipient, input: NotificationListInput) {
     const where: Prisma.NotificationWhereInput = {
-      recipientUserId: userId,
+      ...notificationScope(userId),
       ...(input.state === "read" ? { readAt: { not: null } } : input.state === "unread" ? { readAt: null } : {}),
     };
     const [total, items] = await this.prisma.$transaction([
@@ -141,21 +146,21 @@ export class NotificationService {
     return { items, page: input.page, pageSize: input.pageSize, total, totalPages: Math.max(1, Math.ceil(total / input.pageSize)) };
   }
 
-  async unreadCount(userId: string) {
-    return { unreadCount: await this.prisma.notification.count({ where: { recipientUserId: userId, readAt: null } }) };
+  async unreadCount(userId: Recipient) {
+    return { unreadCount: await this.prisma.notification.count({ where: { ...notificationScope(userId), readAt: null } }) };
   }
 
-  async markRead(userId: string, notificationId: string) {
-    const notification = await this.prisma.notification.findFirst({ where: { id: notificationId, recipientUserId: userId }, select: { id: true, readAt: true } });
+  async markRead(userId: Recipient, notificationId: string) {
+    const notification = await this.prisma.notification.findFirst({ where: { id: notificationId, ...notificationScope(userId) }, select: { id: true, readAt: true } });
     if (!notification) throw new NotFoundException("Notification was not found.");
-    if (!notification.readAt) await this.prisma.notification.updateMany({ where: { id: notificationId, recipientUserId: userId, readAt: null }, data: { readAt: new Date() } });
-    const current = await this.prisma.notification.findFirst({ where: { id: notificationId, recipientUserId: userId } });
+    if (!notification.readAt) await this.prisma.notification.updateMany({ where: { id: notificationId, ...notificationScope(userId), readAt: null }, data: { readAt: new Date() } });
+    const current = await this.prisma.notification.findFirst({ where: { id: notificationId, ...notificationScope(userId) } });
     if (!current) throw new ConflictException("Notification ownership changed unexpectedly.");
     return current;
   }
 
-  async markAllRead(userId: string) {
-    const result = await this.prisma.notification.updateMany({ where: { recipientUserId: userId, readAt: null }, data: { readAt: new Date() } });
+  async markAllRead(userId: Recipient) {
+    const result = await this.prisma.notification.updateMany({ where: { ...notificationScope(userId), readAt: null }, data: { readAt: new Date() } });
     return { markedCount: result.count };
   }
 }

@@ -24,7 +24,7 @@ import { ItemsService } from "./items.service.js";
 import { readImageUpload } from "./item-photos.controller.js";
 import { NotificationService } from "./notification.service.js";
 import { posKey } from "./item-images.js";
-import { requestableItem } from "./branch-pos.js";
+import { chefItems, requestableItem } from "./branch-pos.js";
 import { indexProducts } from "./invoice-search.js";
 
 type Tx = Prisma.TransactionClient;
@@ -130,7 +130,7 @@ async function validTrial(tx: Tx, branchId: string, data: z.infer<typeof trial>)
   check(await tx.chefPhoto.count({ where: { id: data.photoId, branchId } }));
   if (await tx.item.count({ where: { deletedAt: null, nameAr: data.name } })) conflict();
 }
-async function snapshots(tx: Tx, branchId: string, lines: z.infer<typeof ingredient>[]) {
+async function snapshots(tx: Tx, user: UserAccess, branchId: string, lines: z.infer<typeof ingredient>[]) {
   const ids = lines.map(l => l.id);
   distinct(ids);
   const fresh = lines.flatMap(l => (l.fresh ? [{ id: l.id, branchId, ...l.fresh }] : []));
@@ -144,7 +144,7 @@ async function snapshots(tx: Tx, branchId: string, lines: z.infer<typeof ingredi
   }
   const trials = await tx.chefTrial.findMany({ where: { branchId, id: { in: ids } }, include: { photo: true } });
   const items = await tx.item.findMany({
-    where: { ...requestableItem, id: { in: ids.concat(trials.flatMap(t => (t.itemId ? [t.itemId] : []))) } },
+    where: { ...requestableItem, AND: chefItems(user), id: { in: ids.concat(trials.flatMap(t => (t.itemId ? [t.itemId] : []))) } },
     select: { id: true, nameAr: true, imageObjectKey: true },
   });
   const result = lines.map(({ id, qty, unit, name }) => {
@@ -225,6 +225,7 @@ export class ChefController {
       .parse(input);
     const where: Prisma.ItemWhereInput = {
       ...requestableItem,
+      AND: chefItems(req.restaurantAccess),
       ...(mode === "all"
         ? {}
         : {
@@ -309,7 +310,7 @@ export class ChefController {
         }))
       ),
       photos: await Promise.all(
-        photos.map(async p => ({ id: p.id, url: await this.storage.signedItemImageUrl(p.objectKey) }))
+        photos.map(async p => ({ id: p.id, url: await this.storage.signedItemImageUrl(posKey(p.objectKey)) }))
       ),
     };
   }
@@ -356,7 +357,8 @@ export class ChefController {
     return this.items.assignBranch(
       uuid.parse(raw),
       { branchId, status: z.object({ active: z.boolean() }).parse(input).active ? "active" : "inactive" },
-      req.restaurantAccess.id
+      req.restaurantAccess.id,
+      chefItems(req.restaurantAccess)
     );
   }
 
@@ -368,7 +370,7 @@ export class ChefController {
       await allowed(tx, req, branchId);
       const last = previous ? await current(tx, branchId, previous) : null;
       if (last) await bump(tx, last);
-      const snapshot = await snapshots(tx, branchId, lines);
+      const snapshot = await snapshots(tx, req.restaurantAccess, branchId, lines);
       const v = await tx.chefRecipe.create({
         data: {
           id,
@@ -550,6 +552,7 @@ export class ChefController {
               where: {
                 id,
                 ...requestableItem,
+                AND: chefItems(req.restaurantAccess),
                 itemUnits: { some: { isBaseUnit: true, status: "active", unit: { status: "active" } } },
               },
             })

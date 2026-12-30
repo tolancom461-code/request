@@ -1,17 +1,39 @@
-import { Controller, Get, Inject, NotFoundException, Param, Req, Res } from "@nestjs/common";
+import { createHash } from "node:crypto";
+import { photoManifest, photoRights } from "./photo-manifest.js";
+import { Controller, Get, Header, Inject, NotFoundException, Param, Req, Res } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { Permissions, type AuthenticatedRequest } from "./security.js";
 import { StorageService } from "./storage.service.js";
 import { PrismaService } from "./prisma.service.js";
 import { inspectUpload, isPair, posKey, sourceKey } from "./item-images.js";
-import { requestableItem } from "./branch-pos.js";
+import { chefItems, requestableItem } from "./branch-pos.js";
 
 // The client can identify a failed rendition, never supply an arbitrary storage key.
 @Controller("display")
 @Permissions()
 export class DisplayController {
   constructor(@Inject(PrismaService) private db:PrismaService, @Inject(StorageService) private storage:StorageService) {}
+
+  @Get("photos")
+  @Header("Cache-Control","private, no-store")
+  photos(@Req() request:AuthenticatedRequest) {
+    const previous=request.headers["x-rom-photos"];
+    return photoManifest(this.db,this.storage,request.restaurantAccess,typeof previous==="string"?previous:undefined);
+  }
+
+  @Get("brand/:branch/:hash")
+  async brand(@Param("branch") raw:string,@Param("hash") hash:string,@Req() request:AuthenticatedRequest,@Res() reply:FastifyReply) {
+    const {admin,branch,has}=photoRights(request.restaurantAccess);
+    if (!admin && !has("request.review")) throw new NotFoundException();
+    const row=await this.db.branchPosSettings.findFirst({
+      where:{branchId:z.string().uuid().parse(raw),branch},select:{logoDataUrl:true}
+    });
+    if (!row?.logoDataUrl?.startsWith("data:image/webp;base64,") ||
+      createHash("sha256").update(row.logoDataUrl).digest("hex")!==hash) throw new NotFoundException();
+    return reply.header("Cache-Control","private, no-store").header("X-Content-Type-Options","nosniff")
+      .type("image/webp").send(Buffer.from(row.logoDataUrl.split(",")[1]!,"base64"));
+  }
 
   @Get("logo/:branch")
   async logo(@Param("branch") raw:string,@Req() request:AuthenticatedRequest,@Res() reply:FastifyReply) {
@@ -40,7 +62,7 @@ export class DisplayController {
     if (!admin && !chef && !["request.submit","request.review","warehouse.inspect","warehouse.process","item.photos.manage"].some(has))
       throw new NotFoundException();
     const item=await this.db.item.findFirst({
-      where:{id,...(admin ? {deletedAt:null} : chef ? requestableItem : {
+      where:{id,...(admin ? {deletedAt:null} : chef ? {...requestableItem,AND:chefItems(request.restaurantAccess)} : {
         ...requestableItem,branchItems:{some:{branchId:{in:branchIds},status:"active",deletedAt:null,
           branch:{status:"active",scopes:{some:{userId:request.restaurantAccess.id}}}}}
       })},select:{imageObjectKey:true}

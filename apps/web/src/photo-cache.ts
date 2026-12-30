@@ -7,7 +7,9 @@ export function photoKey(scope: string, src: string) {
   return "/_rom_photo/" + encodeURIComponent(scope) + "/" + encodeURIComponent(url.host + url.pathname);
 }
 
+const brandPath = /^\/api\/v1\/display\/brand\/[a-f0-9-]{36}\/[a-f0-9]{64}$/i;
 export function workspacePhoto(scope: string, src: string) {
+  if (scope && brandPath.test(src)) return photoKey("workspace:" + scope,src);
   if (!scope || !/^https?:\/\//i.test(src)) return;
   try {
     if (/\/items\/[a-f0-9-]{36}\/(?:webp-v[12]|upload-v1)\//i.test(new URL(src).pathname))
@@ -66,6 +68,10 @@ export async function indexExisting(keys: string[]) {
 export async function evictPhoto(key: string) {
   const cache = await caches.open(photoCache);
   await cache.delete(key, {ignoreVary:true});
+  const id=photoIdentity(key);
+  if (id!==key) await db.transaction("rw",latest,async()=>{
+    if(await latest.get(id)===key) await latest.delete(id);
+  }).catch(()=>undefined);
 }
 
 async function remember(key: string) {
@@ -74,7 +80,7 @@ async function remember(key: string) {
   const old = await latest.get(id);
   if (old === key) return;
   await latest.put(key,id);
-  // Branch snapshots retire old renditions as a group. Other roles load on demand.
+  // Branch snapshots retire old renditions as a group.
   if (key.startsWith("/_rom_photo/workspace%3A") && old && photoIdentity(old) === id)
     await evictPhoto(old);
 }
@@ -112,7 +118,9 @@ async function thumbnail(key:string, blob:Blob) {
 async function download(key: string, src: string, signal: AbortSignal): Promise<Result> {
   signal.throwIfAborted();
   if (!navigator.onLine) throw Error("Offline");
-  const options: RequestInit = {credentials:"omit",referrerPolicy:"no-referrer",signal};
+  const options: RequestInit = brandPath.test(src)
+    ? {credentials:"same-origin",cache:"no-store",headers:{"X-ROM-Scope":decodeURIComponent(key.split("/")[2]!).slice("workspace:".length)},signal}
+    : {credentials:"omit",referrerPolicy:"no-referrer",signal};
   let response: Response;
   try { response = await fetch(src,options); }
   catch (error) {
@@ -155,13 +163,14 @@ async function download(key: string, src: string, signal: AbortSignal): Promise<
       if (fallback && navigator.onLine && !signal.aborted) return {key,direct:fallback};
       throw error;
     }
-    response = new Response(blob,{headers:{"Content-Type":blob.type}});
+    response = new Response(blob,{headers:{"Content-Type":blob.type,"X-ROM-Size":String(blob.size)}});
   }
   signal.throwIfAborted();
   try {
     const cache = await caches.open(photoCache);
     signal.throwIfAborted();
     await cache.put(key,response);
+    if (signal.aborted) { await cache.delete(key,{ignoreVary:true}); signal.throwIfAborted(); }
     await remember(key).catch(()=>undefined);
   } catch {
     signal.throwIfAborted();
@@ -174,6 +183,7 @@ type Job = {
   controller: AbortController; consumers: Set<AbortSignal>;
   run: () => void; cancel: () => void; promise: Promise<Result>;
 };
+const foreground = new Set<string>();
 const waiting = new Map<string,Job>();
 const jobs = new Map<string,Job>();
 let running = 0;
@@ -188,7 +198,8 @@ export function prioritizePhotos(...groups: Candidate[][]) {
 
 function drain() {
   while (running < 4 && waiting.size) {
-    const key = priority.find(k=>waiting.has(k)) ?? waiting.keys().next().value!;
+    const key = foreground.values().next().value ?? priority.find(k=>waiting.has(k)) ?? waiting.keys().next().value!;
+    foreground.delete(key);
     const job = waiting.get(key)!;
     waiting.delete(key);
     running++;
@@ -198,7 +209,7 @@ function drain() {
 
 // Visible components and the offline preloader share both the request and its
 // concurrency budget. A navigation only cancels work with no remaining consumer.
-export function requestPhoto(key:string, src:string, signal:AbortSignal): Promise<Result> {
+export function requestPhoto(key:string, src:string, signal:AbortSignal, visible=false): Promise<Result> {
   if (signal.aborted) return Promise.reject(signal.reason);
   let job = jobs.get(key);
   if (!job) {
@@ -223,12 +234,14 @@ export function requestPhoto(key:string, src:string, signal:AbortSignal): Promis
     waiting.set(key,job);
     queueMicrotask(drain);
   }
+  if (visible && waiting.has(key)) foreground.add(key);
   job.consumers.add(signal);
   const leave = () => {
     job.consumers.delete(signal);
     if (job.consumers.size || jobs.get(key) !== job) return;
     jobs.delete(key);
     job.controller.abort();
+    foreground.delete(key);
     if (waiting.delete(key)) job.cancel();
   };
   signal.addEventListener("abort",leave,{once:true});

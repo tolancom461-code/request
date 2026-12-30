@@ -35,10 +35,13 @@ export const Permissions = (...permissions: string[]) => SetMetadata(REQUIRED_PE
 const metadata = <T>(key: string, context: ExecutionContext): T | undefined =>
   Reflect.getMetadata(key, context.getHandler()) ?? Reflect.getMetadata(key, context.getClass());
 
+export const excludedChefBranches = ["GRO12","JAN4"];
+
 type AccessRow = Pick<UserAccess, "id" | "username" | "email"> & {
   roleCode: string | null;
   permissionCode: string | null;
   branchId: string | null;
+  branchCode: string | null;
 };
 
 @Injectable()
@@ -57,7 +60,7 @@ export class AccessService {
 
     // Keep the scope rows separate from the grants to avoid multiplying roles by branches.
     const rows = await this.prisma.$queryRaw<AccessRow[]>`
-      SELECT u.id, u.username, u.email, r.code AS roleCode, p.code AS permissionCode, NULL AS branchId
+      SELECT u.id, u.username, u.email, r.code AS roleCode, p.code AS permissionCode, NULL AS branchId, NULL AS branchCode
       FROM users u
       LEFT JOIN user_roles ur ON ur.user_id = u.id
       LEFT JOIN roles r ON r.id = ur.role_id
@@ -65,9 +68,10 @@ export class AccessService {
       LEFT JOIN permissions p ON p.id = rp.permission_id
       WHERE u.id = ${userId} AND u.status = 'active' AND u.deleted_at IS NULL
       UNION ALL
-      SELECT u.id, u.username, u.email, NULL, NULL, s.branch_id
+      SELECT u.id, u.username, u.email, NULL, NULL, s.branch_id, b.code
       FROM users u
       JOIN user_branch_scopes s ON s.user_id = u.id
+      JOIN branches b ON b.id = s.branch_id
       WHERE u.id = ${userId} AND u.status = 'active' AND u.deleted_at IS NULL`;
     const user = rows[0];
     if (!user) throw new UnauthorizedException("Authentication is required.");
@@ -78,6 +82,10 @@ export class AccessService {
       if (row.roleCode) roles.add(row.roleCode);
       if (row.permissionCode) permissions.add(row.permissionCode);
       if (row.branchId) branchIds.add(row.branchId);
+    }
+    if (roles.has("branch_manager") && !roles.has("system_admin")) {
+      for (const row of rows) if (row.branchId && row.branchCode && excludedChefBranches.includes(row.branchCode.toUpperCase()))
+        branchIds.delete(row.branchId);
     }
     // An assistant account stays photo-only even if legacy grants are accidentally combined.
     if (roles.has("restaurant_assistant")) {

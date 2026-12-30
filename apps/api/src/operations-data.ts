@@ -1,3 +1,4 @@
+import { logoPath } from "./photo-manifest.js";
 import { Prisma } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient;
@@ -19,11 +20,13 @@ export async function inboxBranches(tx: Tx, orders: Omit<Header, "branch">[]) {
   const ids = [...new Set(orders.map(r => r.branchId))];
   const rows = await tx.$queryRaw<(Header["branch"] & { settingsId: string | null; logo: string | null })[]>`
     SELECT b.id, b.code, b.name_ar AS nameAr, b.name_en AS nameEn, b.name_ur AS nameUr,
-           s.branch_id AS settingsId, s.logo_data_url AS logo
+           s.branch_id AS settingsId,
+           CASE WHEN s.logo_data_url LIKE 'data:image/webp;%' THEN SHA2(s.logo_data_url,256)
+                ELSE s.logo_data_url END AS logo
     FROM branches b LEFT JOIN branch_pos_settings s ON s.branch_id = b.id
     WHERE b.id IN (${Prisma.join(ids)})`;
   const branches = new Map(rows.map(({ settingsId, logo, ...branch }) => {
-    if (settingsId) logos[settingsId] = logo;
+    if (settingsId) logos[settingsId] = logo && /^[a-f0-9]{64}$/.test(logo) ? logoPath(settingsId,logo) : logo;
     return [branch.id, branch] as const;
   }));
   const headers = orders.map(order => {

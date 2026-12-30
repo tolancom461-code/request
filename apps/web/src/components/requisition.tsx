@@ -44,11 +44,11 @@ function localized(value: { nameAr: string; nameEn: string; nameUr?: string | nu
   return language.startsWith("ur") ? value.nameUr || value.nameEn || value.nameAr : language.startsWith("en") ? value.nameEn || value.nameAr : value.nameAr;
 }
 
-type PageProps = { cached?: boolean; actor?: string; online: boolean; sidebarTarget?: HTMLElement | null; branchMode?: boolean; expectedBranch?: string };
+type PageProps = { cached?: boolean; actor?: string; online: boolean; sidebarTarget?: HTMLElement | null; branchMode?: boolean; expectedBranch?: string; workspaceScope?: string };
 
 export function RequisitionPage(props: PageProps) {
   const { t } = useTranslation();
-  const local = useBranchWorkspace(props.branchMode ? props.actor : undefined, props.online, props.expectedBranch);
+  const local = useBranchWorkspace(props.branchMode ? props.actor : undefined, props.online, props.expectedBranch, props.workspaceScope);
   if (!props.branchMode) return <CatalogWorkspace {...props} />;
   if (!local.workspace) return local.failed
     ? <Alert severity="warning" action={<Button onClick={local.refresh}>{t("retry")}</Button>}>{t("catalogNotReady")}</Alert>

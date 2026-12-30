@@ -338,6 +338,7 @@ export class AssignmentService {
         version: true,
         quantity: true,
         lineKey: true,
+        requestItem: {select:{itemIdSnapshot:true}},
         events: { where: { conflict: false }, orderBy: { assignmentVersion: "desc" }, take: 1 },
         sheet: { select: { runId: true, supplierId: true, number: true, snapshot: true } },
       },
@@ -352,6 +353,7 @@ export class AssignmentService {
       if (!f.success) throw conflict();
       return {
         id: r.id,
+        itemId: r.requestItem.itemIdSnapshot,
         version: r.version,
         runId: r.sheet.runId,
         supplierId: r.sheet.supplierId,

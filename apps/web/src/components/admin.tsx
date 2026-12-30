@@ -213,9 +213,11 @@ function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | nul
   const [roles, setRoles] = useState<Role[]>(() => user?.roles.map(entry => entry.role) ?? []);
   const [branches, setBranches] = useState<BranchOption[]>(() => user?.branchScopes.map(entry => entry.branch) ?? []);
   const roleIds = roles.map(role => role.id);
+  const excluded = (branch:BranchOption) => roles.some(r=>r.code==="branch_manager") && !roles.some(r=>r.code==="system_admin")
+    && ["GRO12","JAN4"].includes(branch.code.toUpperCase());
   const branchIds = branches.map(branch => branch.id);
   const assistant = roles.some(role => role.code === "restaurant_assistant");
-  const missingBranch = (!user || status === "active") && (assistant || roles.some(role => role.code === "branch_employee"))
+  const missingBranch = branches.some(excluded) || (!user || status === "active") && (assistant || roles.some(role => role.code === "branch_employee"))
     && !roles.some(role => role.code === "system_admin") && !branches.some(branch => branch.status === "active");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -240,10 +242,10 @@ function UserDialog({ user, online, onClose, onSaved }: { user: UserDetail | nul
       loading={roleList.loading} value={roles} onChange={(_, next) => setRoles(next)} disabled={busy || !online}
       isOptionEqualToValue={(a,b) => a.id === b.id} getOptionLabel={role => role.name + " (" + role.code + ")"}
       renderInput={params => <TextField {...params} label={t("roles")} error={!!roleList.error} helperText={roleList.error?.message} />} />
-    <Autocomplete multiple disableCloseOnSelect openOnFocus {...branchList.props} options={branchList.rows} getOptionDisabled={branch => branch.status !== "active"}
+    <Autocomplete multiple disableCloseOnSelect openOnFocus {...branchList.props} options={branchList.rows} getOptionDisabled={branch => branch.status !== "active" || (excluded(branch) && !branchIds.includes(branch.id))}
       loading={branchList.loading} value={branches} onChange={(_, next) => setBranches(next)} disabled={busy || !online}
       isOptionEqualToValue={(a,b) => a.id === b.id} getOptionLabel={branch => branch.code + " · " + branchName(branch, i18n.language)}
-      renderInput={params => <TextField {...params} label={t("branchScopes")} error={missingBranch || !!branchList.error} helperText={assistant ? t("photoScope") : missingBranch ? t("employeeBranchRequired") : branchList.error?.message} />} />
+      renderInput={params => <TextField {...params} label={t("branchScopes")} error={missingBranch || !!branchList.error} helperText={branches.some(excluded) ? t("chefBranchConflict") : assistant ? t("photoScope") : missingBranch ? t("employeeBranchRequired") : branchList.error?.message} />} />
   </Box></DialogContent><DialogActions><Button disabled={busy} onClick={onClose}>{t("cancel")}</Button><BusyButton busy={busy} disabled={!online || roleIds.length === 0 || missingBranch} type="submit" variant="contained">{t("save")}</BusyButton></DialogActions></Box></Dialog>;
 }
 

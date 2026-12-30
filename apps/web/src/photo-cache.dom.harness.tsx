@@ -1,3 +1,6 @@
+import {inventory,manifestRows,storedBytes,syncLibrary} from "./photo-library";
+import {PhotoStorage} from "./photo-storage";
+import i18n from "./i18n";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { cachePhotos, photoKey } from "./branch-cache";
@@ -146,4 +149,102 @@ it("does not treat an opaque delivery failure as permission to download an origi
   await expect(requestPhoto(next.localImage,next.imageUrl,new AbortController().signal)).rejects.toThrow("Unverified opaque");
   expect(fetcher.mock.calls.map(([url])=>url)).toEqual([next.imageUrl,next.imageUrl]);
   expect(photos.size).toBe(0);
+});
+it("syncs changes only, restores a lost copy, and leaves no signed URLs or removed products",async()=>{
+  const scope=crypto.randomUUID(), actor=crypto.randomUUID(), a=crypto.randomUUID(), b=crypto.randomUUID();
+  const signal=new AbortController().signal;
+  const first=item(scope,a,"1"), second=item(scope,b,"1"), next=item(scope,a,"2");
+  let listing:object={scope,version:"one",urls:[first.imageUrl,first.imageUrl,second.imageUrl]};
+  const fetcher=vi.fn(async (url:string,_init?:RequestInit)=>url==="/api/v1/display/photos"?Response.json(listing):photo());
+  vi.stubGlobal("fetch",fetcher);
+  const run=()=>syncLibrary(actor,scope,signal,()=>{});
+  expect(await run()).toEqual({full:false,missing:0});
+  expect(photos.size).toBe(2);
+  const cached=await inventory.get(scope);
+  expect(JSON.stringify(cached)).not.toContain("Signature");
+  expect(await storedBytes(cached!.keys,signal)).toEqual({bytes:10,unknown:false});
+  listing={scope,version:"one",unchanged:true};
+  await run();
+  expect(fetcher.mock.calls.at(-1)?.[1]?.headers).toMatchObject({"X-ROM-Photos":"one"});
+  expect(fetcher.mock.calls).toHaveLength(4);
+  photos.delete(cached!.keys[0]!);
+  listing={scope,version:"one",urls:[first.imageUrl,second.imageUrl]};
+  await run();
+  expect(fetcher.mock.calls.at(-2)?.[1]?.headers).not.toHaveProperty("X-ROM-Photos");
+  expect(fetcher.mock.calls.at(-1)?.[0]).toBe(first.imageUrl);
+  listing={scope,version:"two",urls:[next.imageUrl]};
+  await run();
+  expect(fetcher.mock.calls.filter(([url])=>url.startsWith("https:")).map(([url])=>url))
+    .toEqual([first.imageUrl,second.imageUrl,first.imageUrl,next.imageUrl]);
+  expect([...photos.keys()]).toEqual([workspacePhoto(scope,next.imageUrl)]);
+});
+it("retires previous grants for the actor, preserves another account and rejects wrong scopes and documents",async()=>{
+  const actor=crypto.randomUUID(),scope=crypto.randomUUID(),other=crypto.randomUUID();
+  const url=item(scope,crypto.randomUUID(),"a").imageUrl;
+  const run=(user:string,s:string)=>{
+    vi.stubGlobal("fetch",vi.fn(async (u:string)=>u.startsWith("/api/")?Response.json({scope:s,version:"v",urls:[url]}):photo()));
+    return syncLibrary(user,s,new AbortController().signal,()=>{});
+  };
+  await run(actor,scope);
+  await run(other,other);
+  expect(photos.size).toBe(2);
+  await run(actor,"narrowed");
+  expect(photos.has(workspacePhoto(scope,url)!)).toBe(false);
+  expect(await inventory.get(scope)).toBeUndefined();
+  expect(photos.has(workspacePhoto(other,url)!)).toBe(true);
+  expect(()=>manifestRows(scope,{scope:other,version:"v",urls:[url]})).toThrow();
+  expect(()=>manifestRows(scope,{scope,version:"v",urls:[url.replace("/items/","/invoices/")]})).toThrow();
+});
+it("shows saved and remaining counts offline without a network request",async()=>{
+  await i18n.changeLanguage("ar");
+  const scope=crypto.randomUUID(),actor=crypto.randomUUID();
+  const keys=["a","b"].map(v=>workspacePhoto(scope,item(scope,crypto.randomUUID(),v).imageUrl)!);
+  await inventory.put({scope,actor,version:"one",keys});
+  photos.set(keys[0]!,photo());
+  const fetcher=vi.fn();
+  vi.stubGlobal("fetch",fetcher);
+  const view=render(<PhotoStorage scope={scope} actor={actor} online={false} open close={()=>{}}/>);
+  await waitFor(()=>expect(view.getByText("الصور المصرح بها").parentElement?.textContent).toContain("2"));
+  expect(view.getByText("المتبقية").parentElement?.textContent).toContain("1");
+  expect(view.getByText("مزامنة الصور الآن").closest("button")?.disabled).toBe(true);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+it("does not reuse a cached logo for a different grant or send credentials to image storage",async()=>{
+  const scope="workspace:manager";
+  const src="/api/v1/display/brand/"+crypto.randomUUID()+"/"+"a".repeat(64);
+  const fetcher=vi.fn(async()=>photo());
+  vi.stubGlobal("fetch",fetcher);
+  const signal=new AbortController().signal;
+  await requestPhoto(photoKey(scope,src),src,signal);
+  expect(fetcher).toHaveBeenCalledWith(src,expect.objectContaining({credentials:"same-origin",headers:{"X-ROM-Scope":"manager"}}));
+  expect(await savedPhoto(photoKey("workspace:other",src))).toBeUndefined();
+  const url=item(scope,crypto.randomUUID(),"1").imageUrl;
+  await requestPhoto(photoKey(scope,url),url,signal);
+  expect(fetcher).toHaveBeenLastCalledWith(url,expect.objectContaining({credentials:"omit"}));
+});
+it("removes revoked photos even when an unrelated replacement fails and never downloads the invoice",async()=>{
+  const actor=crypto.randomUUID(),scope=crypto.randomUUID();
+  const remote=item(scope,crypto.randomUUID(),"a"), id=crypto.randomUUID();
+  const old=item(scope,id,"1"), next=item(scope,id,"2");
+  const signal=new AbortController().signal;
+  let listing={scope,version:"v1",urls:[remote.imageUrl,old.imageUrl]};
+  vi.stubGlobal("fetch",vi.fn(async (url:string)=>url.startsWith("/api/")?Response.json(listing):
+    url===next.imageUrl?new Response(null,{status:503}):photo()));
+  await syncLibrary(actor,scope,signal,()=>{});
+  listing={scope,version:"v2",urls:[next.imageUrl]};
+  expect((await syncLibrary(actor,scope,signal,()=>{})).missing).toBe(1);
+  expect(photos.has(workspacePhoto(scope,remote.imageUrl)!)).toBe(false);
+  expect((await savedPhoto(workspacePhoto(scope,next.imageUrl)!))?.key).toBe(workspacePhoto(scope,old.imageUrl));
+});
+it("permits an immediate manual sync from the account dialog while preserving the branch catalog path",async()=>{
+  const actor=crypto.randomUUID(),branch=crypto.randomUUID(),scope=actor+":"+branch;
+  const reload=vi.fn();
+  window.addEventListener("catalog-changed",reload);
+  const fetcher=vi.fn();
+  vi.stubGlobal("fetch",fetcher);
+  const view=render(<PhotoStorage scope={scope} actor={actor} branch={branch} online open close={()=>{}}/>);
+  view.getByText("مزامنة الصور الآن").click();
+  expect(reload).toHaveBeenCalledTimes(1);
+  window.removeEventListener("catalog-changed",reload);
+  expect(fetcher).not.toHaveBeenCalled();
 });

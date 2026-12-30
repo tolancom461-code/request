@@ -1,5 +1,5 @@
 # PWA Cache Policy
 
-The client is **Online-First**. Workbox precaches only versioned static build artifacts and uses prompt-style safe update behavior. Application business requests remain network-only and are neither cached for replay nor placed into a Background Sync queue. The web shell exposes offline and reconnection foundation state; it does not queue request, approval, warehouse, or inventory mutations.
+Workbox precaches the application shell and static build assets. It uses prompt-style updates and does not cache arbitrary API responses. The application manages [scoped offline pages and supported writes](offline-workspaces-ar.md) separately.
 
-The PWA manifest, service worker, and update configuration are validated by `tests/pwa-i18n.test.ts`. Temporary technical icons are retained only for Phase 2A and do not represent final identity.
+[Photo storage](../apps/web/src/photo-library.ts) uses Cache Storage for image copies and IndexedDB for scoped inventories. The service worker serves synthetic local image paths. The client checks the local copy before fetching missing versions. Financial attachments are excluded. See the [role policy](ACCESS_AR.md) and [photo tests](../apps/web/src/photo-cache.dom.harness.tsx).

@@ -80,7 +80,7 @@ export function App() {
       const cached = unreachable && branchAccess();
       if (cached) {
         // A local workspace never inherits any additional privileges.
-        setUser({ id: cached.actor, username: cached.username, email: null, offlineBoot: true, posBranchId: cached.branchId,
+        setUser({ id: cached.actor, username: cached.username, email: null, offlineBoot: true, posBranchId: cached.branchId, workspaceScope: cached.workspaceScope,
           permissions: ["branch.read", "request.submit"], roles: ["branch_employee"] });
         setState("authenticated");
         return;
@@ -114,13 +114,17 @@ export function App() {
   useLayoutEffect(() => {
     if (state !== "authenticated") return;
     let pending: AbortController | null = null;
+    const resumingBranch = !!(user?.offlineBoot && user.posBranchId);
+    let retry: number | undefined;
     const refreshAccess = async (event?: Event) => {
       if (event?.type === PAGE_PERMISSION_DENIED_EVENT) clearPages();
       if (pending) return;
+      window.clearTimeout(retry);
       const controller = new AbortController();
       pending = controller;
       try {
-        const response = await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin", signal: controller.signal });
+        const response = await fetch("/api/v1/auth/me", { cache: "no-store", credentials: "same-origin",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
         if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
           const error = await response.json().catch(() => null);
@@ -129,24 +133,35 @@ export function App() {
           const { user: updatedUser } = await response.json() as { user: SessionUser | null };
           if (!controller.signal.aborted) {
             if (!updatedUser || updatedUser.id !== user?.id) return endSession();
-            if (updatedUser.workspaceScope !== user.workspaceScope) return endSession();
+            if (resumingBranch && (updatedUser.posBranchId !== user.posBranchId ||
+              updatedUser.roles?.length !== 1 || updatedUser.roles[0] !== "branch_employee" ||
+              !updatedUser.permissions?.includes("branch.read") || !updatedUser.permissions.includes("request.submit") ||
+              !updatedUser.workspaceScope)) return endSession();
+            // Older POS snapshots lack the scope hash. Accept it once, only for
+            // the same server-confirmed employee and branch. All later checks are strict.
+            const legacyBranch = resumingBranch && user.workspaceScope === undefined;
+            if (!legacyBranch && updatedUser.workspaceScope !== user.workspaceScope) return endSession();
             setUser(updatedUser);
           }
-        }
+        } else if (resumingBranch) throw new Error("Session unavailable");
       } catch {
-        // The page continues to show its own error if the refresh fails.
+        if (resumingBranch && !controller.signal.aborted && navigator.onLine)
+          retry = window.setTimeout(refreshAccess, 5000);
       } finally {
         pending = null;
       }
     };
     window.addEventListener(PAGE_PERMISSION_DENIED_EVENT, refreshAccess);
     const stopWatching = watchSession(refreshAccess);
+    // A failed startup request may leave navigator.onLine true without an online event.
+    if (resumingBranch && navigator.onLine) retry = window.setTimeout(refreshAccess, 5000);
     return () => {
+      window.clearTimeout(retry);
       stopWatching();
       window.removeEventListener(PAGE_PERMISSION_DENIED_EVENT, refreshAccess);
       pending?.abort();
     };
-  }, [state, user?.id]);
+  }, [state, user?.id, user?.offlineBoot, user?.posBranchId, user?.workspaceScope]);
 
   const submitLogin = async (username: string, password: string) => {
     stopBackground();
@@ -210,7 +225,7 @@ export function App() {
 
   if (state === "checking") return <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}><Box sx={{ maxWidth: 520, width: "100%" }}><LoadingState message={t("loadingDescription")} title={t("loadingTitle")} /></Box></Box>;
   if (state === "anonymous") return <Suspense fallback={<PageProgress />}><LoginScreen busy={submitting} error={loginError ? t(loginError) : null} onSubmit={submitLogin} /></Suspense>;
-  if (state === "authenticated" && user) return <Suspense fallback={<PageProgress />}><ApplicationShell key={user.workspaceScope ?? user.id} onLogout={logout} user={user} /></Suspense>;
+  if (state === "authenticated" && user) return <Suspense fallback={<PageProgress />}><ApplicationShell key={user.posBranchId ? user.id : user.workspaceScope ?? user.id} onLogout={logout} user={user} /></Suspense>;
   const failedLogout = state === "logoutFailed";
   return (
     <Box component="main" sx={{ alignItems: "center", display: "flex", justifyContent: "center", minHeight: "calc(100vh - var(--install-height, 0px))", p: 2 }}>

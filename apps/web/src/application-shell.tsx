@@ -1,3 +1,4 @@
+import { PhotoStorage } from "./photo-storage";
 import { watchBackground } from "./background-client";
 import { CartSignOutDialog } from "./cart-sign-out";
 import { pendingCartState } from "./cart-storage";
@@ -107,6 +108,7 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
   const [branchSlot, setBranchSlot] = useState<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [languageAnchor, setLanguageAnchor] = useState<HTMLElement | null>(null);
+  const [storageOpen, showStorage] = useState(false);
   const [backupOpen, showBackup] = useState(false);
   const [confirmSignOut, askSignOut] = useState(false);
   const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null);
@@ -128,7 +130,7 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
   const sidebarTools = branchOnly && !compact;
   const drawerWidth = sidebarTools ? 228 : 292;
   const title = t(activeRoute?.key ?? "workspace");
-  const serviceOnline = online && apiState !== "unavailable";
+  const serviceOnline = online && apiState !== "unavailable" && !(dedicated && user.offlineBoot);
   const workspace = useWorkspaceSync(user, dedicated, serviceOnline);
   const available = workspace.live || workspace.enabled;
   const backupScope = dedicated ? "pos:" + user.id + ":" + user.posBranchId : user.workspaceScope;
@@ -291,8 +293,12 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
         </Box>
       </PageContainer>
       </Box>
+      {backupScope && <PhotoStorage key={backupScope} actor={user.id} branch={dedicated?user.posBranchId:undefined}
+        scope={dedicated?user.id+":"+user.posBranchId:user.workspaceScope!} online={workspace.live}
+        open={storageOpen} close={()=>showStorage(false)} />}
       <LanguageMenu anchor={languageAnchor} onClose={() => setLanguageAnchor(null)} />
       <Menu anchorEl={accountAnchor} open={Boolean(accountAnchor)} onClose={() => setAccountAnchor(null)}><MenuItem disabled>{user.email}</MenuItem>
+        {backupScope && <MenuItem onClick={()=>{setAccountAnchor(null);showStorage(true);}}>{t("localStorageTitle")}</MenuItem>}
         {backupScope && <MenuItem onClick={() => { setAccountAnchor(null); showBackup(true); }}>{t("backupTitle")}</MenuItem>}
         <MenuItem onClick={requestSignOut}><ListItemIcon><LogoutOutlinedIcon fontSize="small" /></ListItemIcon>{t("signOut")}</MenuItem></Menu>
       {confirmSignOut && <CartSignOutDialog actor={user.id} online={serviceOnline}
@@ -309,7 +315,7 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
       case "tasks": return <PurchasingPage {...ops} work={workspace.rows} key={ops.scope + path} />;
       case "invoices": return <InvoicePage key={ops.scope + path} live={ops.live} />;
       case "inspect": return <InspectionPage {...ops} key={ops.scope} />;
-      case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;
+      case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} workspaceScope={user.workspaceScope} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;
       case "chef": return <ChefPage key={ops.scope + path} live={workspace.live} section={path.split("/")[2]} />;
       case "manager": return path === "#/manager/requisitions" ? <InboxPage {...ops} key={ops.scope} /> : <ManagerApprovalPage key={path} pendingRequest={pendingRequest} refresh={workspace.revision} online={available} onNavigate={navigate} path={path} permissions={permissions} />;
       case "warehouse": return <WarehousePage {...ops} key={ops.scope + path} detail={path.split("/")[3]} />;

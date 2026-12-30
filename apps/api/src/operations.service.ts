@@ -9,6 +9,7 @@ import { PurchaseService } from "./purchase.service.js";
 import { writeQuantities } from "./quantity-summaries.js";
 import { measuredTransaction, timed } from "./operation-timing.js";
 import { activeItemUnits, inboxBranches, orderFields, orderHeader, withLines, type OrderRow as Row } from "./operations-data.js";
+import { posKey } from "./item-images.js";
 import { StorageService } from "./storage.service.js";
 import {
   assign,
@@ -67,7 +68,7 @@ export class OperationsService {
         [...items].map(async ([id, item]) => {
           const { imageObjectKey, defaultSupplierId, barcode: _barcode, ...labels } = item;
           const image = imageObjectKey
-            ? await this.storage.signedItemImageUrl(imageObjectKey).catch(() => null)
+            ? await this.storage.signedItemImageUrl(posKey(imageObjectKey)).catch(() => null)
             : null;
           return [
             id,

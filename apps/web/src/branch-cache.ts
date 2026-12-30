@@ -1,4 +1,4 @@
-import { indexExisting, photoCache, requestPhoto, retryAfter } from "./photo-cache";
+import { evictPhoto, indexExisting, photoIdentity, photoCache, requestPhoto, retryAfter } from "./photo-cache";
 export { photoCache, photoKey } from "./photo-cache";
 import { catalog as catalogs, draftKey, drafts, localCatalog } from "./offline-db";
 import type { Branch, CatalogItem, RequestDetail } from "./components/cart-sync";
@@ -9,7 +9,7 @@ export type Snapshot = {
   branch: Branch; pos: BranchPos; items: CatalogItem[]; popular: string[];
   draft: RequestDetail | null;
 };
-export type BranchSession = { actor: string; username: string; branchId: string; expires: number };
+export type BranchSession = { actor: string; username: string; branchId: string; expires: number; workspaceScope?: string };
 export const ACCESS_KEY = "rom.branch.access.v1";
 const hours = Number(import.meta.env.VITE_BRANCH_OFFLINE_HOURS);
 export const offlineWindow = (hours > 0 && hours <= 24 ? hours : 24) * 3600000;
@@ -76,7 +76,7 @@ export async function usableBaseline(snapshot?: Snapshot) {
 }
 
 export async function cachePhotos(scope: string, items: Photo[], signal: AbortSignal,
-  progress?: (done: number, total: number) => void, storageFull?:()=>void) {
+  progress?: (done: number, total: number) => void, storageFull?:()=>void, prune=true) {
   const prefix = "/_rom_photo/" + encodeURIComponent(scope) + "/";
   if (!("caches" in window) && !items.some(item => item.imageAvailable)) return 0;
   const photos = items.filter(item => item.localImage?.startsWith(prefix));
@@ -103,23 +103,24 @@ export async function cachePhotos(scope: string, items: Photo[], signal: AbortSi
   }));
   if (signal.aborted) return;
   const missing = await missingPhotos(items);
-  if (missing) return missing;
-  // Retire old keys only once every replacement is present.
+  if (!prune) return missing;
+  // A missing replacement protects only its own last good copy, never revoked items.
+  const awaiting = new Set(photos.filter(p=>!paths.has(p.localImage!) && missing).map(p=>photoIdentity(p.localImage!)));
   for (const req of stored) {
     if (signal.aborted) return;
     const path = new URL(req.url).pathname;
-    if (path.startsWith(prefix) && !keys.has(path)) await cache.delete(req, {ignoreVary:true});
+    if (path.startsWith(prefix) && !keys.has(path) && !awaiting.has(photoIdentity(path))) await evictPhoto(path);
   }
-  return 0;
+  return missing;
 }
 
 // Schedule subsequent rounds independently of catalog refreshes and user actions.
 export function warmPhotos(scope:string, items:Photo[], signal:AbortSignal,
-  progress:(done:number,total:number)=>void, finish?:(missing:number)=>void) {
+  progress:(done:number,total:number)=>void, finish?:(missing:number)=>void, prune=true) {
   let attempt = 0;
   const round = async () => {
     let unavailable = false;
-    const missing = await cachePhotos(scope,items,signal,progress,()=>{unavailable=true;})
+    const missing = await cachePhotos(scope,items,signal,progress,()=>{unavailable=true;},prune)
       .catch(()=>{unavailable=true;return items.filter(i=>i.imageAvailable).length;});
     if (signal.aborted || missing === undefined) return;
     finish?.(missing);

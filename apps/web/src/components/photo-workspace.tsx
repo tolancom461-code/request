@@ -5,7 +5,7 @@ import { Alert, Box, Button, Card, CardActionArea, Dialog, DialogActions, Dialog
 import PhotoCameraOutlined from "@mui/icons-material/PhotoCameraOutlined";
 import { branchName, type BranchNames } from "../branch-name";
 import { warmPhotos } from "../branch-cache";
-import { prioritizePhotos } from "../photo-cache";
+import { prioritizePhotos, workspacePhoto } from "../photo-cache";
 import { normalizeSearch, PageNav, usePage, usePageData } from "../data-pages";
 import { current, Queued, withQueue, type Work } from "../workspace-store";
 import { PosCategories, type PosCategory } from "./pos";
@@ -46,13 +46,13 @@ function BranchPhotos({branch,online,pending}:{branch:string; online:boolean; pe
   const [editing,setEditing] = useState<Item>();
   const [saved,setSaved] = useState(0);
   const mobile = useMediaQuery("(max-width:760px)", {noSsr:true});
-  const scope = "photos:" + current.scope + ":" + branch;
+  const scope = "workspace:" + current.scope;
   const categories = catalog.data?.categories ?? [];
   const items = useMemo(() => {
     const ranks = new Map(catalog.data?.categories.map((c,i)=>[c.id,i]));
     return (catalog.data?.items ?? []).map(item => ({
       ...item, imageAvailable:!!item.imageObjectKey,
-      localImage:item.imageObjectKey ? "/_rom_photo/" + encodeURIComponent(scope) + "/" + encodeURIComponent(item.imageObjectKey) : undefined,
+      localImage:item.imageUrl?.startsWith("/_rom_photo/") ? item.imageUrl : workspacePhoto(current.scope,item.imageUrl ?? ""),
     })).sort((a,b)=>(ranks.get(a.categoryId) ?? ranks.size) - (ranks.get(b.categoryId) ?? ranks.size)
       || branchName(a,i18n.language).localeCompare(branchName(b,i18n.language),i18n.language));
   },[catalog.data,scope,i18n.language]);
@@ -60,7 +60,7 @@ function BranchPhotos({branch,online,pending}:{branch:string; online:boolean; pe
     if (!catalog.data) return;
     const controller = new AbortController();
     setSaved(0);
-    if (online) warmPhotos(scope,items,controller.signal,setSaved);
+    if (online) warmPhotos(scope,items,controller.signal,setSaved,undefined,false);
     return ()=>controller.abort();
   },[items,scope,catalog.data,online]);
   const selected = categories.some(c=>c.id === category) ? category : "all";

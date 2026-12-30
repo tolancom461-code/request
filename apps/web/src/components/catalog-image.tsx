@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { PHOTO_UPDATE, librarySource } from "../photo-library";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { Box } from "@mui/material";
 import CategoryOutlinedIcon from "@mui/icons-material/CategoryOutlined";
 import { evictPhoto, photoIdentity, requestPhoto, retryAfter, savedPhoto, workspacePhoto, type Result } from "../photo-cache";
 import { current } from "../workspace-store";
 
-type Props = {src:string; local?:string; alt?:string; loading?:"eager"|"lazy"; style?:CSSProperties};
+type Props = {src:string; className?:string; local?:string; alt?:string; loading?:"eager"|"lazy"; style?:CSSProperties};
 const brand = "/al-malqa.webp";
 
 export function ProductPhoto(props:Props) {
   const local = props.local ?? (props.src.startsWith("/_rom_photo/") ? props.src : workspacePhoto(current.scope,props.src));
-  if (!local) return <img alt={props.alt ?? ""} loading={props.loading ?? "lazy"} style={props.style}
+  if (!local) return <img className={props.className} alt={props.alt ?? ""} loading={props.loading ?? "lazy"} style={props.style}
     key={props.src} src={props.src} onError={e=>{
       const img=e.currentTarget;
       if(img.getAttribute("src")!==brand) img.src=brand;
@@ -18,7 +19,7 @@ export function ProductPhoto(props:Props) {
   return <StoredPhoto {...props} local={local} key={photoIdentity(local)} />;
 }
 
-function StoredPhoto({src,local,alt="",loading="lazy",style}:Props & {local:string}) {
+function StoredPhoto({src,local,className,alt="",loading="lazy",style}:Props & {local:string}) {
   const ref = useRef<HTMLImageElement>(null);
   const [visible,show] = useState(loading==="eager" || typeof IntersectionObserver==="undefined");
   const [copy,setCopy] = useState<{url:string;key?:string}>();
@@ -56,7 +57,7 @@ function StoredPhoto({src,local,alt="",loading="lazy",style}:Props & {local:stri
     const update = async () => {
       if (!remote || signal.aborted) return;
       try {
-        const result = await requestPhoto(local,remote,signal);
+        const result = await requestPhoto(local,remote,signal,true);
         display(result);
         if (result.direct && !result.volatile) retryAfter(attempt++,signal,update);
       } catch { retryAfter(attempt++,signal,update); }
@@ -69,7 +70,7 @@ function StoredPhoto({src,local,alt="",loading="lazy",style}:Props & {local:stri
     });
     return ()=>controller.abort();
   },[local,remote,visible,retry]);
-  return <img ref={ref} alt={alt} loading={loading} decoding="async" style={style} src={copy?.url ?? brand}
+  return <img className={className} ref={ref} alt={alt} loading={loading} decoding="async" style={style} src={copy?.url ?? brand}
     onError={()=>{
       if (!copy) return;
       setCopy(undefined);
@@ -77,6 +78,15 @@ function StoredPhoto({src,local,alt="",loading="lazy",style}:Props & {local:stri
         if (retry < 2) refresh(n=>n+1);
       });
     }}/>;
+}
+
+function subscribe(refresh:()=>void) {
+  window.addEventListener(PHOTO_UPDATE,refresh);
+  return ()=>window.removeEventListener(PHOTO_UPDATE,refresh);
+}
+export function LibraryPhoto({id}:{id?:string}) {
+  const src=useSyncExternalStore(subscribe,()=>id ? librarySource(current.scope,id) : undefined);
+  return src ? <ProductPhoto src={src} style={{width:42,height:42,objectFit:"contain",verticalAlign:"middle",marginInlineEnd:8}} /> : null;
 }
 
 export function CatalogImage({ item, alt = "", loading }: {

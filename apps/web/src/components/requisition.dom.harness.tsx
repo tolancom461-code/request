@@ -180,10 +180,11 @@ describe("P-FR-001 rendered Cart Edit harness", () => {
     expect(localPage(catalog, "all", "چاو", "ar", 1, 18).total).toBe(20);
     expect(localPage(catalog, "all", "٧٢٥١٩", "ar", 1, 18).total).toBe(1);
     vi.mocked(fetch).mockResolvedValueOnce(json({ actor: "scope", username: "test", catalog }));
-    const page = (online: boolean) => <I18nextProvider i18n={i18n}><RequisitionPage branchMode actor="scope" online={online}/></I18nextProvider>;
+    const page = (online: boolean) => <I18nextProvider i18n={i18n}><RequisitionPage branchMode actor="scope" workspaceScope={"a".repeat(64)} online={online}/></I18nextProvider>;
     const {rerender} = render(page(true));
     const user = userEvent.setup();
     await screen.findByText("Rice 19");
+    await waitFor(()=>expect(branchAccess()?.workspaceScope).toBe("a".repeat(64)));
     rerender(page(false));
     await user.click(within(document.querySelector<HTMLElement>(".pos-filters")!).getByRole("button", { name: /Ingredients.*1/ }));
     expect(screen.queryByText("Rice 2")).toBeNull();

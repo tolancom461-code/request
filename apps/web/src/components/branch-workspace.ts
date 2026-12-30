@@ -1,3 +1,4 @@
+import { posProgressEvent } from "../photo-library";
 import { renewBackground } from "../background-client";
 import { useEffect, useState } from "react";
 import { ACCESS_KEY, branchAccess, warmPhotos, missingPhotos, forgetAccess, offlineWindow, photoKey, readSnapshot,
@@ -9,7 +10,7 @@ import type { CatalogPage } from "./cart-sync";
 type Workspace = { delta?: CatalogDelta; actor: string; catalog: Snapshot | null; username: string };
 type Loaded = { data: Workspace; verified: boolean; expires: number };
 
-export function useBranchWorkspace(actor: string | undefined, online: boolean, expectedBranch?: string) {
+export function useBranchWorkspace(actor: string | undefined, online: boolean, expectedBranch?: string, workspaceScope?: string) {
   const [loaded, setLoaded] = useState<Loaded>();
   const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -96,23 +97,28 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
         try {
           await saveSnapshot(actor, catalog);
           if (signal.aborted) return;
-          localStorage.setItem(ACCESS_KEY, JSON.stringify({ actor, username: data.username, branchId: scope, expires }));
+          localStorage.setItem(ACCESS_KEY, JSON.stringify({ actor, username: data.username, branchId: scope, expires, workspaceScope }));
         } catch {
-          if (!signal.aborted) { forgetAccess(); setWarning("cacheStorage"); }
+          if (!signal.aborted) { forgetAccess(); setWarning("cacheStorage"); posProgressEvent(key,0,total,false,true); }
           return;
         }
         photos?.abort();
         photos = new AbortController();
         const download = photos.signal;
         warmPhotos(key, catalog.items, download, (done, count) => {
-          if (!download.aborted && (done % 5 === 0 || done === count)) setPhotoProgress({done,total:count});
+          if (!download.aborted && (done % 5 === 0 || done === count)) {
+            setPhotoProgress({done,total:count});
+            posProgressEvent(key,done,count,true);
+          }
         }, missing => {
+          posProgressEvent(key,total-missing,total,false);
           if (!total) return;
           setPhotoProgress({done: total - missing, total});
           setWarning(missing ? "cachePhotos" : null);
         });
       } catch {
         if (signal.aborted) return;
+        if (scope) posProgressEvent(scopeKey(actor,scope),0,0,false,true);
         setLoaded(old => old && { ...old, verified: false });
         setFailed(true);
         timer = window.setTimeout(refresh, 5000);
@@ -128,7 +134,7 @@ export function useBranchWorkspace(actor: string | undefined, online: boolean, e
       void restore().catch(() => undefined).finally(() => { if (!signal.aborted) setFailed(true); });
     }
     return () => { controller.abort(); photos?.abort(); window.clearTimeout(timer); };
-  }, [actor, online, retry, expectedBranch]);
+  }, [actor, online, retry, expectedBranch, workspaceScope]);
 
   useEffect(() => {
     if (!actor || !active?.data.catalog) return;

@@ -1,4 +1,5 @@
 import { BadRequestException } from "@nestjs/common";
+import { excludedChefBranches } from "./security.js";
 import { Prisma } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient;
@@ -10,6 +11,19 @@ export const requestableItem = {
   defaultSupplier: { status: "active", deletedAt: null },
   itemUnits: { some: { status: "active" } },
 } satisfies Prisma.ItemWhereInput;
+
+// An old disabled link cannot make a grocery/Janor-only product visible again.
+// Preserve reactivation elsewhere and first assignment of new master cards.
+export function chefItems(user: {id:string; roles:string[]; branchIds:string[]}): Prisma.ItemWhereInput {
+  if (user.roles.includes("system_admin")) return {};
+  if (!user.branchIds.length) return {id:{in:[]}};
+  const own:Prisma.BranchItemWhereInput={branchId:{in:user.branchIds},branch:{status:"active",scopes:{some:{userId:user.id}}}};
+  return { OR: [
+    {branchItems:{none:{}}},
+    {branchItems:{some:{...own,status:"active",deletedAt:null}}},
+    {branchItems:{some:own,none:{status:"active",deletedAt:null,branch:{code:{in:excludedChefBranches}}}}},
+  ] };
+}
 
 export function visibleLinks(branchId: string): Prisma.BranchItemWhereInput {
   return { branchId, status: "active", deletedAt: null, branch: { status: "active" } };

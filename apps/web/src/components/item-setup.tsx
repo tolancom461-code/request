@@ -1,6 +1,6 @@
 import "../setup-translations";
 import { current, Queued, withQueue } from "../workspace-store";
-import { ProductPhoto } from "./catalog-image";
+import { LibraryPhoto, ProductPhoto } from "./catalog-image";
 import { encodePhoto, PhotoPicker } from "./photo-picker";
 import { branchName, type BranchNames } from "../branch-name";
 import { useLookup, PAGE_SIZE, PageNav, PageProgress, invalidatePages, usePage, usePageData, useSearchTerm } from "../data-pages";
@@ -838,6 +838,7 @@ function ItemEditor({
               <Typography variant="caption" sx={{ display: "block" }}>
                 {image?.name ?? t("imageRules")}
               </Typography>
+              {!preview && !removeImage && item?.imageObjectKey && <LibraryPhoto id={item.id}/>}
               {preview && (
                 <ProductPhoto
                   alt={t("itemImagePreview")}

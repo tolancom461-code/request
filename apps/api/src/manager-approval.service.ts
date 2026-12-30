@@ -116,7 +116,7 @@ export class ManagerApprovalService {
     const scope = await this.branchScopes.scopeFor(userId, input.branchId);
     const where: Prisma.RequestRecordWhereInput = {
       status: RequestStatus.pending_approval,
-      ...(scope.isSystemAdmin ? {} : { branch: { scopes: { some: { userId } } } }),
+      ...(scope.isSystemAdmin ? {} : { branchId: { in: scope.branchIds }, branch: { scopes: { some: { userId } } } }),
       ...(input.branchId ? { branchId: input.branchId } : {}),
       ...(input.submittedFrom || input.submittedTo ? { submittedAt: { ...(input.submittedFrom ? { gte: input.submittedFrom } : {}), ...(input.submittedTo ? { lte: input.submittedTo } : {}) } } : {}),
       ...(input.search ? {
