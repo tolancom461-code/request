@@ -201,7 +201,7 @@
 }
 .ch .ch-alert {
   position: sticky;
-  top: 68px;
+  top: calc(var(--install-height, 0px) + 68px);
   z-index: 4;
   background: #fff4dd;
   color: #774408;
@@ -292,7 +292,7 @@
 }
 .ch .ch-counter {
   position: sticky;
-  top: 64px;
+  top: calc(var(--install-height, 0px) + 68px);
   background: #edf8f4;
   padding: 10px;
   z-index: 1;

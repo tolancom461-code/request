@@ -1299,6 +1299,7 @@ function Taste({ ctx, v, dirty }: { ctx: Context; v: Recipe; dirty: { current: b
       );
     }, delay);
   }
+  const readyForReview = !!notes.trim() && photos.length > 0;
   function decide(state: string) {
     clearTimeout(timer.current);
     sequence.current++;
@@ -1366,10 +1367,10 @@ function Taste({ ctx, v, dirty }: { ctx: Context; v: Recipe; dirty: { current: b
         <textarea rows={3} maxLength={1000} value={notes} onChange={e => change(e.target.value, photos, 650)} />
       </label>
       <small role="status">{sync}</small>
-      <button className="ch-main" disabled={!notes.trim() || !photos.length} onClick={() => decide("review")}>
+      <button className="ch-main" disabled={!readyForReview} onClick={() => decide("review")}>
         حفظ النتيجة وإرسالها للإدارة العليا
       </button>
-      <small>أضف نتائج التجربة وصورة للوجبة قبل الإرسال.</small>
+      {!readyForReview && <small>أضف نتائج التجربة وصورة للوجبة قبل الإرسال.</small>}
     </>
   );
 }
@@ -1490,6 +1491,8 @@ function MealInbox({ lane }: { lane: string }) {
     [open, select] = useState(""),
     [legacy, archive] = useState(false);
   const [start, begin] = useState<{ branch: string; id: string }>();
+  // Keep the just-saved revision out of the queue while the refreshed list is in flight.
+  const [completed, setCompleted] = useState<Record<string, number>>({});
   const { value, failed } = useRead<QueueData>(root + "meals/" + lane, tick);
   const { act, busy, notice } = useAction();
   const reload = () => refresh(t => t + 1);
@@ -1505,6 +1508,7 @@ function MealInbox({ lane }: { lane: string }) {
             action,
             revision: active.recipe.revision,
           });
+          setCompleted(previous => ({ ...previous, [active.id]: active.recipe.revision }));
           if (action === "inspect")
             try {
               sessionStorage.removeItem(draftKey(active));
@@ -1559,6 +1563,7 @@ function MealInbox({ lane }: { lane: string }) {
           </div>
           <List>
             {value.rows
+              .filter(o => !(completed[o.id] >= o.recipe.revision))
               .filter(o =>
                 [o.number, o.recipe.name, o.recipe.branch.nameAr]
                   .join(" ")
@@ -1571,7 +1576,7 @@ function MealInbox({ lane }: { lane: string }) {
                   <strong>
                     {o.recipe.branch.nameAr} · {o.recipe.name}
                   </strong>
-                  <small>{o.lines.length} مكونات</small>
+                  <small>عدد المكونات {o.lines.length}</small>
                   <span className="ch-tag">{status[o.state]}</span>
                 </button>
               ))}
@@ -1677,7 +1682,7 @@ function MealTask({ o, data, lane, commit }: { o: MealOrder; data: QueueData; la
     return (
       <>
         <p>
-          {o.recipe.servings} وجبات · {o.recipe.notes}
+          عدد الوجبات {o.recipe.servings}{o.recipe.notes && ` · ${o.recipe.notes}`}
         </p>
         <Summary lines={lines} />
         <h3>نتائج التجربة</h3>
@@ -1735,6 +1740,7 @@ function MealTask({ o, data, lane, commit }: { o: MealOrder; data: QueueData; la
             (!p.buy || p.buyUnit === p.unit) &&
             +(p.draw! + p.buy!).toFixed(6) < p.qty) ||
           (p.experimental && (!p.categoryId || !p.unitId || !p.supplierId));
+  const incomplete = lines.some(invalid) || (lane === "warehouse" && shop && !agentId);
   return (
     <>
       {lane === "worker" && (
@@ -1853,7 +1859,7 @@ function MealTask({ o, data, lane, commit }: { o: MealOrder; data: QueueData; la
       {lane === "warehouse" && shop && (
         <Selector rows={data.agents} label="مندوب المشتريات" value={agentId} set={assign} />
       )}
-      {attempt && (
+      {attempt && incomplete && (
         <p className="ch-alert" role="alert">
           {lane === "worker"
             ? "أدخل الكمية لكل مكوّن حتى لو كانت صفرًا."
@@ -1863,7 +1869,7 @@ function MealTask({ o, data, lane, commit }: { o: MealOrder; data: QueueData; la
       <button
         className="ch-main"
         onClick={() => {
-          if (lines.some(invalid) || (lane === "warehouse" && shop && !agentId)) {
+          if (incomplete) {
             validate(true);
             filter(undefined);
             return;

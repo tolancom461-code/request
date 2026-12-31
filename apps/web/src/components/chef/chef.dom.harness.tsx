@@ -80,9 +80,35 @@ it("requires an explicit zero and sends each inspected line to the manager", asy
   await press("حفظ وإرسال لمدير المستودع");
   expect(posted).toHaveLength(0);
   expect(document.querySelector('[aria-invalid="true"]')).toBeTruthy();
+  expect(screen.getByText(/أدخل الكمية لكل مكوّن/)).toBeTruthy();
+  await press("غير المفحوصة فقط");
   fireEvent.change(screen.getByLabelText("المتوفر بالمستودع"), { target: { value: "0" } });
+  expect(screen.getByText("تم فحص 1 من 1")).toBeTruthy();
+  expect(screen.queryByText(/أدخل الكمية لكل مكوّن/)).toBeNull();
+  expect(document.querySelector('[aria-invalid="true"]')).toBeNull();
   await press("حفظ وإرسال لمدير المستودع");
   await waitFor(() => expect(posted[0]?.lines).toEqual([{ id: "a", stock: 0, stockUnit: "كيلو" }]));
+});
+it("keeps a completed task out of the inbox until its next revision arrives", async () => {
+  const order = {
+    id: "shop-order", number: "TST-4", state: "shopping",
+    recipe: { branch, name: "طبق", version: 1, revision: 3 },
+    lines: [{ id: "a", market: "بطاطس", buy: 1, buyUnit: "كيلو" }],
+  };
+  vi.mocked(workspaceFetch).mockImplementation(async (url, init) => {
+    if (url.endsWith("csrf")) return Response.json({ csrfToken: "t" });
+    if (init?.method === "POST") return Response.json({ revision: 4 });
+    return Response.json({ ...work, suppliers: [], rows: [order] });
+  });
+  render(<ChefPage section="agent" live />);
+  await press(/TST-4/);
+  await press("تم الشراء");
+  await press("حفظ نتيجة الشراء");
+  await screen.findByText("تم الحفظ");
+  expect(screen.queryByRole("button", { name: /TST-4/ })).toBeNull();
+  order.recipe.revision = 5;
+  await press("تحديث");
+  await button(/TST-4/);
 });
 it("corrects a JPEG named PNG in the new ingredient form and reports file errors separately", async () => {
   const sent: File[] = [];
@@ -177,6 +203,7 @@ it("opens the correct meal after named receipt, then submits results and photos 
   await press(/تم استلام المكونات/);
   await screen.findByText("تصوير");
   fireEvent.change(screen.getByLabelText("ملاحظات التجربة"), { target: { value: "ناجحة" } });
+  expect(screen.queryByText(/أضف نتائج التجربة وصورة/)).toBeNull();
   await press(/حفظ النتيجة وإرسالها/);
   await waitFor(() => expect(actions).toEqual(["receive", "review"]));
   expect(screen.queryByText("اعتماد نهائي")).toBeNull();
