@@ -18,6 +18,7 @@ export const screens = {
   chef: screen(() => import("./components/chef/chef")),
   manager: screen(async () => ({ default: (await import("./components/operations/inbox")).InboxPage })),
   inspect: screen(async () => ({ default: (await import("./components/operations/inspection")).InspectionPage })),
+  training: screen(() => import("./components/operations/training")),
   memory: screen(() => import("./components/operations/invoice-memory")),
   invoices: screen(async () => ({ default: (await import("./components/operations/invoices")).InvoicePage })),
   tasks: screen(async () => ({ default: (await import("./components/operations/assignments")).PurchasingPage })),

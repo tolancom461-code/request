@@ -74,6 +74,7 @@ const ChefPage = lazy(screens.chef);
 const InboxPage = lazy(screens.manager);
 const InspectionPage = lazy(screens.inspect);
 const InvoicePage = lazy(screens.invoices);
+const TrainingPage = lazy(screens.training);
 const LearningMemory = lazy(screens.memory);
 const PurchasingPage = lazy(screens.tasks);
 const WarehousePage = lazy(screens.warehouse);
@@ -93,6 +94,7 @@ const workspaceIcons = {
   manager: AssignmentTurnedInOutlinedIcon,
   tasks: AssignmentTurnedInOutlinedIcon,
   invoices: AssessmentOutlinedIcon,
+  training: AssignmentTurnedInOutlinedIcon,
   memory: AssessmentOutlinedIcon,
   inspect: WarehouseOutlinedIcon,
   warehouse: WarehouseOutlinedIcon,
@@ -315,6 +317,7 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
     const ops = { user: user.id, scope: user.workspaceScope ?? "", permissions, refresh: workspace.revision, live: workspace.live, pending: workspace.rows.map(row => row.resource) };
     switch (activeRoute.view) {
       case "tasks": return <PurchasingPage {...ops} work={workspace.rows} key={ops.scope + path} />;
+      case "training": return <TrainingPage live={ops.live} key={user.id+ops.scope+path} />;
       case "memory": return <LearningMemory key={user.id+ops.scope+path} live={ops.live} scope={user.id+"."+ops.scope} admin={!!user.roles?.includes("system_admin")&&permissions.includes("admin.manage")} />;
       case "invoices": return <InvoicePage key={ops.scope + path} live={ops.live} />;
       case "inspect": return <InspectionPage {...ops} key={ops.scope} />;

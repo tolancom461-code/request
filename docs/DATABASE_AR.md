@@ -59,6 +59,8 @@
 - `purchase_variance_decisions` يحتفظ بمعرّف العملية والهدف وبصمة العرض ولقطة الأدلة والقرار والكمية والسبب والمنفّذ والوقت. الهدف هو القائمة والسطر أو سطر التكلفة المستقل. تُقرأ القرارات بترتيب الأحدث لكل هدف.
 - `purchase_variance_policies` يخصّص لكل نطاق صنف أو فئة سجلًا بنسبتين وسقف قيمة اختياري ورقم مراجعة لمنع الكتابة المتعارضة. لا يغيّر هذا الترحيل الصلاحيات أو أرصدة المخزون.
 
+يضيف [الترحيل 31](../prisma/migrations/20270102150000_training_center/migration.sql) جدول `training_systems` بإعدادات المحاكاة وحالة التفعيل ورقم المراجعة وتفرّد الاسم مع الشركة. يرتبط `training_lessons` بالبيئة ويتفرد لكل نظام ومهمة وإصدار، ويحتفظ بالمصدر وخريطة الخطوات وحالة المراجعة وآخر اختبار ونتائج الحالات. تحفظ علاقتان بالمستخدم صاحب كل بطاقة ودرس. تسجّل الانتقالات في `audit_logs` في المعاملة نفسها. لا يوجد تخزين للفيديو أو مفاتيح الاتصال أو ارتباط بالفواتير الفعلية.
+
 يربط `invoice_supplier_rules` المقترح بالفاتورة والنسخة والمورد. تحفظ القاعدة صورة الحقول النصية ومفتاح الهوية وتاريخ السريان. يُملأ `active_key` للقاعدة المعتمدة وحدها ويُفرّغ عند السحب. تُحفظ هوية صاحب قرار السحب ووقته في جدولي قواعد المورد والصنف دون محو الاعتماد. لا تُعدّل بطاقات الموردين أو الأصناف.
 
 يمكن أن تكون نسخة الاقتراح `draft` أو `reviewed_json`. تسجّل `submittedRules` في نسخة الإرسال المبكر نوع الاختيار ومواضع البنود المطلوبة، وقد يكون لبعضها قاعدة قائمة. للعينة المستقلة تحمل النسخة الأولى النوع `sample` بدل `received` مع بقاء حالة الاستلام العادية. تحمل نسخة المراجعة النهائية للعينة نتيجة `evaluation` أو سبب تعذر المقارنة. تستخدم هذه التغييرات أعمدة JSON والنوع الحالية بلا ترحيل. راجع [حساب العينة](../apps/api/src/invoice-evaluation.ts).
@@ -173,7 +175,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-66 جدولًا · 522 عمودًا · 120 علاقة · 7 مجموعات قيم · 30 ترحيلًا في المشروع
+68 جدولًا · 540 عمودًا · 123 علاقة · 7 مجموعات قيم · 31 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -207,6 +209,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261230190000_meal_workflow](../prisma/migrations/20261230190000_meal_workflow/migration.sql)
 - [20261231173000_invoice_posting](../prisma/migrations/20261231173000_invoice_posting/migration.sql)
 - [20270102103000_purchase_variances](../prisma/migrations/20270102103000_purchase_variances/migration.sql)
+- [20270102150000_training_center](../prisma/migrations/20270102150000_training_center/migration.sql)
 
 ### القيم المتاحة
 
@@ -1055,6 +1058,43 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 - `cost` ← `invoice_cost_lines` · `@relation(fields:[costId],references:[id],onDelete:Restrict)`
 - `sheet` ← `warehouse_sheets` · `@relation(fields:[sheetId],references:[id],onDelete:Restrict)`
+
+### training_systems · TrainingSystem
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `name` | `name` | `String` | `@db.VarChar(80)` |
+| `company` | `company` | `String` | `@db.VarChar(80)` |
+| `profile` | `profile` | `Json` | — |
+| `enabled` | `enabled` | `Boolean` | `@default(true)` |
+| `revision` | `revision` | `Int` | `@default(1)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `author_id` | `authorId` | `String` | `@db.Char(36)` |
+
+`@@index([authorId])` · `@@unique([name,company])`
+
+- `author` ← `users` · `@relation(fields:[authorId],references:[id],onDelete:Restrict)`
+
+### training_lessons · TrainingLesson
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `system_id` | `systemId` | `String` | `@db.Char(36)` |
+| `task` | `task` | `String` | `@db.VarChar(24)` |
+| `version` | `version` | `Int` | — |
+| `status` | `status` | `String` | `@default("draft") @db.VarChar(20)` |
+| `steps` | `steps` | `Json` | — |
+| `rehearsal` | `rehearsal` | `Json?` | — |
+| `author_id` | `authorId` | `String` | `@db.Char(36)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+| `updated_at` | `updatedAt` | `DateTime` | `@updatedAt @db.DateTime(3)` |
+
+`@@unique([systemId,task,version])` · `@@index([authorId])`
+
+- `system` ← `training_systems` · `@relation(fields:[systemId],references:[id],onDelete:Restrict)`
+- `author` ← `users` · `@relation(fields:[authorId],references:[id],onDelete:Restrict)`
 
 ### purchase_variance_decisions · PurchaseVarianceDecision
 

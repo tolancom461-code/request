@@ -42,6 +42,8 @@ enum ApprovalDecision {
 }
 
 model User {
+  trainingLessons TrainingLesson[]
+  trainingSystems TrainingSystem[]
   varianceDecisions PurchaseVarianceDecision[]
   mealOrders ChefPurchase[] @relation("MealChef")
   mealTasks ChefPurchase[] @relation("MealAgent")
@@ -998,6 +1000,43 @@ model InvoicePurchaseShare {
   @@id([costId,sheetId,lineKey])
   @@index([sheetId,lineKey])
   @@map("invoice_purchase_shares")
+}
+
+// Training is isolated from live connectors and invoice data.
+model TrainingSystem {
+  id         String @id @default(uuid()) @db.Char(36)
+  name       String @db.VarChar(80)
+  company    String @db.VarChar(80)
+  profile    Json
+  enabled    Boolean @default(true)
+  revision   Int @default(1)
+  createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  authorId   String @map("author_id") @db.Char(36)
+  author     User @relation(fields:[authorId],references:[id],onDelete:Restrict)
+  lessons    TrainingLesson[]
+
+  @@index([authorId])
+  @@unique([name,company])
+  @@map("training_systems")
+}
+
+model TrainingLesson {
+  id        String @id @default(uuid()) @db.Char(36)
+  systemId  String @map("system_id") @db.Char(36)
+  system    TrainingSystem @relation(fields:[systemId],references:[id],onDelete:Restrict)
+  task      String @db.VarChar(24)
+  version   Int
+  status    String @default("draft") @db.VarChar(20)
+  steps     Json
+  rehearsal Json?
+  authorId  String @map("author_id") @db.Char(36)
+  author    User @relation(fields:[authorId],references:[id],onDelete:Restrict)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@unique([systemId,task,version])
+  @@index([authorId])
+  @@map("training_lessons")
 }
 
 model PurchaseVarianceDecision {

@@ -103,7 +103,7 @@ export function scopedHeaders(scope: string, init?: HeadersInit) {
 
 const readable = /^\/api\/v1\/(operations|item-photos\/branches|manager\/requests|warehouse\/requests|notifications|reports|requisitions?|admin\/(branches|suppliers|units|categories|history|document-numbering|audit-logs|users|permissions|roles|items|item-setup))(\/|\?|$)/;
 export function cacheable(path: string) {
-  if (/^\/api\/v1\/operations\/(assignments|task-events|invoice-workspace|variances)(\/|\?|$)/.test(path)) return false;
+  if (/^\/api\/v1\/operations\/(assignments|task-events|invoice-workspace|variances|training)(\/|\?|$)/.test(path)) return false;
   return readable.test(path) && !path.includes("..") && !/\/(export|image|cart-images|download)(\?|\/|$)/.test(path);
 }
 

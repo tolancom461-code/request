@@ -110,7 +110,7 @@ it("SP-01 checks every primary workspace against a live controller for nine role
     "#/purchases/tasks":"/operations/my-assignments", "#/purchases/invoices":"/operations/invoice-workspace",
     "#dashboard":"/reports/dashboard", "#/requisitions":"/requisitions",
     "#/manager/requisitions":"/operations/inbox", "#/warehouse/inspection":"/operations/inspection",
-    "#/warehouse/memory":"/invoices/memory/queue", "#/warehouse/requests":"/operations/warehouse", "#/reports":"/reports/filters",
+    "#/warehouse/training":"/operations/training", "#/warehouse/memory":"/invoices/memory/queue", "#/warehouse/requests":"/operations/warehouse", "#/reports":"/reports/filters",
     "#/chef/catalog":"/chef/"+branchId+"/catalog?page=1&mode=all",
     "#/chef/recipes":"/chef/"+branchId+"/work",
     "#/chef/trials":"/chef/"+branchId+"/work",
@@ -130,7 +130,7 @@ it("SP-01 checks every primary workspace against a live controller for nine role
     senior_management:["#/chef/management"],system_admin:Object.keys(endpoints), branch_employee:["#/requisitions"],
     branch_manager:["#dashboard","#/manager/requisitions","#/reports","#/chef/catalog","#/chef/recipes","#/chef/trials","#/chef/approved","#/chef/metrics","#/chef/purchases"],
     warehouse_worker:["#/warehouse/inspection","#/chef/worker"],
-    warehouse_manager:["#dashboard","#/warehouse/requests","#/warehouse/memory","#/reports","#/chef/warehouse"],
+    warehouse_manager:["#dashboard","#/warehouse/requests","#/warehouse/training","#/warehouse/memory","#/reports","#/chef/warehouse"],
     purchase_agent:["#/purchases/tasks","#/chef/agent"],data_entry:["#/purchases/invoices"],
     restaurant_assistant:["#/item-photos"],
   };
@@ -1393,6 +1393,54 @@ it("SP-006 splits invoice evidence, scopes decisions and withdraws covered suppl
   await call(warehouse,route+"/decision",{action:"emergency",note:"urgent",operationId:randomUUID(),
     fingerprint:outside.rows[0].fingerprint,lineKey:outside.rows[0].sheetLineId});
   expect((await call(warehouse,route+"/outside?term=split-"+tag+"4")).rows[0].pending).toBe(false);
+},120000);
+
+it("SP-007 checks version gates, exclusive control, audit and emergency shutdown in the test lab",async()=>{
+  const path="/operations/training";
+  const profile={name:"Lab-"+tag,company:"Demo",branch:"Test",warehouse:"W",language:"ar",mode:"hybrid",origin:"https://training.invalid"};
+  const create={command:{action:"create",profile}};
+  await call(warehouse,path,create,403);
+  await call(admin,path,{command:{action:"create",profile:{...profile,password:"never-store"}}},400);
+  const {systemId}=await call(admin,path,create);
+  const library=await call(warehouse,path);
+  expect(library.admin).toBe(false);
+  const lesson={source:"video",steps:library.fields.map((source:string,second:number)=>({
+    source,target:source,second,via:second%2?"api":"browser"
+  }))};
+  let revision=1,lessonId:string|undefined;
+  async function send(role:Role,action:string,extra:object={},status=201){
+    const body={systemId,lessonId,revision,command:{action,...extra}};
+    const r=await call(role,path,body,status);
+    if(status===201)revision++;
+    return r;
+  }
+  lessonId=(await send(warehouse,"draft",{lesson})).lessonId;
+  await send(warehouse,"approve",{},409);
+  await send(warehouse,"review");
+  await send(warehouse,"start",{scenario:"normal"});
+  await send(admin,"take");
+  await call(warehouse,path,{systemId,lessonId,revision:revision-1,command:{action:"step"}},409);
+  await send(warehouse,"step",{},409);
+  await send(admin,"step");
+  await send(admin,"resume");
+  await send(admin,"finish");
+  await send(warehouse,"approve",{},409);
+  for(const scenario of library.scenarios.slice(1)){
+    await send(warehouse,"start",{scenario});
+    await send(warehouse,"finish");
+  }
+  await send(warehouse,"approve");
+  const current=async()=> (await call(warehouse,path)).systems.find((s:{id:string})=>s.id===systemId);
+  expect((await current()).lessons[0]).toMatchObject({version:1,status:"approved",rehearsal:{state:"blocked",scenario:"attachment"}});
+  await send(warehouse,"toggle",{enabled:false},403);
+  await send(admin,"toggle",{enabled:false});
+  await send(warehouse,"restore",{},409);
+  await send(admin,"toggle",{enabled:true});
+  expect((await current()).lessons[0].status).toBe("suspended");
+  await send(warehouse,"restore");
+  const second=await send(warehouse,"draft",{lesson});
+  expect((await current()).lessons).toMatchObject([{id:second.lessonId,status:"draft",version:2},{id:lessonId,status:"approved"}]);
+  expect(await db.auditLog.count({where:{entityType:"training",entityId:lessonId,action:"training.take",actorUserId:sessions[admin].id}})).toBe(1);
 },120000);
 
 it("serves a private WebP preview while preserving the exact invoice download", async () => {
