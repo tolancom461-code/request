@@ -4,13 +4,16 @@ import { z } from "zod";
 import { digest, draftSchema, norm, processInvoice } from "./invoice-engine.js";
 import { refreshInvoicePrices } from "./purchase-price-summaries.js";
 import { NUMBERING_TIME_ZONE } from "./document-numbering.service.js";
+import { randomUUID } from "node:crypto";
+import { allocationSchema, splitCosts } from "./purchase-variance.js";
+import { lockEvidence, reduceOutstanding } from "./invoice-evidence.js";
 
 const purchaseDay = new Intl.DateTimeFormat("sv-SE", { timeZone: NUMBERING_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" });
 
 const reason = z.string().trim().min(1).max(500);
 const version = z.number().int().positive();
 const command = z.discriminatedUnion("action", [
-  z.object({ action:z.literal("approve"), version }).strict(),
+  z.object({ action:z.literal("approve"), version, parts:z.array(allocationSchema).max(5000).default([]), outsideReason:reason.optional() }).strict(),
   z.object({ action:z.literal("cancel"), version, reason }).strict(),
   z.object({ action:z.literal("correct"), version, reason }).strict(),
 ]);
@@ -29,11 +32,15 @@ async function transition(tx: Tx, invoiceId:string, actorId:string, input:Action
   const next = input.version+1;
   const kind = kinds[input.action], status = statuses[input.action];
   const note = input.action === "approve" ? null : input.reason;
+  const parts=input.action==="approve"?input.parts:[];
+  const outsideReason=input.action==="approve"?input.outsideReason:undefined;
+  const distribution=digest(JSON.stringify([parts,outsideReason??null]));
   // A transaction retry is a receipt lookup, even if another version now exists.
   if (Number(locked.version) !== input.version) {
     const saved=await tx.invoiceRevision.findUnique({where:{invoiceId_version:{invoiceId,version:next}}});
     const receipt=(saved?.payload as Prisma.JsonObject | undefined)?.posting as Prisma.JsonObject | undefined;
-    if (saved?.kind===kind && saved.actorId===actorId && receipt?.action===input.action && receipt.reason===note)
+    if (saved?.kind===kind && saved.actorId===actorId && receipt?.action===input.action && receipt.reason===note &&
+        (input.action!=="approve" || receipt.distribution===distribution))
       return {id:invoiceId,version:next,status,repeated:true};
     throw conflict();
   }
@@ -41,6 +48,7 @@ async function transition(tx: Tx, invoiceId:string, actorId:string, input:Action
   // items removed by a correction, which also need their summaries rebuilt.
   const supplierId=locked.supplier;
   if (!supplierId) throw conflict();
+  const targets=input.action==="correct"?[]:await lockEvidence(tx,invoiceId,parts);
   await tx.$queryRaw`SELECT id FROM suppliers WHERE id=${supplierId} FOR UPDATE`;
   const previous=await tx.$queryRaw<{item:string;v:number}[]>`SELECT item_id item, version v FROM invoice_cost_lines
     WHERE invoice_id=${invoiceId} AND reversed_version IS NULL FOR UPDATE`;
@@ -59,9 +67,9 @@ async function transition(tx: Tx, invoiceId:string, actorId:string, input:Action
   if(input.action==="cancel" && (doc.status!=="approved" || !previous.length)) throw conflict();
   if(input.action==="correct" && !["reviewed","approved","cancelled"].includes(doc.status)) throw conflict();
   const original=revision.payload as Prisma.JsonObject;
-  const posting={action:input.action,reason:note,reviewVersion:doc.purchaseDraft.version,
+  const posting={action:input.action,reason:note,distribution,reviewVersion:doc.purchaseDraft.version,
     previousApproval:previous.length?Number(previous[0].v):null};
-  const data:Prisma.InvoiceCostLineCreateManyInput[]=[];
+  const data:(Prisma.InvoiceCostLineCreateManyInput & {id:string;netAmount:string;baseQuantity:string})[]=[];
   if(input.action==="approve"){
     const draft=draftSchema.parse(original);
     const checked=await processInvoice(tx,draft,true,doc.files.reduce((n,f)=>n+f.pages,0));
@@ -88,7 +96,7 @@ async function transition(tx: Tx, invoiceId:string, actorId:string, input:Action
         saved.unit!==line.unit || saved.factor!==line.factor || saved.quantity!==line.quantity ||
         saved.price!==line.price || saved.baseQuantity!==calc.quantity || saved.unitCost!==calc.price ||
         saved.net!==calc.net || saved.tax!==calc.tax || saved.total!==calc.total) throw invalid();
-      data.push({invoiceId,version:next,position:i+1,activeKey:invoiceId+":"+(i+1),supplierId,
+      data.push({id:randomUUID(),invoiceId,version:next,position:i+1,activeKey:invoiceId+":"+(i+1),supplierId,
         itemId:line.itemId,baseUnitId:line.baseId,baseQuantity:calc.quantity,netAmount:calc.net,
         unitCost:calc.price,purchasedOn:doc.issuedOn,invoiceReference:doc.reference});
     }
@@ -101,7 +109,12 @@ async function transition(tx: Tx, invoiceId:string, actorId:string, input:Action
   } else {
     if(previous.length)await tx.invoiceCostLine.updateMany({where:{invoiceId,reversedVersion:null},
       data:{activeKey:null,reversedVersion:next}});
-    if(data.length)await tx.invoiceCostLine.createMany({data});
+    if(data.length){
+      const {result,outside}=splitCosts(data,targets,parts,outsideReason);
+      await tx.invoiceCostLine.createMany({data:data.map(row=>({...row,outsideReason:outside.has(row.id)?outsideReason:null}))});
+      if(result.length)await tx.invoicePurchaseShare.createMany({data:result});
+      await reduceOutstanding(tx,targets,parts);
+    }
     await refreshInvoicePrices(tx,ids,supplierId,input.action==="approve"?invoiceId:undefined);
   }
   await tx.invoice.update({where:{id:invoiceId,version:input.version},data:{status,version:next}});
@@ -111,7 +124,7 @@ async function transition(tx: Tx, invoiceId:string, actorId:string, input:Action
 export async function postInvoice(db:PrismaClient,invoiceId:string,actorId:string,body:unknown){
   const input=command.parse(body);
   try{
-    return await db.$transaction(tx=>transition(tx,invoiceId,actorId,input),{timeout:60000,maxWait:10000});
+    return await db.$transaction(tx=>transition(tx,invoiceId,actorId,input),{timeout:60000,maxWait:10000,isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
   }catch(error){
     if(error instanceof Prisma.PrismaClientKnownRequestError && ["P2002","P2025","P2034"].includes(error.code))
       throw conflict();

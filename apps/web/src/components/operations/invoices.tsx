@@ -1,3 +1,4 @@
+import { InvoiceSplit, type Distribution } from "./invoice-split";
 import { LibraryPhoto } from "../catalog-image";
 import { useState, useEffect, useRef } from "react";
 import { workspaceFetch } from "../../workspace-store";
@@ -341,7 +342,7 @@ export function Original({ files, line, filePath = "/file/" }: { files: MapRow[]
 }
 type PostingAction = "approve" | "cancel" | "correct";
 function PurchaseDecision({doc,disabled,submit}:{
-  doc:MapRow;disabled:boolean;submit:(action:PostingAction,reason:string)=>void;
+  doc:MapRow;disabled:boolean;submit:(action:PostingAction,reason:string,distribution?:Distribution)=>void;
 }){
   const {t}=useLabels();
   const [choice,choose]=useState<PostingAction>(),[reason,explain]=useState("");
@@ -370,8 +371,9 @@ function PurchaseDecision({doc,disabled,submit}:{
           :t("ستعود الفاتورة إلى مسودة للمراجعة.","Returns the invoice to draft.","انوائس مسودہ بن جائے گی۔")}</p>
       {choice!=="approve"&&<label>{t("السبب","Reason","وجہ")}<input required maxLength={500} disabled={disabled} value={reason} onChange={e=>explain(e.target.value)}/></label>}
       <div className="iv-flex">
-        <button disabled={disabled||(choice!=="approve"&&!reason.trim())} className={choice==="cancel"?"iv-reverse":"primary"}
-          onClick={()=>submit(choice,reason.trim())}>{t("تأكيد","Confirm","تصدیق")} · {titles[choice]}</button>
+        {choice==="approve"?<InvoiceSplit doc={doc} disabled={disabled} confirm={t("تأكيد","Confirm","تصدیق")+" · "+titles.approve} submit={d=>submit("approve","",d)}/>:
+        <button disabled={disabled||!reason.trim()} className={choice==="cancel"?"iv-reverse":"primary"}
+          onClick={()=>submit(choice,reason.trim())}>{t("تأكيد","Confirm","تصدیق")} · {titles[choice]}</button>}
         <button disabled={disabled} onClick={()=>{choose(undefined);explain("")}}>{t("تراجع","Back","واپس")}</button>
       </div>
     </div>}
@@ -1051,9 +1053,9 @@ export function InvoicePage({ live }: { live: boolean }) {
     });
   const closed=["reviewed","approved","cancelled"].includes(doc?.status);
   const readonly = busy || conflicted || closed || doc?.status === "queued";
-  const post=(action:PostingAction, reason:string)=>run(async()=>{
+  const post=(action:PostingAction, reason:string,distribution?:Distribution)=>run(async()=>{
     if(!doc||conflicted)return;
-    const payload={action,version:doc.version,...(action==="approve"?{}:{reason})};
+    const payload={action,version:doc.version,...(action==="approve"?distribution:{reason})};
     try {
       await send(path+"/posting",payload);
     }catch(e){

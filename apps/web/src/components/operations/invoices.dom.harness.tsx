@@ -87,6 +87,7 @@ it("SP-005 requires explicit confirmation, sends no amounts and asks for a cance
       currency:"SAR",totals:{total:"100.00"},lines:[]}}};
   vi.mocked(workspaceFetch).mockImplementation(async(path,opt)=>{
     if(path.includes("/csrf"))return Response.json({csrfToken:"x"});
+    if(path.includes("/purchase-options?"))return Response.json({version:3,options:[]});
     if(path.endsWith("/posting")){
       const body=JSON.parse(String(opt?.body));
       writes.push(body);
@@ -100,9 +101,10 @@ it("SP-005 requires explicit confirmation, sends no amounts and asks for a cance
   fireEvent.click(await screen.findByText("SP-005"));
   fireEvent.click(await screen.findByText("اعتماد الفاتورة"));
   expect(writes).toHaveLength(0);
+  await waitFor(()=>expect((screen.getByText("تأكيد · اعتماد الفاتورة") as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByText("تأكيد · اعتماد الفاتورة"));
   fireEvent.click(await screen.findByText("إلغاء الاعتماد"));
-  expect(writes).toEqual([{version:3,action:"approve"}]);
+  expect(writes).toEqual([{version:3,action:"approve",parts:[]}]);
   const confirm=screen.getByText("تأكيد · إلغاء الاعتماد") as HTMLButtonElement;
   expect(confirm.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("السبب"),{target:{value:"test"}});

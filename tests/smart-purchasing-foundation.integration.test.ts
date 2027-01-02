@@ -3,7 +3,7 @@ import argon2 from "argon2";
 import request from "supertest";
 import { PrismaClient } from "@prisma/client";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApplication } from "../apps/api/src/main.js";
 import { secureMysqlUrl } from "../apps/api/src/config.js";
 import { StorageService } from "../apps/api/src/storage.service.js";
@@ -91,6 +91,13 @@ beforeAll(async () => {
     }};
   }
 }, 120000);
+
+// Each scenario represents its own set of workstations. Keep the real per-IP limit within a scenario.
+let scenario=1;
+beforeEach(()=>{
+  scenario++;
+  for(const [index,session] of Object.values(sessions).entries())session.ip="127.0."+scenario+"."+(index+2);
+});
 
 afterAll(async () => {
   await app?.close();
@@ -1250,7 +1257,7 @@ it("SP-005 posts once, re-prices corrections atomically and reverses only the ap
   const recent=await make(1,"2026-12-16",30,7);
   const earlier=await make(2,"2026-12-10",10,5);
   const holdout=await make(3,"2026-12-11",10,5,true);
-  const approve={action:"approve",version:5};
+  const approve={action:"approve",version:5,outsideReason:"Direct purchase"};
   await call(entry,holdout.post,approve,409);
   await call(warehouse,recent.post,approve,403);
   await call(entry,recent.post,{...approve,price:"0"},400);
@@ -1283,7 +1290,7 @@ it("SP-005 posts once, re-prices corrections atomically and reverses only the ap
   await call(entry,earlier.route,{action:"draft",version:7,data:fixed});
   await call(entry,earlier.route,{action:"review",version:8,data:(await call(entry,earlier.route)).draft});
   expect(await costs()).toEqual([2,"7","6.5","5","7"]);
-  await call(entry,earlier.post,{action:"approve",version:9});
+  await call(entry,earlier.post,{...approve,version:9});
   expect(await costs()).toEqual([2,"7","7.5","7","9"]);
   expect(await db.invoiceCostLine.count({where:{invoiceId:earlier.id,reversedVersion:10}})).toBe(1);
   const cancel={action:"cancel",version:6,reason:"duplicate source"};
@@ -1295,6 +1302,97 @@ it("SP-005 posts once, re-prices corrections atomically and reverses only the ap
   expect(await costs()).toEqual([0,undefined,undefined,undefined,undefined]);
   expect(await db.purchaseReceipt.count({where:{itemId}})).toBe(0);
   expect(await db.openingPurchase.count({where:{itemId}})).toBe(0);
+},120000);
+
+it("SP-006 splits invoice evidence, scopes decisions and withdraws covered supplemental tasks",async()=>{
+  const entry="data_entry",agent="purchase_agent",route="/operations/variances";
+  const {createRequire}=await import("node:module");
+  const {PDFDocument}=createRequire(new URL("../apps/api/package.json",import.meta.url))("pdf-lib");
+  const {emptyRaw}=await import("../apps/api/src/invoice-engine.js");
+  const product=await db.item.findUniqueOrThrow({where:{id:oil.itemId}});
+  async function issue(quantity:string){
+    const pending=await submit([{item:oil,quantity}]);
+    await call(manager,"/manager/requests/"+pending.id+"/approve",{fulfillmentKind:"monthly",expectedRowVersion:pending.rowVersion});
+    const group=await batch(pending.id);
+    await call(warehouse,"/operations/warehouse",{...input(group),action:"buy",itemId:oil.itemId,quantity});
+    await call(warehouse,"/operations/warehouse",{...input(await batch(pending.id)),action:"defaults"});
+    const ready=await batch(pending.id);
+    await call(warehouse,"/operations/issue",{...input(ready),action:"issue"});
+    const sheet=await db.warehouseSheet.findFirstOrThrow({where:{runId:ready.id!}});
+    const line=(sheet.snapshot as {sheetLineId:string;itemId:string}[]).find(l=>l.itemId===oil.itemId)!;
+    return {runId:ready.id!,sheetId:sheet.id,lineKey:line.sheetLineId};
+  }
+  async function invoice(n:number,qty:number){
+    const pdf=await PDFDocument.create();pdf.addPage([772+n,768]);
+    const upload=await request(app.getHttpServer()).post(prefix+"/invoices").set(sessions[entry].headers)
+      .attach("file",Buffer.from(await pdf.save()),{filename:"sample.pdf",contentType:"application/pdf"}).expect(201);
+    const url="/invoices/"+upload.body.id;
+    const raw={...emptyRaw(),date:"2026-12-18",currency:"SAR",supplier:"مورد اختبار A",supplierCode:"A"+tag,
+      reference:"split-"+tag+n,discount:"0",net:String(qty*8),tax:"0",total:String(qty*8),
+      items:[{...emptyRaw().items[0],name:product.nameAr,code:product.sku,price:"8",quantity:String(qty),
+        unit:"تنكة",taxRate:"0",included:false,discount:"0",page:1} ]};
+    await call(entry,url,{action:"import",version:1,data:raw});
+    const d=(await call(entry,url)).draft;
+    await call(entry,url,{action:"draft",version:3,data:{...d,supplierId,items:[{...d.items[0],itemId:oil.itemId,factor:"1",confirmed:true}]}});
+    await call(entry,url,{action:"review",version:4,data:(await call(entry,url)).draft});
+    return url;
+  }
+  const a=await issue("60"),b=await issue("200");
+  const share=(s:typeof a,quantity:string)=>({sheetId:s.sheetId,lineKey:s.lineKey,position:1,quantity});
+  const detail=async(s:typeof a)=>(await call(warehouse,route+"/sheet?id="+s.sheetId)).rows.find((v:{sheetLineId:string})=>v.sheetLineId===s.lineKey);
+  await call(entry,route,undefined,403);
+  await call(agent,route,undefined,403);
+  expect((await call(warehouse,route)).sheets.map((s:{id:string})=>s.id)).toContain(a.sheetId);
+  const first=await invoice(1,100),second=await invoice(2,140),last=await invoice(3,20);
+  const options=await call(entry,first+"/purchase-options");
+  expect(options.options.map((s:{sheetId:string})=>s.sheetId)).toEqual(expect.arrayContaining([a.sheetId,b.sheetId]));
+  await call(warehouse,first+"/purchase-options",undefined,403);
+  const approval={action:"approve",version:5};
+  await call(entry,first+"/posting",approval,400);
+  await call(entry,first+"/posting",{...approval,parts:[share(a,"60"),share(b,"41")]},400);
+  await call(entry,first+"/posting",{...approval,parts:[share(a,"60"),share(b,"40")]});
+  await call(entry,first+"/posting",{...approval,parts:[share(a,"50"),share(b,"50")]},409);
+  expect(await detail(a)).toMatchObject({status:"matched",actual:"60",amount:"480",unmarked:true});
+  const before=await detail(b);
+  await call(entry,second+"/posting",{...approval,parts:[share(b,"140")]});
+  const row=await detail(b);
+  expect(row).toMatchObject({status:"shortage",actual:"180",diff:"-20"});
+  const payload={sheetId:b.sheetId,lineKey:b.lineKey,action:"reassign",agentId:sessions[agent].id,
+    note:"missing 20",operationId:randomUUID(),fingerprint:row.fingerprint};
+  const count=await db.notification.count({where:{recipientUserId:sessions[manager].id,type:"warehouse.adjusted"}});
+  await call(entry,route+"/decision",payload,403);
+  await call(warehouse,route+"/decision",{...payload,fingerprint:before.fingerprint},409);
+  expect(await call(warehouse,route+"/decision",payload)).toEqual({repeated:false});
+  expect(await call(warehouse,route+"/decision",payload)).toEqual({repeated:true});
+  expect(await db.notification.count({where:{recipientUserId:sessions[manager].id,type:"warehouse.adjusted"}})).toBe(count+1);
+  const tasks=async()=>(await call(agent,"/operations/my-assignments")).filter((t:{runId:string})=>t.runId===b.runId);
+  expect(await tasks()).toMatchObject([{supplementary:true,quantity:"20"}]);
+  await call(warehouse,"/operations/assignments?runId="+b.runId);
+  await call(entry,last+"/posting",{...approval,parts:[share(b,"20")]});
+  expect(await tasks()).toHaveLength(0);
+  expect(await detail(b)).toMatchObject({status:"matched",actual:"200",changed:true});
+  await call(entry,last+"/posting",{action:"cancel",version:6,reason:"test reversal"});
+  const reversed=await detail(b);
+  expect(reversed).toMatchObject({status:"shortage",actual:"180"});
+  expect(reversed.options).not.toContain("accept");
+  await call(warehouse,route+"/decision",{...payload,operationId:randomUUID(),fingerprint:reversed.fingerprint});
+  expect(await tasks()).toMatchObject([{supplementary:true,quantity:"20"}]);
+  const active=await detail(b);
+  expect(active.options).not.toContain("close");
+  await call(warehouse,route+"/decision",{...payload,operationId:randomUUID(),fingerprint:active.fingerprint},400);
+  const policy={id:product.id,kind:"item",revision:0,shortage:"15",surplus:"5",ceiling:"200"};
+  await call(warehouse,route+"/policy",policy,403);
+  await call(admin,route+"/policy",policy);
+  await call(admin,route+"/policy",policy,409);
+  expect((await detail(b)).itemPolicy).toMatchObject({shortage:"15",revision:1});
+  const independent=await invoice(4,9);
+  await call(entry,independent+"/posting",{...approval,parts:[share(b,"5")],outsideReason:"priority"});
+  const outside=await call(warehouse,route+"/outside?term=split-"+tag+"4");
+  expect(outside.rows).toMatchObject([{amount:"32",actual:"4",percent:null,status:"outside"}]);
+  expect((await detail(b)).actual).toBe("185");
+  await call(warehouse,route+"/decision",{action:"emergency",note:"urgent",operationId:randomUUID(),
+    fingerprint:outside.rows[0].fingerprint,lineKey:outside.rows[0].sheetLineId});
+  expect((await call(warehouse,route+"/outside?term=split-"+tag+"4")).rows[0].pending).toBe(false);
 },120000);
 
 it("serves a private WebP preview while preserving the exact invoice download", async () => {
@@ -1311,7 +1409,9 @@ it("serves a private WebP preview while preserving the exact invoice download", 
   const path = "/invoices/file/"+invoice.files[0].id;
   await call("branch_employee",path+"?view=preview",undefined,403);
   const read = (suffix:string) => app.inject({method:"GET",url:prefix+path+suffix,headers:entry.headers,remoteAddress:entry.ip});
-  expect((await read("?view=preview")).rawPayload.equals(jpeg)).toBe(true);
+  const initialPreview=await read("?view=preview");
+  expect(initialPreview.statusCode).toBe(200);
+  expect(initialPreview.rawPayload.equals(jpeg)).toBe(true);
   await app.get(ImageWorker).tick();
   const preview=await read("?view=preview");
   expect(preview.headers["content-type"]).toContain("image/webp");

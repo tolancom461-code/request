@@ -1,5 +1,6 @@
 import { importMemory, memoryStats, decideMemory, memoryDetail, memoryQueue, mapping } from "./invoice-memory.js";
 import { postInvoice } from "./invoice-posting.js";
+import { purchaseOptions } from "./invoice-evidence.js";
 import { buyerSettings, configureBuyer, rejectBuyerAsSeller } from "./invoice-buyer.js";
 import { liveAlias, requestMatches, learnedAlias, sellerCandidates, supplierSearch } from "./invoice-search.js";
 import {
@@ -479,6 +480,13 @@ export class InvoiceController {
       .header("Content-Disposition", "attachment")
       .type(preview ? "image/webp" : file.mime)
       .send(bytes);
+  }
+  @Get(":id/purchase-options")
+  @Permissions("invoice.workspace","invoice.approve")
+  purchaseOptions(@Param("id") key:string,@Req() req:Request,@Query() query:unknown){
+    if(!mayPost(req))throw new ForbiddenException();
+    const q=z.object({term:z.string().trim().max(80).default(""),page:z.coerce.number().int().min(1).max(100000).default(1)}).parse(query);
+    return purchaseOptions(this.service.db,id.parse(key),q.term,q.page);
   }
   @Post(":id/posting")
   @Permissions("invoice.workspace","invoice.approve")

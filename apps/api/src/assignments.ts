@@ -16,6 +16,7 @@ import type { FastifyRequest } from "fastify";
 import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import { currentEvent, eventInput, followUp, lockRun, recordTask } from "./purchase-events.js";
+import { extraPrefix } from "./invoice-evidence.js";
 import { PrismaService } from "./prisma.service.js";
 import { BranchScopeService, Permissions } from "./security.js";
 import type { SessionRecord } from "./session.service.js";
@@ -119,6 +120,7 @@ export class AssignmentService {
             supplierId: true,
             number: true,
             snapshot: true,
+            invoiceShares: { where: { cost:{reversedVersion:null} },select:{lineKey:true} },
             purchaseAssignments: {
               where: { quantity: { gt: 0 } },
               select: {
@@ -199,7 +201,7 @@ export class AssignmentService {
           unit: f.unit,
           supplier: f.supplier,
           quantity: f.quantity,
-          free: free.toFixed(),
+          free: s.invoiceShares.some(p=>p.lineKey===lineKey)||s.purchaseAssignments.some(a=>a.lineKey===extraPrefix+lineKey) ? "0" : free.toFixed(),
           shares: shares.map(a => ({
             agent: a.agent,
             quantity: a.quantity.toFixed(),
@@ -208,7 +210,7 @@ export class AssignmentService {
           })),
         };
       });
-      if (s.purchaseAssignments.some(a => !seen.has(a.lineKey))) throw conflict();
+      if (s.purchaseAssignments.some(a => !seen.has(a.lineKey.replace(/^extra:/,"")))) throw conflict();
       return {
         id: s.id,
         number: s.number,
@@ -347,7 +349,7 @@ export class AssignmentService {
       const snapshot = r.sheet.snapshot;
       if (!Array.isArray(snapshot)) throw conflict();
       const item = snapshot.find(
-        (v, i) => ((v as { sheetLineId?: string } | null)?.sheetLineId ?? "legacy-" + i) === r.lineKey
+        (v, i) => ((v as { sheetLineId?: string } | null)?.sheetLineId ?? "legacy-" + i) === r.lineKey.replace(/^extra:/,"")
       );
       const f = frozen.safeParse(item);
       if (!f.success) throw conflict();
@@ -359,6 +361,7 @@ export class AssignmentService {
         supplierId: r.sheet.supplierId,
         event: currentEvent(r.events, r.version),
         number: r.sheet.number,
+        ...(r.lineKey.startsWith(extraPrefix)?{supplementary:true}:{}),
         supplier: f.data.supplier,
         name: f.data.name,
         sku: f.data.sku,

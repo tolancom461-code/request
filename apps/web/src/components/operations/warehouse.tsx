@@ -34,6 +34,7 @@ import { Comparison, Price, money, recent } from "./comparison";
 import { estimate, Sheet, supplierLists, usePrint, type List } from "./sheets";
 import { Icon } from "./icons";
 
+const Variances = lazy(async () => ({default:(await import("./variances")).Variances}));
 const Dispatch = lazy(async () => ({ default: (await import("./assignments")).Dispatch }));
 
 function Adjustments({ close }: { close: () => void }) {
@@ -117,6 +118,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
   const [board, load] = useState<{ endpoint: string; data?: Board; failed?: boolean; partial?: boolean }>(),
     [quote, price] = useState<{ ids: string; values: Prices }>(),
     [priceError, problem] = useState(false);
+  const [variance,viewVariance]=useState(false);
   const [tab, choose] = useState(0),
     [archive, history] = useState(false),
     [filter, select] = useState(0),
@@ -476,6 +478,8 @@ export function WarehousePage(p: Props & { detail?: string }) {
   const compared = b?.groups.find(g => g.itemId === comparison);
   const completed = b?.groups.filter(g => done(b, g)).length ?? 0;
   const options = batches.filter(x => !x.issuedAt);
+  const allowVariance = p.live && p.permissions.includes("purchase.assign") && p.permissions.includes("warehouse.process");
+  if(variance&&allowVariance)return <Suspense fallback={<p>…</p>}><Variances back={()=>viewVariance(false)}/></Suspense>;
   return (
     <div className="rom-ops area">
       {portal}
@@ -527,6 +531,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
                 {s}
               </button>
             ))}
+            {allowVariance&&<button onClick={()=>viewVariance(true)}>{t("فروقات المشتريات","Purchase variances","خریداری کے فرق")}</button>}
           </div>
           {!archive && (
             <button

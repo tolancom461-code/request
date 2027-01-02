@@ -53,6 +53,12 @@
 
 يتفرّد `active_key` بالفاتورة وموضع السطر الساري. عند الاستبدال أو الإلغاء يُفرّغ المفتاح وتُسجّل نسخة العكس في `reversed_version` وتبقى السطور القديمة محفوظة. فتح التصحيح يزيل مؤشر المسودة دون المساس بنسخة المراجعة أو آخر أثر سارٍ. يمنع [حارس البطاقات](../apps/api/src/master-data-integrity.service.ts) تغيير وحدة الأساس ذات تاريخ التكلفة.
 
+يضيف [الترحيل 30](../prisma/migrations/20270102103000_purchase_variances/migration.sql) سبب الشراء المستقل الاختياري `outside_reason` على سطر التكلفة وجداول المقارنة التالية.
+
+- `invoice_purchase_shares` يربط التكلفة بالقائمة ومعرّف السطر داخل لقطة الإصدار ويحفظ الكمية بوحدة الأساس ونصيبها الصافي. يبقى سجل التوزيع بعد عكس التكلفة ويُستبعد من المجاميع. لا يُعاد تصنيف فواتير قديمة بلا توزيع أو سبب تلقائيًا.
+- `purchase_variance_decisions` يحتفظ بمعرّف العملية والهدف وبصمة العرض ولقطة الأدلة والقرار والكمية والسبب والمنفّذ والوقت. الهدف هو القائمة والسطر أو سطر التكلفة المستقل. تُقرأ القرارات بترتيب الأحدث لكل هدف.
+- `purchase_variance_policies` يخصّص لكل نطاق صنف أو فئة سجلًا بنسبتين وسقف قيمة اختياري ورقم مراجعة لمنع الكتابة المتعارضة. لا يغيّر هذا الترحيل الصلاحيات أو أرصدة المخزون.
+
 يربط `invoice_supplier_rules` المقترح بالفاتورة والنسخة والمورد. تحفظ القاعدة صورة الحقول النصية ومفتاح الهوية وتاريخ السريان. يُملأ `active_key` للقاعدة المعتمدة وحدها ويُفرّغ عند السحب. تُحفظ هوية صاحب قرار السحب ووقته في جدولي قواعد المورد والصنف دون محو الاعتماد. لا تُعدّل بطاقات الموردين أو الأصناف.
 
 يمكن أن تكون نسخة الاقتراح `draft` أو `reviewed_json`. تسجّل `submittedRules` في نسخة الإرسال المبكر نوع الاختيار ومواضع البنود المطلوبة، وقد يكون لبعضها قاعدة قائمة. للعينة المستقلة تحمل النسخة الأولى النوع `sample` بدل `received` مع بقاء حالة الاستلام العادية. تحمل نسخة المراجعة النهائية للعينة نتيجة `evaluation` أو سبب تعذر المقارنة. تستخدم هذه التغييرات أعمدة JSON والنوع الحالية بلا ترحيل. راجع [حساب العينة](../apps/api/src/invoice-evaluation.ts).
@@ -167,7 +173,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-63 جدولًا · 502 عمودًا · 117 علاقة · 7 مجموعات قيم · 29 ترحيلًا في المشروع
+66 جدولًا · 522 عمودًا · 120 علاقة · 7 مجموعات قيم · 30 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -200,6 +206,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261230160000_catalog_changes](../prisma/migrations/20261230160000_catalog_changes/migration.sql)
 - [20261230190000_meal_workflow](../prisma/migrations/20261230190000_meal_workflow/migration.sql)
 - [20261231173000_invoice_posting](../prisma/migrations/20261231173000_invoice_posting/migration.sql)
+- [20270102103000_purchase_variances](../prisma/migrations/20270102103000_purchase_variances/migration.sql)
 
 ### القيم المتاحة
 
@@ -1009,6 +1016,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 | العمود | الحقل | النوع | الخصائص |
 | --- | --- | --- | --- |
+| `outside_reason` | `outsideReason` | `String?` | `@db.VarChar(500)` |
 | `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
 | `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
 | `version` | `version` | `Int` | — |
@@ -1032,6 +1040,49 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - `item` ← `items` · `@relation(fields:[itemId],references:[id],onDelete:Restrict)`
 - `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
 - `baseUnit` ← `units` · `@relation(fields:[baseUnitId],references:[id],onDelete:Restrict)`
+
+### invoice_purchase_shares · InvoicePurchaseShare
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `cost_id` | `costId` | `String` | `@db.Char(36)` |
+| `sheet_id` | `sheetId` | `String` | `@db.Char(36)` |
+| `line_key` | `lineKey` | `String` | `@db.Char(36)` |
+| `quantity` | `quantity` | `Decimal` | `@db.Decimal(40,12)` |
+| `net` | `net` | `Decimal` | `@db.Decimal(36,12)` |
+
+`@@id([costId,sheetId,lineKey])` · `@@index([sheetId,lineKey])`
+
+- `cost` ← `invoice_cost_lines` · `@relation(fields:[costId],references:[id],onDelete:Restrict)`
+- `sheet` ← `warehouse_sheets` · `@relation(fields:[sheetId],references:[id],onDelete:Restrict)`
+
+### purchase_variance_decisions · PurchaseVarianceDecision
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @db.Char(36)` |
+| `target` | `target` | `String` | `@db.VarChar(80)` |
+| `fingerprint` | `fingerprint` | `String` | `@db.Char(64)` |
+| `action` | `action` | `String` | `@db.VarChar(24)` |
+| `quantity` | `quantity` | `Decimal` | `@db.Decimal(40,12)` |
+| `note` | `note` | `String` | `@db.VarChar(500)` |
+| `actor_id` | `actorId` | `String` | `@db.Char(36)` |
+| `evidence` | `evidence` | `Json` | — |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@index([actorId])` · `@@unique([target,fingerprint])` · `@@index([target,createdAt])`
+
+- `actor` ← `users` · `@relation(fields:[actorId],references:[id],onDelete:Restrict)`
+
+### purchase_variance_policies · PurchaseVariancePolicy
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `scope` | `scope` | `String` | `@id @db.VarChar(48)` |
+| `shortage` | `shortage` | `Decimal` | `@db.Decimal(12,6)` |
+| `surplus` | `surplus` | `Decimal` | `@db.Decimal(12,6)` |
+| `ceiling` | `ceiling` | `Decimal?` | `@db.Decimal(24,6)` |
+| `revision` | `revision` | `Int` | `@default(1)` |
 
 ### invoice_purchase_drafts · InvoicePurchaseDraft
 

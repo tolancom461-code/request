@@ -1,0 +1,22 @@
+.pv{min-width:0;width:100%;color:inherit}
+.pv-panel{padding:clamp(10px,2vw,24px)}
+.pv .pv-bar,.pv .pv-share{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-block:12px}
+.pv .pv-bar>input,.pv .pv-bar>select,.pv .pv-share>label{width:auto;flex:1 1 9rem;min-width:0}
+.pv .pv-bar>button,.pv .pv-line>span{white-space:nowrap}
+.pv input,.pv select{max-width:100%;min-height:40px;border:1px solid #bfd8cf;border-radius:9px;background:white;color:#163d34;padding:6px 10px;font:inherit}
+.pv .pv-bar button[aria-pressed=true]{background:#17644d;color:white}
+.pv .pv-line,.pv .pv-detail{border:1px solid #cee2dc;padding:14px;border-radius:12px;margin:8px 0;background:#f6fbf8;overflow-wrap:anywhere;white-space:normal;text-align:start}
+.pv .pv-line>span{margin-inline-start:12px}
+.pv .pv-line>select{width:100%;margin-top:8px}
+.pv .pv-tag{padding:5px 9px;border-radius:9px;background:#e6f1ec}
+.pv .pv-bad,.pv [role=alert]{color:#98221b}
+.pv .pv-scroll{overflow:auto;max-height:65vh}
+.pv .pv-scroll table{width:100%;min-width:820px;border-collapse:collapse}
+.pv .pv-scroll th,.pv .pv-scroll td{padding:10px;text-align:start;border-bottom:1px solid #e5eee9}
+.pv .pv-scroll th{position:sticky;top:0;background:#ecf5f0;z-index:1}
+.pv .pv-scroll td:first-child{min-width:140px}
+.pv small{display:block;line-height:1.7}
+.pv summary{cursor:pointer;color:#17644d}
+.pv .pv-share>div{flex:2 1 14rem}
+.pv .pv-share input{width:100%;box-sizing:border-box}
+@media(max-width:700px){.pv .pv-detail{max-width:75vw;position:sticky;inset-inline-start:0}.pv .pv-bar>button{min-height:40px}}

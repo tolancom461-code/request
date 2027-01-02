@@ -182,7 +182,7 @@ export async function followUp(tx: Prisma.TransactionClient, runId: string) {
     const { sheet, agent, agentId, lineKey } = assignment;
     const row = Array.isArray(sheet.snapshot)
       ? sheet.snapshot.find(
-          (v, i) => ((v as { sheetLineId?: string } | null)?.sheetLineId ?? "legacy-" + i) === lineKey
+          (v, i) => ((v as { sheetLineId?: string } | null)?.sheetLineId ?? "legacy-" + i) === lineKey.replace(/^extra:/,"")
         )
       : null;
     const frozen = row as { name?: string; supplier?: string } | null;

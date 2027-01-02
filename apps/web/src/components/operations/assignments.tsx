@@ -400,6 +400,7 @@ export function Dispatch({ runId, live, close }: { runId: string; live: boolean;
 }
 
 type Task = {
+  supplementary?: boolean;
   itemId?:string;
   id: string;
   runId: string;
@@ -449,6 +450,7 @@ function TaskCard({
     <div className="sp-task">
       <div>
         <strong><LibraryPhoto id={row.itemId}/>{row.name}</strong>
+        {row.supplementary&&<small>{t("تكليف تكميلي · المتبقي فقط","Supplement · remaining quantity only","صرف باقی مقدار")}</small>}
         <small>
           {row.sku} · {row.number}
         </small>

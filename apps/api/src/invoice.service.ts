@@ -427,6 +427,7 @@ export class InvoiceService {
                 snapshot: json({
                   supplierId: d.supplierId,
                   supplier: d.romSupplier,
+                  reason: d.reason,
                   supplierCode: d.romSupplierCode,
                   reference: d.reference,
                   date: d.date,
