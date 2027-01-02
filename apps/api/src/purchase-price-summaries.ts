@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { ConflictException } from "@nestjs/common";
 import { Prisma, type PurchasePriceSummary } from "@prisma/client";
 import { activeItemUnits } from "./operations-data.js";
 import { HistoricalItemPurchaseHistory, type CardHistoryItem, type CardHistorySupplier } from "./historical-item-purchases.js";
-import { comparisonPrices, comparisonTotals, emptyComparison, type ComparisonTotals } from "./warehouse-prices.js";
+import { comparisonPrices, comparisonTotals, emptyComparison, purchaseReference, type ComparisonTotals } from "./warehouse-prices.js";
 
 type Tx = Prisma.TransactionClient;
 type Units = Awaited<ReturnType<typeof activeItemUnits>>;
@@ -46,7 +47,7 @@ const nativeFields = {
 } as const;
 
 // The rebuild and the uncached path use the same matching, tax and duplicate rules.
-async function calculate(tx: Tx, items: Context[], history = new HistoricalItemPurchaseHistory()) {
+async function calculate(tx: Tx, items: Context[], history = new HistoricalItemPurchaseHistory(), approving?:string) {
   const suppliers = new Map(items.flatMap(item => item.suppliers).map(s => [s.id, s]));
   const where = { itemId: { in: items.map(item => item.id) } };
   const imported = await history.loadMany(tx, items, [...suppliers.values()],
@@ -55,14 +56,24 @@ async function calculate(tx: Tx, items: Context[], history = new HistoricalItemP
     ...nativeFields, allocation: { select: { sheet: { select: { number: true } } } },
   } })).map(({ allocation, ...row }) => ({ ...row, sheetNumber: allocation.sheet?.number })));
   const openings = grouped(await tx.openingPurchase.findMany({ where, select: nativeFields }));
+  const posted = grouped(await tx.invoiceCostLine.findMany({ where: { ...where, reversedVersion: null }, select: {...nativeFields,invoiceId:true} }));
   const projections: Projection[] = [];
   for (const item of items) {
     const actual = receipts.get(item.id) ?? [];
     const opening = openings.get(item.id) ?? [];
-    const prices = comparisonTotals(item.units, imported.get(item.id) ?? [], actual, opening);
+    const invoices = posted.get(item.id) ?? [];
+    const incoming = approving && invoices.find(row => row.invoiceId === approving);
+    if (incoming) {
+      const ref = purchaseReference(incoming.invoiceReference);
+      const day = incoming.purchasedOn.toISOString().slice(0,10);
+      if (ref && imported.get(item.id)?.some(row => row.supplierId === incoming.supplierId && row.purchasedOn === day &&
+        [row.documentNumber,row.invoiceReference].some(value => purchaseReference(value) === ref)))
+        throw new ConflictException("Invoice already imported.");
+    }
+    const prices = comparisonTotals(item.units, imported.get(item.id) ?? [], actual, opening, invoices);
     const counts = new Map(item.suppliers.map(s => [s.id, 0]));
     // An opening can predate the operational link. Never create a supplier link here.
-    for (const row of [...actual, ...opening]) counts.set(row.supplierId, (counts.get(row.supplierId) ?? 0) + 1);
+    for (const row of [...actual, ...opening, ...invoices]) counts.set(row.supplierId, (counts.get(row.supplierId) ?? 0) + 1);
     for (const [supplierId, nativeCount] of counts) {
       projections.push({ itemId: item.id, supplierId, nativeCount, baseUnitId: item.baseUnitId,
         inputKey: item.inputKey, totals: prices.get(supplierId) ?? emptyComparison() });
@@ -130,7 +141,8 @@ async function readStored(tx: Tx, ids: string[]) {
     FROM purchase_price_summaries p JOIN purchase_price_state v ON v.id = 1 AND v.revision = p.history_revision
     WHERE p.item_id IN (${Prisma.join(ids)}) AND p.native_count =
       (SELECT COUNT(*) FROM purchase_receipts r WHERE r.item_id=p.item_id AND r.supplier_id=p.supplier_id)
-      + (SELECT COUNT(*) FROM opening_purchases o WHERE o.item_id=p.item_id AND o.supplier_id=p.supplier_id)`;
+      + (SELECT COUNT(*) FROM opening_purchases o WHERE o.item_id=p.item_id AND o.supplier_id=p.supplier_id)
+      + (SELECT COUNT(*) FROM invoice_cost_lines c WHERE c.item_id=p.item_id AND c.supplier_id=p.supplier_id AND c.reversed_version IS NULL)`;
 }
 
 function fromStored(p: PurchasePriceSummary): ComparisonTotals | null {
@@ -146,7 +158,7 @@ function fromStored(p: PurchasePriceSummary): ComparisonTotals | null {
   }
   if (!p.lastPurchasedOn || !p.lastMovementId || !p.lastAmount || !p.lastBaseQuantity?.gt(0)
     || !p.totalBaseQuantity.gt(0) || !p.lastCost || !p.averageCost || !p.minimumCost || !p.maximumCost
-    || (p.lastSource !== "warehouse" && p.lastSource !== "opening" && p.lastSource !== "historical")) return null;
+    || (p.lastSource !== "invoice" && p.lastSource !== "warehouse" && p.lastSource !== "opening" && p.lastSource !== "historical")) return null;
   t.last = { id: p.lastMovementId, supplierId: p.supplierId, source: p.lastSource,
     date: p.lastPurchasedOn.toISOString().slice(0,10), document: p.lastDocument ?? "",
     amount: new Decimal(p.lastAmount), base: new Decimal(p.lastBaseQuantity), order: 0, references: [] };
@@ -182,7 +194,7 @@ export async function invalidatePurchaseHistory(tx: Pick<Tx, "$executeRaw">) {
   if (count !== 1) throw new Error("Missing purchase price revision.");
 }
 
-async function prepare(tx: Tx, ids: string[], history?: HistoricalItemPurchaseHistory) {
+async function prepare(tx: Tx, ids: string[], history?: HistoricalItemPurchaseHistory, approving?:string) {
   const state = await tx.purchasePriceState.findUniqueOrThrow({ where: { id: 1 } });
   const items = await tx.item.findMany({
     where: { id: { in: ids } }, select: { id: true, sku: true, barcode: true, nameAr: true,
@@ -192,7 +204,7 @@ async function prepare(tx: Tx, ids: string[], history?: HistoricalItemPurchaseHi
   const current = contexts(items.map(({supplierLinks, ...i}) => ({
     ...i, suppliers: supplierLinks.map(({ supplier: s }) => ({ id: s.id, code: s.supplierCode, name: s.supplierName })),
   })), await activeItemUnits(tx, ids));
-  const projections = await calculate(tx, current, history);
+  const projections = await calculate(tx, current, history, approving);
   return { revision: state.revision, projections };
 }
 
@@ -201,6 +213,18 @@ export async function refreshPurchasePrices(tx: Tx, itemId: string, suppliers: s
   const affected = new Set(suppliers);
   const batch = await prepare(tx, [itemId]);
   await store(tx, batch.projections.filter(p => affected.has(p.supplierId)), batch.revision);
+}
+
+// Locks for all affected items are already held. Remove obsolete summaries even
+// when the supplier has no item link and its last posting has just been reversed.
+export async function refreshInvoicePrices(tx: Tx, ids: string[], supplierId: string, approving?:string) {
+  if (!ids.length) return;
+  const batch = await prepare(tx, ids, undefined, approving);
+  const prices = batch.projections.filter(p => p.supplierId === supplierId);
+  const present = new Set(prices.map(p => p.itemId));
+  const missing = ids.filter(id => !present.has(id));
+  if (missing.length) await tx.purchasePriceSummary.deleteMany({where:{supplierId,itemId:{in:missing}}});
+  await store(tx, prices, batch.revision);
 }
 
 function verify(p: Projection, stored: PurchasePriceSummary | undefined) {

@@ -89,6 +89,8 @@ function useLabels() {
     draft: t("مسودات", "Drafts", "مسودے"),
     attention: t("تحتاج مراجعة", "Check", "جائزہ"),
     duplicate: t("اشتباه تكرار", "Duplicates", "نقل"),
+    approved: t("معتمدة","Approved","منظور شدہ"),
+    cancelled: t("ملغاة","Cancelled","منسوخ شدہ"),
     reviewed: t("تمت المراجعة", "Reviewed", "مکمل"),
     purchases: t("مسودات الشراء", "Purchase drafts", "خریداری کے مسودے"),
     supplier: t("اسم المورد بالأصل", "Supplier", "سپلائر"),
@@ -142,6 +144,7 @@ function useLabels() {
     item: t("مطابقة الصنف", "Match item", "شے کا انتخاب"),
     amount: t("الكمية أو السعر أو الخصم", "Check quantity, price and discount", "رقم"),
     lineTotal: t("فرق في حساب السطر", "Line mismatch", "فرق"),
+    priceQuantityMismatch: t("راجع الكمية وسعر الوحدة والصافي", "Check quantity, price and net", "مقدار، قیمت اور خالص رقم چیک کریں"),
     quantityCheck: t(
       "تحقق من الكمية. للبند مبلغ موجب وكمية صفرية أو غير مقروءة",
       "Check quantity against the positive line total",
@@ -224,7 +227,7 @@ function Lookup({ kind, onPick }: { kind: string; onPick: (v: MapRow) => void })
     </div>
   );
 }
-export function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
+export function Original({ files, line, filePath = "/file/" }: { files: MapRow[]; line?: MapRow; filePath?: string }) {
   const { t } = useText(),
     [index, pick] = useState(0),
     [url, set] = useState(""),
@@ -253,7 +256,7 @@ export function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
     let attempt = 0;
     const load = async () => {
       try {
-        const r = await workspaceFetch(endpoint + "/file/" + file.id + (preview ? "?view=preview" : ""), {
+        const r = await workspaceFetch(endpoint + filePath + file.id + (preview ? "?view=preview" : ""), {
           cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])
         });
         if (!active) return;
@@ -278,7 +281,7 @@ export function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
       controller.abort();
       if (src) URL.revokeObjectURL(src);
     };
-  }, [file.id,preview]);
+  }, [file.id,preview,filePath]);
   const box = line?.box;
   return (
     <section className="iv-source">
@@ -304,7 +307,7 @@ export function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
           </>
         )}
         {url && (
-          <a href={pdf ? url : endpoint + "/file/" + file.id} download={file.name}>
+          <a href={pdf ? url : endpoint + filePath + file.id} download={file.name}>
             {t("حفظ الأصل", "Download", "اصل محفوظ کریں")}
           </a>
         )}
@@ -336,14 +339,56 @@ export function Original({ files, line }: { files: MapRow[]; line?: MapRow }) {
     </section>
   );
 }
-function PurchaseDraft({ draft }: { draft: MapRow }) {
+type PostingAction = "approve" | "cancel" | "correct";
+function PurchaseDecision({doc,disabled,submit}:{
+  doc:MapRow;disabled:boolean;submit:(action:PostingAction,reason:string)=>void;
+}){
+  const {t}=useLabels();
+  const [choice,choose]=useState<PostingAction>(),[reason,explain]=useState("");
+  const d=doc.purchaseDraft.snapshot;
+  const approved=doc.status==="approved", pending=doc.status==="reviewed";
+  const by=doc.versions[0];
+  const titles={
+    approve:t("اعتماد الفاتورة","Approve invoice","انوائس منظور کریں"),
+    cancel:t("إلغاء الاعتماد","Cancel approval","منظوری منسوخ کریں"),
+    correct:t("فتح للتصحيح","Open correction","تصحیح کریں"),
+  };
+  return <section className="iv-card iv-posting">
+    {!pending&&<p><b>{approved?t("اعتمدها","Approved by","منظور کنندہ"):t("ألغى اعتمادها","Cancelled by","منسوخ کنندہ")}</b>
+      {" "}<bdi>{by.actor?.username} · {new Date(by.createdAt).toLocaleString()}</bdi> {doc.draft?.posting?.reason}</p>}
+    {!choice?<div className="iv-flex">
+      {pending&&<button disabled={disabled} className="primary" onClick={()=>choose("approve")}>{titles.approve}</button>}
+      {approved&&<button disabled={disabled} className="iv-reverse" onClick={()=>choose("cancel")}>{titles.cancel}</button>}
+      <button disabled={disabled} onClick={()=>choose("correct")}>{titles.correct}</button>
+    </div>:<div role="group" aria-label={titles[choice]}>
+      <strong>{titles[choice]} · {d.supplier} · <bdi>{d.reference} · {d.totals.total} {d.currency}</bdi></strong>
+      <p>{choice==="approve"
+        ?t("سيُحدّث روم أسعار الشراء من صافي البنود قبل الضريبة. لن تُسجّل حركة مخزون أو دفعة.","Updates purchase costs before tax. No stock or payment is recorded.","ٹیکس سے پہلے قیمتیں بدلیں گی، اسٹاک یا ادائیگی نہیں۔")
+        :choice==="cancel"
+          ?t("سيُستبعد أثر الفاتورة من الأسعار ويُحفظ سجل الاعتماد.","Prices will exclude this invoice. Its history is retained.","قیمتوں سے انوائس کا اثر ختم ہو گا، ریکارڈ محفوظ رہے گا۔")
+          :doc.activePosting?t("تبقى الأسعار الحالية حتى اعتماد التصحيح. لا تغيّر المورد أو رقم الفاتورة.","Current prices stay until reapproval. Keep the supplier and reference.","دوبارہ منظوری تک قیمتیں برقرار رہیں گی۔ سپلائر اور نمبر برقرار رکھیں۔")
+          :t("ستعود الفاتورة إلى مسودة للمراجعة.","Returns the invoice to draft.","انوائس مسودہ بن جائے گی۔")}</p>
+      {choice!=="approve"&&<label>{t("السبب","Reason","وجہ")}<input required maxLength={500} disabled={disabled} value={reason} onChange={e=>explain(e.target.value)}/></label>}
+      <div className="iv-flex">
+        <button disabled={disabled||(choice!=="approve"&&!reason.trim())} className={choice==="cancel"?"iv-reverse":"primary"}
+          onClick={()=>submit(choice,reason.trim())}>{t("تأكيد","Confirm","تصدیق")} · {titles[choice]}</button>
+        <button disabled={disabled} onClick={()=>{choose(undefined);explain("")}}>{t("تراجع","Back","واپس")}</button>
+      </div>
+    </div>}
+  </section>
+}
+
+function PurchaseDraft({ draft, status, sample }: { draft: MapRow; status:string; sample:boolean }) {
   const { t, labels } = useLabels();
   const d = draft.snapshot;
   return (
     <section className="iv-card iv-purchase">
       <div className="iv-flex">
         <strong>
-          {t("مسودة شراء بانتظار الاعتماد", "Purchase draft awaiting approval", "خریداری منظوری کی منتظر ہے")}
+          {sample ? t("عينة قياس فقط","Evaluation only","صرف جانچ")
+            : status === "approved" ? t("تفاصيل الشراء المعتمد","Approved purchase details","منظور شدہ خریداری کی تفصیلات")
+            : status === "cancelled" ? t("تفاصيل الشراء الملغى","Cancelled purchase details","منسوخ شدہ خریداری کی تفصیلات")
+            : t("مسودة شراء بانتظار الاعتماد", "Purchase draft awaiting approval", "خریداری منظوری کی منتظر ہے")}
         </strong>
         <bdi>
           {d.supplierCode} · {d.supplier}
@@ -1004,7 +1049,30 @@ export function InvoicePage({ live }: { live: boolean }) {
             : t("تم الحفظ", "Saved", "محفوظ")
       );
     });
-  const readonly = busy || conflicted || doc?.status === "reviewed" || doc?.status === "queued";
+  const closed=["reviewed","approved","cancelled"].includes(doc?.status);
+  const readonly = busy || conflicted || closed || doc?.status === "queued";
+  const post=(action:PostingAction, reason:string)=>run(async()=>{
+    if(!doc||conflicted)return;
+    const payload={action,version:doc.version,...(action==="approve"?{}:{reason})};
+    try {
+      await send(path+"/posting",payload);
+    }catch(e){
+      if(e instanceof Error && e.message==="400"){
+        msg(t("تعذّر الاعتماد. راجع التاريخ والعملة والوحدات والمبالغ وحالة البطاقات.","Check date, currency, amounts, units and active records.","تاریخ، کرنسی، رقم، اکائیاں اور ریکارڈ چیک کریں۔"));return;
+      }
+      if(e instanceof Error && e.message==="409")throw e;
+      setConflicted(true);
+      msg(t("لم يتأكد الحفظ. حمّل آخر نسخة قبل المحاولة.","Result unknown. Reload the invoice.","تازہ انوائس کھولیں۔"));return;
+    }
+    try{
+      const updated=await get(path);
+      if(updated.version<=doc.version)throw new Error();
+      apply(updated);
+      msg(t("حُفظ القرار","Decision saved","فیصلہ محفوظ ہے"));
+    }catch{
+      setConflicted(true);msg(t("حُفظ القرار. حمّل آخر نسخة.","Saved. Load latest version.","محفوظ ہے۔ تازہ نسخہ کھولیں۔"));
+    }
+  });
   const isSample = doc?.versions.some((v: MapRow) => v.kind === "sample");
   const proposals =
     (data?.proposeSupplier ? 1 : 0) + (data?.items.filter((l: MapRow) => l.propose).length ?? 0);
@@ -1165,6 +1233,8 @@ export function InvoicePage({ live }: { live: boolean }) {
                 "draft",
                 "reviewed",
                 "purchases",
+                "approved",
+                "cancelled",
                 "duplicate",
                 "failed",
               ].map(k => (
@@ -1204,7 +1274,7 @@ export function InvoicePage({ live }: { live: boolean }) {
               list.rows.map((x: MapRow) => (
                 <button className="iv-row" key={x.id} disabled={busy} onClick={() => inspect(x.id)}>
                   <bdi>{x.number}</bdi>
-                  <strong>{x.supplierName || x.files[0].name}</strong>
+                  <strong>{x.supplierName || x.files[0]?.name || t("المرفق غير متاح", "No attachment", "فائل دستیاب نہیں")}</strong>
                   <span>
                     {x.reference} · {x.issuedOn?.slice(0, 10)}
                     {x.grandTotal != null && (
@@ -1214,7 +1284,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                       </>
                     )}
                   </span>
-                  <span>{labels[x.purchaseDraft ? "purchases" : x.status]}</span>
+                  <span>{labels[x.purchaseDraft && x.status==="reviewed" && !x.versions?.length ? "purchases" : x.status]}</span>
                 </button>
               ))
             )}
@@ -1281,7 +1351,7 @@ export function InvoicePage({ live }: { live: boolean }) {
               <span role="alert">{labels[doc.jobs[0].error] || doc.jobs[0].error}</span>
             )}
             <button
-              disabled={readonly || !list?.settings.enabled}
+              disabled={readonly || !!doc.activePosting || !doc.files.length || !list?.settings.enabled}
               onClick={() => {
                 if (
                   confirm(
@@ -1298,7 +1368,7 @@ export function InvoicePage({ live }: { live: boolean }) {
               {t("قراءة بالذكاء الاصطناعي", "AI read", "پڑھیں")}
             </button>
             <button
-              disabled={readonly || !doc.versions.some((x: MapRow) => x.kind === "raw_json")}
+              disabled={readonly || !!doc.activePosting || !doc.versions.some((x: MapRow) => x.kind === "raw_json")}
               onClick={() => action("process")}
             >
               {t("إعادة مطابقة المحفوظ", "Rematch saved JSON", "دوبارہ ملائیں")}
@@ -1315,9 +1385,14 @@ export function InvoicePage({ live }: { live: boolean }) {
             )}
           </div>
           {preview && <MatchPreview result={preview} close={() => showPreview(undefined)} />}
-          {doc.purchaseDraft && <PurchaseDraft draft={doc.purchaseDraft} />}
+          {doc.activePosting && doc.status!=="approved" && <p role="status">{t("تصحيح قيد المراجعة. يظل اعتماد النسخة السابقة ساريًا حتى اعتماد التصحيح. احتفظ بالمورد والمرجع.","Correction pending. Previous prices remain active. Keep supplier and reference.","تصحیح زیر غور ہے۔ سابقہ قیمتیں برقرار ہیں۔ سپلائر اور حوالہ برقرار رکھیں۔")} <bdi>v{doc.activePosting}</bdi></p>}
+          {doc.purchaseDraft && <PurchaseDraft draft={doc.purchaseDraft} status={doc.status} sample={!!isSample} />}
+          {doc.purchaseDraft && doc.mayPost && !isSample && !doc.historicalId && closed &&
+            <PurchaseDecision key={doc.id+":"+doc.version} doc={doc} disabled={busy||conflicted||dirty} submit={post}/>}
+
           <div className="iv-split">
-            <Original files={doc.files} line={line} />
+            {doc.files.length ? <Original files={doc.files} line={line} /> :
+              <p role="alert">{t("المرفق غير متاح", "No attachment", "فائل دستیاب نہیں")}</p>}
             <section className="iv-card">
               <details open={!data && doc.status !== "queued"}>
                 <summary>{t("ملف JSON وسجل النسخ", "JSON and versions", "ریکارڈ")}</summary>
@@ -1355,7 +1430,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                       }
                     }}
                   />
-                  <button disabled={!json || readonly} onClick={() => action("import")}>
+                  <button disabled={!json || readonly || !!doc.activePosting} onClick={() => action("import")}>
                     {t("استيراد JSON الأصلي", "Import raw JSON", "درآمد")}
                   </button>
                   {json && (
@@ -1460,6 +1535,12 @@ export function InvoicePage({ live }: { live: boolean }) {
                           : t("حدد مورد روم", "Select supplier", "سپلائر منتخب کریں")}
                       </strong>
                     </div>
+                    {!dirty && data.taxDifference && (
+                      <p className="iv-error" role="alert">
+                        {data.taxDifference.name} · {t("راجع الرقم الضريبي في الأصل. الاختلاف في الخانة رقم", "Check VAT ID against original. Differing digit", "اصل ٹیکس نمبر چیک کریں۔ مختلف ہندسہ")}
+                        {" "}{data.taxDifference.position} {t("من اليسار", "from left", "بائیں سے")}
+                      </p>
+                    )}
                     {!data.supplierId && data.supplierAlternatives?.length > 0 && (
                       <div className="iv-flex">
                         <span>
@@ -1536,13 +1617,20 @@ export function InvoicePage({ live }: { live: boolean }) {
                         {l.quantity} {l.unit} × {l.price}
                       </span>
                       <strong>
-                        {!dirty && l.calc.problems.length === 0 && !data.historyIssues?.[i] ? "✓" : "○"}
+                        {!dirty && l.calc.extension ? <span className="iv-error">{labels.priceQuantityMismatch}</span>
+                          : !dirty && l.calc.problems.length === 0 && !data.historyIssues?.[i] ? "✓" : "○"}
                       </strong>
                     </button>
                   ))}
                   <fieldset disabled={readonly}>
                     {line && (
                       <div className="iv-line">
+                        {!dirty && line.calc?.extension && (
+                          <p role="alert" className="iv-error">
+                            <bdi dir="ltr">{line.quantity} × {line.price} = {line.calc.extension}</bdi>
+                            {" · "}{t("الصافي المطبوع", "Printed net", "درج خالص رقم")} {line.net}
+                          </p>
+                        )}
                         {!dirty && line.calc?.quantityHint && (
                           <p role="note">
                             {t(
@@ -1750,6 +1838,19 @@ export function InvoicePage({ live }: { live: boolean }) {
                           </p>
                         ) : (
                           <>
+                            {!dirty && !line.unit && line.unitSuggestion && (
+                              <p role="note">
+                                {t("الوحدة مفقودة. راجع المطابقة السابقة ثم أكّد الربط", "Unit missing. Review previous match, then confirm", "اکائی غائب ہے۔ سابقہ ربط دیکھ کر تصدیق کریں")}
+                                {" "}<button onClick={() => {
+                                  const hint = line.unitSuggestion;
+                                  editLine({ itemId: hint.itemId, romName: hint.name, base: hint.base, unit: hint.unit,
+                                    factor: hint.factor, propose: false, units: undefined, evidence: "savedChoice" });
+                                }}>
+                                  {line.unitSuggestion.name} · {line.unitSuggestion.sku} · {line.unitSuggestion.unit}
+                                  {" × "}{line.unitSuggestion.factor} {line.unitSuggestion.base}
+                                </button>
+                              </p>
+                            )}
                             <h4>
                               <LibraryPhoto id={line.itemId}/>{line.romName || labels.item} · {labels[line.evidence] || line.evidence}{" "}
                               {line.linked && !dirty ? t("· مرتبط بالمورد", "· linked", "· منسلک") : ""}
@@ -2014,7 +2115,7 @@ export function InvoicePage({ live }: { live: boolean }) {
                       </p>
                     </>
                   )}
-                  {proposals > 0 && doc.status !== "reviewed" && (
+                  {proposals > 0 && !closed && (
                     <div className="iv-flex">
                       <button
                         disabled={readonly || dirty || !!blockedProposal}
@@ -2039,6 +2140,22 @@ export function InvoicePage({ live }: { live: boolean }) {
                               )}
                       </small>
                     </div>
+                  )}
+                  {!isSample && !closed && (
+                    <p>{t(
+                      "تُرسل المطابقات الجديدة عند إتمام المراجعة إلى ذاكرة التعلّم. لا تُستخدم قبل اعتماد مدير المستودع أو مدير النظام.",
+                      "New mappings go to learning review on completion. A warehouse manager or administrator must approve them.",
+                      "نئی مطابقت کے لیے گودام کے مدیر یا منتظم کی منظوری ضروری ہے۔"
+                    )}</p>
+                  )}
+                  {doc.status === "reviewed" && data.proposedOnReview && (
+                    <p role="status">{t("مقترحات جديدة أُرسلت للمراجعة", "New proposals submitted", "نئی تجاویز")} · {data.proposedOnReview.positions.length + Number(data.proposedOnReview.supplier)}</p>
+                  )}
+                  {doc.status === "reviewed" && data.learned && (
+                    <p role="status">
+                      {t("قواعد أصناف جديدة من المراجعة", "New item rules from review", "جائزے سے نئے قواعد")} · {data.learned.positions.length}
+                      {data.learned.supplier && t(" · حُفظ اسم المورد", " · Supplier name saved", " · سپلائر کا نام محفوظ")}
+                    </p>
                   )}
                   <div className="iv-flex iv-actions">
                     {dirty && <small>{t("احفظ لإعادة التدقيق", "Save to validate", "محفوظ کریں")}</small>}

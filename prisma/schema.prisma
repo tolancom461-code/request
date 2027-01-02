@@ -167,6 +167,7 @@ model UserBranchScope {
 }
 
 model Supplier {
+  invoiceCosts InvoiceCostLine[]
   searchTerms SupplierSearchTerm[]
   aliases SupplierAlias[]
   invoiceSupplierRules InvoiceSupplierRule[]
@@ -193,6 +194,7 @@ model Supplier {
 }
 
 model Unit {
+  invoiceCosts InvoiceCostLine[]
   chefTrials ChefTrial[]
   invoiceRules InvoiceRule[]
   id       String       @id @default(uuid()) @db.Char(36)
@@ -221,6 +223,7 @@ model Category {
 }
 
 model Item {
+  invoiceCosts InvoiceCostLine[]
   chefTrials ChefTrial[]
   searchTerms ItemSearchTerm[]
   invoiceLines InvoiceLine[]
@@ -873,6 +876,7 @@ model InvoiceBuyerSettings {
 }
 
 model Invoice {
+  invoiceCosts InvoiceCostLine[]
   matchTargets InvoiceMatchTarget[]
   supplierRules InvoiceSupplierRule[]
   grandTotal Decimal? @map("grand_total") @db.Decimal(24,6)
@@ -935,6 +939,7 @@ model InvoicePart {
 }
 
 model InvoiceRevision {
+  invoiceCosts InvoiceCostLine[]
   purchaseDraft InvoicePurchaseDraft?
   invoiceId String @map("invoice_id") @db.Char(36)
   invoice Invoice @relation(fields:[invoiceId],references:[id],onDelete:Restrict)
@@ -948,6 +953,34 @@ model InvoiceRevision {
   @@index([actorId])
   @@index([invoiceId,kind,version])
   @@map("invoice_revisions")
+}
+
+model InvoiceCostLine {
+  id String @id @default(uuid()) @db.Char(36)
+  invoiceId String @map("invoice_id") @db.Char(36)
+  version Int
+  position Int
+  invoice Invoice @relation(fields:[invoiceId], references:[id], onDelete:Restrict)
+  approval InvoiceRevision @relation(fields:[invoiceId,version], references:[invoiceId,version], onDelete:Restrict)
+  activeKey String? @unique @map("active_key") @db.VarChar(48)
+  reversedVersion Int? @map("reversed_version")
+  itemId String @map("item_id") @db.Char(36)
+  supplierId String @map("supplier_id") @db.Char(36)
+  baseUnitId String @map("base_unit_id") @db.Char(36)
+  item Item @relation(fields:[itemId],references:[id],onDelete:Restrict)
+  supplier Supplier @relation(fields:[supplierId],references:[id],onDelete:Restrict)
+  baseUnit Unit @relation(fields:[baseUnitId],references:[id],onDelete:Restrict)
+  baseQuantity Decimal @map("base_quantity") @db.Decimal(40,12)
+  netAmount Decimal @map("net_amount") @db.Decimal(36,12)
+  unitCost Decimal @map("unit_cost") @db.Decimal(48,6)
+  purchasedOn DateTime @map("purchased_on") @db.Date
+  invoiceReference String @map("invoice_reference") @db.VarChar(150)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  @@unique([invoiceId,version,position])
+  @@index([itemId,supplierId,reversedVersion,purchasedOn])
+  @@index([supplierId,invoiceReference])
+  @@index([baseUnitId])
+  @@map("invoice_cost_lines")
 }
 
 model InvoicePurchaseDraft {

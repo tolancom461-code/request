@@ -158,7 +158,7 @@ export function ReportsDashboardPage({ online, path, canExport }: { online: bool
     <PageHeader
       title={t("report.title")}
       help={tab === "quantities" ? t("report.quantityHelp") : t("report.metricNote")}
-      actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}><Button disabled={loading || !online} onClick={refresh} startIcon={<RefreshOutlinedIcon />} variant="outlined">{t("retry")}</Button>{tab !== "dashboard" && <Button disabled={!canExport || !online || exporting} onClick={exportCurrent} startIcon={<DownloadOutlinedIcon />} variant="contained">{t(exporting ? "report.exporting" : "report.exportCsv")}</Button>}</Box>}
+      actions={<Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}><Button disabled={loading || !online} onClick={refresh} startIcon={<RefreshOutlinedIcon />} variant="outlined">{t("report.refresh")}</Button>{tab !== "dashboard" && <Button disabled={!canExport || !online || exporting} onClick={exportCurrent} startIcon={<DownloadOutlinedIcon />} variant="contained">{t(exporting ? "report.exporting" : "report.exportCsv")}</Button>}</Box>}
     />
     {exportError && <Alert severity="error" onClose={() => setExportError(null)}>{t(exportError)}</Alert>}
     {!online && <OfflineNotice message={t("report.offline")} />}

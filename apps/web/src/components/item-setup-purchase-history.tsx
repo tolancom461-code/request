@@ -58,7 +58,7 @@ type PurchaseHistory = {
     unitCost: string | null;
     purchasedOn: string | null;
     invoiceReference: string | null;
-    source: "opening" | "warehouse" | "historical";
+    source: "opening" | "warehouse" | "historical" | "invoice";
     documentId?: string | null;
     documentNumber?: string | null;
     sourceUrl?: string | null;
@@ -216,7 +216,7 @@ export function ItemPurchaseHistory({
                             )}
                           </TableCell>
                           <TableCell>{purchase.source === "historical" ? purchase.taxLabel ?? t("setup.historyTaxMissing") : "—"}</TableCell>
-                          <TableCell>{t(purchase.source === "opening" ? "setup.sourceOpening" : purchase.source === "historical" ? "setup.sourceHistorical" : "setup.sourceWarehouse")}</TableCell>
+                          <TableCell>{t(purchase.source === "invoice" ? "setup.sourceInvoice" : purchase.source === "opening" ? "setup.sourceOpening" : purchase.source === "historical" ? "setup.sourceHistorical" : "setup.sourceWarehouse")}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>

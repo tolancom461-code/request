@@ -1,5 +1,6 @@
 import { buyerSettings } from "./invoice-buyer.js";
-import { matchTargets, prepareInvoiceSearch } from "./invoice-search.js";
+import { liveAlias, matchTargets, prepareInvoiceSearch } from "./invoice-search.js";
+import { aliasKey } from "./invoice-keys.js";
 import {
   BadRequestException,
   ConflictException,
@@ -37,9 +38,74 @@ export const validHistory = {
   number: { notIn: ["P04576", "P04577"] },
 };
 type Tx = Prisma.TransactionClient;
+type Processed = Awaited<ReturnType<typeof processInvoice>>;
+
+function lineSource(l: Processed["items"][number], history: string | null) {
+  return {
+    history, historyPositions: l.historyPositions, historyNote: l.historyNote, page: l.page,
+    name: l.name, barcode: l.barcode || l.additionalBarcodes?.[0] || null,
+    pack: l.pack, brand: l.brand, code: l.code, unit: l.unit,
+  };
+}
+
+// Review suggests mappings. Only a warehouse reviewer can activate them.
+async function proposeReview(tx: Tx, invoiceId: string, version: number, d: Processed, submitted: Draft) {
+  const learned = { supplier: false, positions: [] as number[] };
+  const { supplierId, supplier, date } = d;
+  if (!supplierId || !supplier || !date || !d.canLearnSupplier) return learned;
+  const common = { invoiceId, version, supplierId, effective: new Date(date), status: "pending" };
+  const matchKey = supplierRuleKey(d);
+  const prior = await tx.invoiceSupplierRule.findMany({
+    where: { matchKey }, select: { supplierId: true },
+  });
+  if (prior.some(rule => rule.supplierId !== supplierId)) return learned;
+  const occupied = await tx.supplierAlias.findFirst({
+    where: { ...liveAlias, nameKey: aliasKey(supplier), supplierId: { not: supplierId } }, select: { id: true },
+  });
+  if (occupied) return learned;
+  if (!prior.length && !d.proposeSupplier && !d.supplierAliasId) {
+    await tx.invoiceSupplierRule.create({
+      data: {
+        ...common, matchKey,
+        source: json({ proposedOnReview: true, supplier, supplierCode: d.supplierCode, taxNumber: d.taxNumber }),
+      },
+    });
+    learned.supplier = true;
+  }
+
+  const rows = new Map<string, Prisma.InvoiceRuleCreateManyInput>();
+  const blocked = new Set<string>();
+  for (const [i, l] of d.items.entries()) {
+    const key = ruleKey(l);
+    const old = submitted.items[i];
+    const previous = rows.get(key);
+    if (!l.canLearnItem || l.evidence === "memory" || !l.confirmed || !l.itemId || !l.baseId || !l.factor ||
+        !norm(l.name) || !norm(l.unit) || l.propose || !old.confirmed || old.itemId !== l.itemId ||
+        !old.factor || !new Prisma.Decimal(l.factor).eq(old.factor) ||
+        (previous && (previous.itemId !== l.itemId || previous.baseUnitId !== l.baseId ||
+          !new Prisma.Decimal(l.factor).eq(String(previous.factor))))) {
+      blocked.add(key);
+      continue;
+    }
+    if (!previous) rows.set(key, {
+      ...common, position: i + 1, matchKey: key, itemId: l.itemId, baseUnitId: l.baseId, factor: l.factor,
+      source: json({ ...lineSource(l, d.history ?? null), proposedOnReview: true }),
+    });
+  }
+  if (!rows.size) return learned;
+  const existing = await tx.invoiceRule.findMany({
+    where: { supplierId, matchKey: { in: [...rows.keys()] } }, select: { matchKey: true },
+  });
+  for (const r of existing) blocked.add(r.matchKey);
+  const data = [...rows.values()].filter(r => !blocked.has(r.matchKey));
+  if (data.length) await tx.invoiceRule.createMany({ data });
+  learned.positions = data.map(r => r.position);
+  return learned;
+}
 async function lock(tx: Tx, id: string, version: number, status: string) {
   const changed = await tx.invoice.updateMany({
-    where: { id, version, status: { notIn: ["reviewed", "queued"] } },
+    where: { id, version, status: { notIn: ["reviewed", "queued","approved","cancelled"] },
+      ...(["queued","attention"].includes(status)?{invoiceCosts:{none:{reversedVersion:null}}}:{}) },
     data: { version: { increment: 1 }, status },
   });
   if (!changed.count) throw new ConflictException("Stale or closed invoice");
@@ -102,7 +168,8 @@ export class InvoiceService {
     actorId: string,
     input: Raw | Draft,
     action: "import" | "process" | "draft" | "review" | "propose" | "rematch",
-    job?: { id: string; attempt: number; usage: Prisma.InputJsonObject; buyer: string | null }
+    job?: { id: string; attempt: number; usage: Prisma.InputJsonObject; buyer: string | null },
+    manager?: { tx: Tx; positions: number[]; state: "approved" }
   ) {
     // Commit the source before matching. A catalog failure must never require a second paid read.
     if (action === "import") {
@@ -147,16 +214,19 @@ export class InvoiceService {
     const proposing = action === "propose";
     const manual = action === "rematch" || action === "draft" || action === "review" || proposing;
     const review = action === "review";
-    return this.db
-      .$transaction(
-        async tx => {
+    const persist = async (tx: Tx) => {
           const version = v + 1;
           await lock(tx, id, v, "draft");
+          // Serialize reviews for this supplier before the first consistent read.
+          if ((review || proposing) && "supplierId" in input && input.supplierId)
+            await tx.$queryRaw`SELECT id FROM suppliers WHERE id = ${input.supplierId} FOR UPDATE`;
           const rev = async (kind: string, payload: unknown) =>
             tx.invoiceRevision.create({
               data: { invoiceId: id, version, kind, actorId, payload: json(payload) },
             });
           let previousSupplier: string | null = null;
+          let previousDate: Prisma.JsonValue | undefined;
+          let priorLines: Prisma.JsonArray = [];
           if (manual) {
             const last = await tx.invoiceRevision.findFirst({
               where: { invoiceId: id, kind: { in: ["raw_json", "processed_json", "draft"] } },
@@ -165,6 +235,8 @@ export class InvoiceService {
             });
             if (!last || last.kind === "raw_json") throw new ConflictException("Process JSON first");
             const previous = last.payload as Prisma.JsonObject;
+            previousDate = previous.date;
+            if (Array.isArray(previous.items)) priorLines = previous.items;
             previousSupplier = typeof previous.supplierId === "string" ? previous.supplierId : null;
             if ((last.payload as Prisma.JsonObject)?.schemaVersion !== (input as Draft).schemaVersion)
               throw new BadRequestException("Invoice version mismatch");
@@ -186,6 +258,15 @@ export class InvoiceService {
             };
           }
           const d = await processInvoice(tx, candidate, manual, count, job?.buyer);
+          if (manager) {
+            if (d.supplierId !== previousSupplier || d.items.length !== priorLines.length)
+              throw new ConflictException("Draft changed");
+            // The decision applies only to the selected positions, even if
+            // another rule has become active since the draft was last saved.
+            d.items = d.items.map((item, i) => manager.positions.includes(i + 1)
+              ? item : priorLines[i] as unknown as Processed["items"][number]);
+            d.valid = !d.errors.length && d.items.every(l => !l.calc?.problems?.length);
+          }
           if (action === "rematch" && (previousSupplier || !d.supplierId || !d.supplierAliasId))
             throw new ConflictException("No safe new alias");
           if (review && d.supplierId !== previousSupplier)
@@ -215,7 +296,11 @@ export class InvoiceService {
             d.supplierId && d.reference?.trim()
               ? digest(JSON.stringify([d.supplierId, norm(d.reference)]))
               : null;
-          const current = await tx.invoice.findUniqueOrThrow({ where: { id }, select: { createdAt: true } });
+          const current = await tx.invoice.findUniqueOrThrow({ where: { id },
+            select: {createdAt:true,reviewKey:true,invoiceCosts:{where:{reversedVersion:null},select:{version:true},take:1}} });
+          const correcting=current.invoiceCosts.length>0;
+          if(correcting && (current.reviewKey!==key || d.history || !manual))
+            throw new ConflictException("Keep supplier and reference during correction");
           const duplicate = key
             ? await tx.invoice.findFirst({
                 where: {
@@ -286,6 +371,27 @@ export class InvoiceService {
             d.proposeSupplier = false;
             for (const l of d.items) l.propose = false;
           }
+          // Decisions come only from the stored revision or the restricted manager endpoint.
+          if (manager && (duplicate || d.errors.some(e => ["supplierConflict", "history"].includes(e))))
+            throw new ConflictException("Check supplier or document");
+          d.items.forEach((line, index) => {
+            const old = priorLines[index] as Prisma.JsonObject | undefined;
+            if (manager?.positions.includes(index + 1)) {
+              if ((!d.supplierId || !d.date || !line.confirmed ||
+                !line.canLearnItem || !line.itemId || !line.baseId || !line.unit?.trim() || !line.factor ||
+                !!historyIssues[index] || line.calc.problems.some(p => ["item","unit","factor","conflict","confirm"].includes(p))))
+                throw new ConflictException("Invalid item or factor");
+              Object.assign(line, { memoryDecision: { state: manager.state, actorId, version } });
+            } else if ((old?.memoryDecision || old?.memorySuggestion) && previousSupplier === d.supplierId &&
+                ruleKey(old as unknown as Draft["items"][number]) === ruleKey(line) &&
+                old.itemId === line.itemId && old.factor === line.factor) {
+              if (old.memoryDecision) Object.assign(line, { memoryDecision: old.memoryDecision });
+              if (old.memorySuggestion && !line.confirmed && !line.propose && previousDate === d.date &&
+                  old.quantity === line.quantity && old.price === line.price && old.unit === line.unit &&
+                  JSON.stringify(old.additionalBarcodes ?? []) === JSON.stringify(line.additionalBarcodes ?? []))
+                Object.assign(line, { memorySuggestion: old.memorySuggestion });
+            }
+          });
           const status = review ? "reviewed" : duplicate ? "duplicate" : d.valid ? "draft" : "attention";
           await tx.invoice.update({
             where: { id },
@@ -297,12 +403,14 @@ export class InvoiceService {
               supplierName: d.supplier,
               grandTotal: d.total,
               issuedOn: d.date ? new Date(d.date) : null,
-              reviewKey: review ? key : null,
+              reviewKey: review || correcting ? key : null,
               historicalId: review ? historical?.id : null,
             },
           });
+          const proposedOnReview = review && !sample ? await proposeReview(tx, id, version, d, input as Draft) : undefined;
           await rev(review ? "reviewed_json" : manual ? "draft" : "processed_json", {
             ...d,
+            ...(proposedOnReview ? { proposedOnReview } : {}),
             ...(evaluation ? { evaluation } : {}),
             ...(proposing ? { submittedRules: { supplier: sellerProposal, positions: proposed } } : {}),
             historyEvidence: historical,
@@ -375,7 +483,7 @@ export class InvoiceService {
           if (learn && sellerProposal) {
             const matchKey = supplierRuleKey(d);
             const prior = await tx.invoiceSupplierRule.findFirst({
-              where: { matchKey, status: { in: ["pending", "approved"] } },
+              where: { matchKey, status: { in: ["pending", "deferred", "approved"] } },
             });
             if (prior && prior.supplierId !== d.supplierId)
               throw new ConflictException("Supplier rule conflict");
@@ -399,7 +507,7 @@ export class InvoiceService {
             const existing = await tx.invoiceRule.findMany({
               where: {
                 supplierId: d.supplierId!,
-                status: { in: ["pending", "approved"] },
+                status: { in: ["pending", "deferred", "approved"] },
                 matchKey: { in: proposed.map(n => ruleKey(d.items[n - 1])) },
                 effective: { lte: new Date(d.date!) },
               },
@@ -412,9 +520,14 @@ export class InvoiceService {
               if (prior) {
                 if (prior.itemId === l.itemId && prior.baseUnitId === l.baseId && prior.factor.eq(l.factor!))
                   continue;
-                if (prior.status === "pending" || +prior.effective === +new Date(d.date!))
+                if (prior.status !== "approved" || +prior.effective === +new Date(d.date!))
                   throw new ConflictException("Item rule conflict");
               }
+              const previous = prior && await tx.invoiceRule.findUniqueOrThrow({
+                where: { id: prior.id },
+                select: { invoice: { select: { number: true } }, item: { select: { nameAr: true } },
+                  baseUnit: { select: { nameAr: true } } },
+              });
               const created = await tx.invoiceRule.create({
                 data: {
                   invoiceId: id,
@@ -426,16 +539,13 @@ export class InvoiceService {
                   factor: l.factor!,
                   matchKey,
                   source: json({
-                    history: historical?.number ?? null,
-                    historyPositions: l.historyPositions,
-                    historyNote: l.historyNote,
-                    page: l.page,
-                    name: l.name,
-                    barcode: l.barcode || l.additionalBarcodes?.[0] || null,
-                    pack: l.pack,
-                    brand: l.brand,
-                    code: l.code,
-                    unit: l.unit,
+                    ...lineSource(l, historical?.number ?? null),
+                    ...(prior && previous ? { previousRule: {
+                      invoice: previous.invoice.number, name: previous.item.nameAr, base: previous.baseUnit.nameAr,
+                      id: prior.id, version: prior.version, invoiceId: prior.invoiceId,
+                      effective: prior.effective.toISOString().slice(0, 10), factor: prior.factor.toFixed(),
+                      itemId: prior.itemId, baseUnitId: prior.baseUnitId,
+                    } } : {}),
                   }),
                   effective: new Date(d.date!),
                 },
@@ -444,9 +554,9 @@ export class InvoiceService {
             }
           }
           return { id, version, status };
-        },
-        { timeout: 30000 }
-      )
+    };
+    if (manager) return persist(manager.tx);
+    return this.db.$transaction(persist, { timeout: 30000 })
       .catch(e => {
         if (collision(e)) throw new ConflictException("Duplicate review");
         throw e;

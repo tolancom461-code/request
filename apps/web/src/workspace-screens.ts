@@ -18,6 +18,7 @@ export const screens = {
   chef: screen(() => import("./components/chef/chef")),
   manager: screen(async () => ({ default: (await import("./components/operations/inbox")).InboxPage })),
   inspect: screen(async () => ({ default: (await import("./components/operations/inspection")).InspectionPage })),
+  memory: screen(() => import("./components/operations/invoice-memory")),
   invoices: screen(async () => ({ default: (await import("./components/operations/invoices")).InvoicePage })),
   tasks: screen(async () => ({ default: (await import("./components/operations/assignments")).PurchasingPage })),
   warehouse: screen(async () => ({ default: (await import("./components/operations/warehouse")).WarehousePage })),
@@ -27,8 +28,8 @@ export const screens = {
 
 // While the authenticated shell is loading, fetch only the authorized landing
 // module. No component is mounted and no business data is requested here.
-export function landingScreen(hash: string, permissions?: readonly string[]) {
-  const { activeRoute, path } = resolveWorkspaceAccess(hash, permissions);
+export function landingScreen(hash: string, permissions?: readonly string[], roles?: readonly string[]) {
+  const { activeRoute, path } = resolveWorkspaceAccess(hash, permissions, roles);
   if (!activeRoute || activeRoute.view === "dashboard") return;
   if (activeRoute.view === "manager" && path !== activeRoute.path) return screens.managerDetail;
   return screens[activeRoute.view];

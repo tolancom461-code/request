@@ -31,14 +31,33 @@ const eventKey: Record<string, string> = {
 
 export function safeDate(value: string | null | undefined, locale: string) { return value ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—"; }
 
-function NotificationCenter({ online }: { online: boolean }) {
+function NotificationCenter({ online, memory }: { online: boolean; memory?:boolean }) {
+  const [training,setTraining]=useState(0);
+  useEffect(()=>{
+    if(!online||!memory){setTraining(0);return}
+    let active=true,sequence=0;
+    const sync=async()=>{
+      if(document.hidden)return;
+      const id=++sequence;
+      try{
+        const data=await api<{totals:{pending:number};proposals:number}>("/invoices/memory/stats");
+        if(active&&sequence===id)setTraining(data.totals.pending+data.proposals);
+      }catch{if(active&&sequence===id)setTraining(0)}
+    };
+    void sync();
+    const timer=window.setInterval(sync,60000);
+    document.addEventListener("visibilitychange",sync);
+    window.addEventListener("rom-memory-refresh",sync);
+    return ()=>{active=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",sync);
+      window.removeEventListener("rom-memory-refresh",sync)};
+  },[online,memory]);
   const { i18n, t } = useTranslation();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [count, setCount] = useState(0);
   const [state, setState] = useState<"all" | "unread" | "read">("all");
   const [error, setError] = useState(false);
   const [noticePage, setNoticePage] = usePage(state);
-  const loadCount = useCallback(async () => { if (!online) return; try { setCount((await api<{ unreadCount: number }>("/notifications/unread-count")).unreadCount); } catch { /* compact indicator remains last known state */ } }, [online]);
+  const loadCount = useCallback(async () => { if (!online) return; try { const {unreadCount}=await api<{ unreadCount: number }>("/notifications/unread-count"); if(Number.isFinite(unreadCount))setCount(unreadCount); } catch { /* compact indicator remains last known state */ } }, [online]);
   const query = new URLSearchParams({ page: String(noticePage), pageSize: String(PAGE_SIZE), state, direction: "desc" });
   const notices = usePageData<Page<Notice>>("requests", (online || current.scope) && anchor ? "/api/v1/notifications?" + query : null);
   const { data, loading } = notices;
@@ -61,9 +80,12 @@ function NotificationCenter({ online }: { online: boolean }) {
     catch { setError(true); }
   };
   return <>
-    <IconButton aria-label={t("notifications")} color="primary" onClick={(event) => setAnchor(event.currentTarget)}><Badge badgeContent={count} color="secondary" max={99}><NotificationsOutlinedIcon /></Badge></IconButton>
+    <IconButton aria-label={t("notifications")} color="primary" onClick={(event) => setAnchor(event.currentTarget)}><Badge badgeContent={count+(memory&&online&&training?1:0)} color="secondary" max={99}><NotificationsOutlinedIcon /></Badge></IconButton>
     <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)} slotProps={{ paper: { sx: { maxWidth: 440, width: "min(440px, calc(100vw - 24px))" } } }}>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, justifyContent: "space-between", px: 2, py: 1.5 }}><Box><Typography sx={{ fontWeight: 800 }}>{t("notificationCenter")}</Typography><Typography color="text.secondary" variant="caption">{t("notificationUnread", { count })}</Typography></Box><Button disabled={!online || !count} onClick={() => void markAll()} size="small" startIcon={<DoneAllOutlinedIcon />}>{t("markAllRead")}</Button></Box>
+      {memory&&online&&training>0&&<MenuItem onClick={()=>{setAnchor(null);window.location.hash="#/warehouse/memory"}}>
+        <ListItemText primary={t("learningMemory")} secondary={t("pendingTraining",{total:training})}/>
+      </MenuItem>}
       <Divider />
       <Box sx={{ display: "flex", gap: 1, px: 2, py: 1 }}><Select aria-label={t("notificationFilter")} onChange={(event) => setState(event.target.value as typeof state)} size="small" value={state} sx={{ minWidth: 142 }}><MenuItem value="all">{t("notificationAll")}</MenuItem><MenuItem value="unread">{t("notificationUnreadOnly")}</MenuItem><MenuItem value="read">{t("notificationReadOnly")}</MenuItem></Select><IconButton aria-label={t("refresh")} disabled={!online || loading} onClick={() => void load()} size="small"><RefreshOutlinedIcon fontSize="small" /></IconButton></Box>
       {!online && <Box sx={{ px: 2, pb: 1 }}><OfflineNotice message={t("notificationOffline")} /></Box>}
@@ -74,4 +96,4 @@ function NotificationCenter({ online }: { online: boolean }) {
   </>;
 }
 
-export function Phase8NotificationButton({ online }: { online: boolean }) { return <NotificationCenter online={online} />; }
+export function Phase8NotificationButton(props: { online: boolean; memory?:boolean }) { return <NotificationCenter {...props} />; }

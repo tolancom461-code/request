@@ -19,6 +19,7 @@ const permissions = [
   ["purchase.confirm", "Mark own purchase tasks"],
   ["purchase.tasks", "Read own purchase assignments"],
   ["invoice.workspace", "Access invoice workspace"],
+  ["invoice.approve", "Approve, correct and cancel reviewed purchases"],
   ["warehouse.inspect", "Inspect daily stock"],
   ["warehouse.process", "Process warehouse requests"],
   ["purchase.prepare", "Prepare purchase plans"],
@@ -36,7 +37,7 @@ const rolePermissions: Record<string, string[]> = {
   senior_management: ["profile.read", "meal.approve"],
   branch_manager: ["chef.manage", "profile.read", "branch.read", "request.manager.review", "request.review", "request.approve", "request.return", "request.reject", "reports.view", "reports.export"],
   purchase_agent: ["profile.read", "purchase.tasks", "purchase.confirm"],
-  data_entry: ["profile.read", "invoice.workspace"],
+  data_entry: ["profile.read", "invoice.workspace", "invoice.approve"],
   warehouse_worker: ["profile.read", "warehouse.inspect"],
   warehouse_manager: ["purchase.assign", "profile.read", "branch.read", "warehouse.process", "purchase.prepare", "purchase.issue", "purchase.record", "reports.view", "reports.export"],
 };

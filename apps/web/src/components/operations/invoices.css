@@ -9,6 +9,38 @@
 .iv > * {
   min-width: 0;
 }
+.iv .lm-row, .lm-grid, .lm-items {display:grid;gap:12px;min-width:0}
+.iv .lm-row {grid-template-columns:2fr 2fr 1fr auto;padding:14px;text-align:start;align-items:center}
+.lm-grid {grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.lm-grid > * {min-width:0}
+.lm-row small, .lm-items small {display:block;color:#486561}
+.lm-items {max-height:265px;overflow:auto}
+.lm-items button {display:flex;align-items:center;gap:10px;text-align:start}
+.lm-items img {width:64px;height:64px;object-fit:contain}
+.iv .lm-row:hover, .lm-items button[aria-pressed=true] {background:#e7f6ee;border-color:var(--teal)}
+.iv button.lm-primary {background:var(--teal);color:white}
+.lm-editor input:not([type=checkbox]) {display:block;width:100%}
+.lm-editor .iv-flex label {flex:1;min-width:130px}
+.lm-editor .iv-source {position:static}
+.lm-desk .lm-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-block:16px 10px}
+.lm-desk .lm-metrics>* {text-align:start;min-width:0;border:1px solid #d5e6e0;border-radius:12px;padding:12px}
+.lm-desk .lm-metrics strong {display:block;font-size:1.25rem;font-variant-numeric:tabular-nums}
+.lm-desk .lm-metrics progress {width:52%;height:8px;accent-color:var(--teal)}
+.lm-desk .lm-heading {justify-content:space-between}
+.lm-desk .lm-training {margin-block-end:10px}
+.lm-desk details {margin-block:12px}
+.lm-desk summary {font-weight:700;cursor:pointer;color:var(--teal)}
+.lm-desk .lm-seller {margin-block-start:8px;display:grid;grid-template-columns:1fr auto auto;width:100%;text-align:start;align-items:center;gap:14px}
+.lm-notice {background:#fff4d9;color:#6c490c;padding:10px;border-radius:10px}
+.lm-desk .lm-training select,.lm-desk input[type=file] {min-width:0;max-width:100%}
+.lm-desk .lm-training select:first-child {flex:1 1 240px}
+.lm-desk .lm-training select+select {flex:1 1 155px}
+.lm-desk form input {flex:1 1 220px;min-width:0}
+@media(max-width:850px) {
+  .lm-grid {grid-template-columns:minmax(0,1fr)}
+  .iv .lm-row {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .lm-editor .iv-scroll {max-height:36vh}
+}
 .iv-card,
 .iv-source,
 .iv-rule {
@@ -26,6 +58,9 @@
   overflow: auto;
 }
 .iv-mapping label,
+.iv-posting .iv-reverse { color:#9a201d; border:1px solid #bc3d3d; background:#fff6f5; }
+.iv-posting label { display:grid; gap:.35rem; margin-block:.65rem; }
+.iv-posting [role="group"] { border-inline-start:4px solid #bf8831; padding-inline-start:1rem; }
 .iv-purchase small {
   display: block;
   font-weight: normal;

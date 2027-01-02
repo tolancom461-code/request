@@ -21,6 +21,7 @@ it("quotes each item's current and snapshotted pack from exact amounts, preservi
     itemSupplier: { findMany: async () => items.map(i => ({ itemId: i.id, supplierId: "s", supplier })) },
     openingPurchase: { findMany: async () => [opening("a", 1, 3, 2), opening("a", 2, 3, 1), opening("b", 0, 4, 1)] },
     purchaseReceipt: { findMany: async () => [] },
+    invoiceCostLine: { findMany: async () => [] },
     auditLog: { findMany: async () => [] },
     historicalDocumentLine: { findMany: async () => [] },
   };

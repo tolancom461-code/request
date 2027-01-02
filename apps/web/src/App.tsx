@@ -37,9 +37,9 @@ export function App() {
 
   useEffect(() => {
     if (state !== "authenticated" || !user) return;
-    const load = landingScreen(window.location.hash, user.permissions);
+    const load = landingScreen(window.location.hash, user.permissions, user.roles);
     if (load) void load().catch(() => undefined);
-  }, [state, user?.id, user?.workspaceScope, user?.permissions]);
+  }, [state, user?.id, user?.workspaceScope, user?.permissions, user?.roles]);
 
   // A successful login starts a fresh, untouched workspace. Route changes do not.
   useLayoutEffect(() => {

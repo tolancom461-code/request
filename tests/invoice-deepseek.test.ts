@@ -126,7 +126,8 @@ it("asks for two passes over the same pages in one extraction and archives only 
   const prompt = messages[0].content;
   expect(prompt).toMatch(/Pass 1[\s\S]+Pass 2[\s\S]+final verified JSON object[\s\S]+JSON Schema:/);
   for (const term of ["Reread every original page", "seller and buyer VAT IDs", "pages[].invoiceNumber",
-    "preserve actual repeated", "without recalculating", "top-level tax field", "If still uncertain, use null"]) {
+    "five groups of three digits", "A size in the description is not a sales unit", "spelling exactly",
+    "A bare Net column", "preserve actual repeated", "without recalculating", "top-level tax field", "If still uncertain, use null"]) {
     expect(prompt).toContain(term);
   }
 });

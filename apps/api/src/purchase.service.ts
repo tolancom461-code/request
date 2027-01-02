@@ -27,7 +27,7 @@ type PurchaseTotals = {
 };
 type PurchaseHistoryRow = {
   id: string;
-  source: "warehouse" | "opening";
+  source: "warehouse" | "opening" | "invoice";
   supplierId: string;
   supplierCode: string;
   supplierName: string;
@@ -113,6 +113,9 @@ export class PurchaseService {
           UNION ALL
           SELECT id, item_id, supplier_id, purchased_on, created_at, net_amount, base_quantity, 0 AS source_order
           FROM opening_purchases WHERE item_id IN (${Prisma.join(itemIds)})
+          UNION ALL
+          SELECT id, item_id, supplier_id, purchased_on, created_at, net_amount, base_quantity, 2 AS source_order
+          FROM invoice_cost_lines WHERE reversed_version IS NULL AND item_id IN (${Prisma.join(itemIds)})
         ) AS purchases
       ) AS history
       GROUP BY item_id, supplier_id`;
@@ -341,6 +344,11 @@ export class PurchaseService {
         const { _sum } = await tx.purchaseReceipt.aggregate({ where: { allocationId: allocation.id }, _sum: { quantity: true } });
         if (quantity.plus(_sum.quantity ?? 0).gt(allocation.quantity)) throw new ConflictException({ code: "PURCHASE_QUANTITY_EXCEEDED", message: "Purchased quantity exceeds the remaining allocation." });
         const { itemIdSnapshot: itemId, conversionFactorSnapshot } = allocation.requestItem;
+        if (invoiceReference) {
+          await tx.$queryRaw`SELECT id FROM suppliers WHERE id=${allocation.supplierId} FOR UPDATE`;
+          if (await tx.invoiceCostLine.findFirst({where:{supplierId:allocation.supplierId,invoiceReference,reversedVersion:null},select:{id:true}}))
+            throw new ConflictException("Invoice already posted.");
+        }
         await tx.$queryRaw`SELECT id FROM items WHERE id = ${itemId} FOR UPDATE`;
         const receipt = await tx.purchaseReceipt.create({ data: {
           operationId: input.operationId, allocationId: allocation.id, itemId, supplierId: allocation.supplierId,
@@ -389,6 +397,7 @@ export class PurchaseService {
           SELECT COUNT(*) AS purchaseCount FROM (
             SELECT receipt.id FROM purchase_receipts AS receipt WHERE ${filter}
             UNION ALL SELECT receipt.id FROM opening_purchases AS receipt WHERE ${filter}
+            UNION ALL SELECT receipt.id FROM invoice_cost_lines AS receipt WHERE receipt.reversed_version IS NULL AND ${filter}
           ) AS filtered_purchases`;
         nativeTotal = Number(counts[0]?.purchaseCount ?? 0);
       }
@@ -418,6 +427,14 @@ export class PurchaseService {
                  receipt.quantity, receipt.unit_cost AS unitCost, receipt.purchased_on AS purchasedOn,
                  receipt.invoice_reference AS invoiceReference, receipt.invoice_reference AS documentNumber, receipt.created_at AS createdAt
           FROM opening_purchases AS receipt WHERE ${filter}
+          UNION ALL
+          SELECT receipt.id, 'invoice', 2, receipt.supplier_id, supplier.supplier_code, supplier.supplier_name, unit.code,
+                 receipt.base_quantity, receipt.unit_cost, receipt.purchased_on, receipt.invoice_reference,
+                 receipt.invoice_reference, receipt.created_at
+          FROM invoice_cost_lines receipt
+          JOIN suppliers supplier ON supplier.id=receipt.supplier_id
+          JOIN units unit ON unit.id=receipt.base_unit_id
+          WHERE receipt.reversed_version IS NULL AND ${filter}
         ) AS purchases
         ORDER BY purchasedOn DESC, sourceOrder DESC, createdAt DESC, id DESC
         LIMIT ${nativeLimit} OFFSET 0` : [];
@@ -428,7 +445,7 @@ export class PurchaseService {
       const nativeRanks = new Map(nativePurchases.map((purchase, index) => [`${purchase.source}:${purchase.id}`, index]));
       const mergedPurchases = [...nativePurchases, ...historicalPurchases].sort((a, b) =>
         (b.purchasedOn || "").localeCompare(a.purchasedOn || "")
-        || ({ warehouse: 2, opening: 1, historical: 0 }[b.source] - { warehouse: 2, opening: 1, historical: 0 }[a.source])
+        || ({ invoice: 3, warehouse: 2, opening: 1, historical: 0 }[b.source] - { invoice: 3, warehouse: 2, opening: 1, historical: 0 }[a.source])
         || (a.source !== "historical" && b.source !== "historical"
           ? (nativeRanks.get(`${a.source}:${a.id}`)! - nativeRanks.get(`${b.source}:${b.id}`)!)
           : (b.documentNumber || "").localeCompare(a.documentNumber || "")
@@ -467,6 +484,8 @@ export class PurchaseService {
 
     try {
       return await this.numbering.transaction(async tx => {
+        const referenced = sortedIds(rows.filter(row => row.invoiceReference).map(row => row.supplierId));
+        if (referenced.length) await tx.$queryRaw`SELECT id FROM suppliers WHERE id IN (${Prisma.join(referenced)}) ORDER BY id FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM items WHERE id = ${itemId} FOR UPDATE`;
         const item = await tx.item.findUnique({ where: { id: itemId }, select: { id: true } });
         if (!item) throw new NotFoundException("Item was not found.");
@@ -480,6 +499,9 @@ export class PurchaseService {
           return false;
         });
         if (!pending.length) return { saved: 0 };
+        const refs = pending.flatMap(row => row.invoiceReference ? [{supplierId:row.supplierId,invoiceReference:row.invoiceReference}] : []);
+        if (refs.length && await tx.invoiceCostLine.findFirst({where:{reversedVersion:null,OR:refs},select:{id:true}}))
+          throw new ConflictException("Invoice already posted.");
 
         const units = await tx.itemUnit.findMany({ where: { itemId }, include: { unit: { select: { code: true } } } });
         const base = units.find(unit => unit.activeBaseItemId === itemId && unit.isBaseUnit && unit.status === "active" && unit.conversionFactorToBase.eq(1));

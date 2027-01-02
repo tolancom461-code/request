@@ -12,7 +12,7 @@ type Native = {
   sheetNumber?: string | null;
 };
 type Movement = {
-  id: string; supplierId: string; date: string; source: "warehouse" | "opening" | "historical";
+  id: string; supplierId: string; date: string; source: "invoice" | "warehouse" | "opening" | "historical";
   amount: Prisma.Decimal; base: Prisma.Decimal; order: number; document: string; references: string[];
 };
 
@@ -74,8 +74,9 @@ export function unitResolver(units: readonly Unit[]) {
   };
 }
 
-const priority = { warehouse: 2, opening: 1, historical: 0 };
-const reference = (value: string | null) => value ? normalized(value).replace(/\s/g, "") : "";
+const priority = { invoice: 3, warehouse: 2, opening: 1, historical: 0 };
+export const purchaseReference = (value: string | null) => value ? normalized(value).replace(/\s/g, "") : "";
+const reference = purchaseReference;
 const compare = (a: Movement, b: Movement) => b.date.localeCompare(a.date)
   || priority[b.source] - priority[a.source]
   || (a.source === "historical" ? b.document.localeCompare(a.document, "en", { numeric: true }) : 0) || b.order - a.order || b.id.localeCompare(a.id);
@@ -111,7 +112,7 @@ export function useReference(totals: Map<string, ComparisonTotals>, supplierId: 
 }
 
 export function comparisonTotals(units: readonly Unit[], history: readonly HistoricalCardPurchase[],
-  receipts: readonly Native[], openings: readonly Native[]) {
+  receipts: readonly Native[], openings: readonly Native[], invoices: readonly Native[] = []) {
   const resolve = unitResolver(units);
   const groups = new Map<string, Group>();
   const groupFor = (supplier: string) => {
@@ -119,7 +120,7 @@ export function comparisonTotals(units: readonly Unit[], history: readonly Histo
     groups.set(supplier, group);
     return group;
   };
-  for (const [source, rows] of [["warehouse", receipts], ["opening", openings]] as const) {
+  for (const [source, rows] of [["invoice", invoices], ["warehouse", receipts], ["opening", openings]] as const) {
     for (const row of rows) {
       if (!row.baseQuantity.gt(0) || row.netAmount.lt(0)) continue;
       groupFor(row.supplierId).rows.push({
@@ -152,7 +153,7 @@ export function comparisonTotals(units: readonly Unit[], history: readonly Histo
     const seen = new Map<string, Movement["source"]>();
     const ids = new Set<string>();
     const result = { ...emptyComparison(), excluded };
-    // For a shared invoice prefer recorded receipts, then openings, then imports.
+    // For a shared invoice prefer approved invoices, then receipts, openings and imports.
     // Keep all distinct lines from the winning source, including partial receipts.
     for (const row of rows.sort(compare)) {
       const key = row.source + ":" + row.id;

@@ -79,6 +79,37 @@ it("saves the buyer VAT setting with the current revision from the admin reader 
   await screen.findByText("حُفظ الرقم الضريبي للمشتري");
   expect(requests).toEqual([{ taxNumber, revision: 1 }]);
 });
+it("SP-005 requires explicit confirmation, sends no amounts and asks for a cancellation reason",async()=>{
+  await i18n.changeLanguage("ar");
+  const writes:Record<string,unknown>[]=[];
+  const doc={id:"d",number:"SP-005",files:[],version:3,versions:[{version:3,kind:"reviewed_json",actor:{username:"qa"},createdAt:"2027-01-02T00:00:00Z"}],
+    mayPost:true,jobs:[],status:"reviewed",purchaseDraft:{version:3,snapshot:{supplier:"Vendor",reference:"T",
+      currency:"SAR",totals:{total:"100.00"},lines:[]}}};
+  vi.mocked(workspaceFetch).mockImplementation(async(path,opt)=>{
+    if(path.includes("/csrf"))return Response.json({csrfToken:"x"});
+    if(path.endsWith("/posting")){
+      const body=JSON.parse(String(opt?.body));
+      writes.push(body);
+      doc.status=body.action==="approve"?"approved":"cancelled";
+      doc.version++;
+      return Response.json({version:doc.version});
+    }
+    return Response.json(path.includes("?")?{settings:{enabled:false},rows:[doc],counts:[]}:doc);
+  });
+  render(<InvoicePage live/>);
+  fireEvent.click(await screen.findByText("SP-005"));
+  fireEvent.click(await screen.findByText("اعتماد الفاتورة"));
+  expect(writes).toHaveLength(0);
+  fireEvent.click(screen.getByText("تأكيد · اعتماد الفاتورة"));
+  fireEvent.click(await screen.findByText("إلغاء الاعتماد"));
+  expect(writes).toEqual([{version:3,action:"approve"}]);
+  const confirm=screen.getByText("تأكيد · إلغاء الاعتماد") as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("السبب"),{target:{value:"test"}});
+  fireEvent.click(confirm);
+  await waitFor(()=>expect(writes[1]).toEqual({version:4,action:"cancel",reason:"test"}));
+});
+
 it("opens inbox and a reviewed invoice, navigates its lines and locks writes", async () => {
   await i18n.changeLanguage("ar");
   const item = { name: "صنف", alternatives: [], calc: { problems: [] }, confirmed: true };
@@ -99,7 +130,8 @@ it("opens inbox and a reviewed invoice, navigates its lines and locks writes", a
         lines: [{ position: 1, name: "حليب", baseQuantity: "72", base: "حبة", unitCost: "5" }],
       },
     },
-    draft: { items: [item, { ...item, name: "ثان" }], totals: {}, errors: [], valid: true },
+    draft: { items: [item, { ...item, name: "ثان" }], totals: {}, errors: [], valid: true,
+      learned: { supplier: true, positions: [1, 2] } },
   };
   vi.mocked(workspaceFetch).mockImplementation(async path =>
     Response.json(path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc)
@@ -107,6 +139,7 @@ it("opens inbox and a reviewed invoice, navigates its lines and locks writes", a
   render(<InvoicePage live />);
   fireEvent.click(await screen.findByText("Inv-1"));
   expect(await screen.findByText("مسودة شراء بانتظار الاعتماد")).toBeTruthy();
+  expect(screen.getByText(/قواعد أصناف جديدة من المراجعة · 2 · حُفظ اسم المورد/)).toBeTruthy();
   expect(screen.getByText("72 حبة")).toBeTruthy();
   await screen.findByText("ثان");
   fireEvent.click(screen.getByText("ثان"));
@@ -115,6 +148,16 @@ it("opens inbox and a reviewed invoice, navigates its lines and locks writes", a
   );
   expect((screen.getByText("حفظ مسودة") as HTMLButtonElement).disabled).toBe(true);
   expect((screen.getByText("إتمام المراجعة") as HTMLButtonElement).disabled).toBe(true);
+});
+it("can open an archived record without an attachment", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = { id: "missing", number: "Inv-empty", versions: [], files: [], jobs: [], status: "attention" };
+  vi.mocked(workspaceFetch).mockImplementation(async path =>
+    Response.json(path.includes("?") ? { settings: { enabled: true }, rows: [doc], counts: [] } : doc));
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("المرفق غير متاح"));
+  expect((await screen.findByRole("alert")).textContent).toContain("المرفق غير متاح");
+  expect((screen.getByText("قراءة بالذكاء الاصطناعي") as HTMLButtonElement).disabled).toBe(true);
 });
 it("previews raw matches without overwriting corrections and submits only saved proposals", async () => {
   await i18n.changeLanguage("ar");
@@ -290,6 +333,23 @@ it("allows rematching persisted raw input when the matching step has not finishe
   expect(((await screen.findByText("إعادة مطابقة المحفوظ")) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByText("إتمام المراجعة")).toBeNull();
   unmount();
+});
+it("keeps a recalled missing sales unit separate until explicitly chosen and confirmed", async () => {
+  await i18n.changeLanguage("ar");
+  const doc = { id: "hint", number: "Inv-hint", status: "attention", files: [], versions: [],
+    draft: { supplierId: "s", items: [{ name: "خبز", unit: null, factor: null, confirmed: false, alternatives: [],
+      unitSuggestion: { itemId: "x", name: "خبز", sku: "X1", unit: "حبة", factor: "1", base: "حبة" },
+      calc: { problems: ["unit"] } }], totals: {}, errors: [] } };
+  vi.mocked(workspaceFetch).mockImplementation(async path =>
+    Response.json(path.includes("?") ? { settings: { enabled: false }, rows: [doc], counts: [] } : doc));
+  render(<InvoicePage live />);
+  fireEvent.click(await screen.findByText("Inv-hint"));
+  const option = await screen.findByText(/خبز · X1 · حبة/);
+  const field = screen.getByLabelText("الوحدة") as HTMLInputElement;
+  expect(field.value).toBe("");
+  fireEvent.click(option);
+  expect(field.value).toBe("حبة");
+  expect((screen.getByLabelText("تأكيد الربط") as HTMLInputElement).checked).toBe(false);
 });
 it("shows the factor hint when reopening a draft whose units come from the saved item alternative", async () => {
   await i18n.changeLanguage("ar");

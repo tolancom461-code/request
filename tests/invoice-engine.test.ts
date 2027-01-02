@@ -17,6 +17,7 @@ import {
   suggestSuppliers,
   ruleKey,
   invoiceRuleLookup,
+  taxDifference,
   applicableInvoiceRules,
   outputSchema,
 } from "../apps/api/src/invoice-engine.js";
@@ -229,6 +230,29 @@ it("does not reinterpret weights, unspecified counts, or unrelated invoice units
   }
   expect(invoiceRuleLookup({ ...row, name: null, unit: "أونر12حبة" }).alternate).toBeUndefined();
 });
+it("identifies one differing VAT digit without correcting the OCR or selecting a seller", () => {
+  const source = { supplier: "تجربة المورد", supplierCode: null, taxNumber: "٣١٠٠٠٠٠٠٠٥٠٠٠٠٣" };
+  const s = { id: "a", supplierName: "تجربة المورد", supplierCode: "A", taxNumber: "310000000300003" };
+  expect(taxDifference(source, [s])).toEqual({ position: 10, name: s.supplierName });
+  expect(matchSupplier(source, [s]).supplierConflict).toBe(true);
+  expect(taxDifference(source, [s, { ...s, id: "b" }])).toBeNull();
+  expect(taxDifference(source, [{ ...s, supplierName: "اسم مختلف" }])).toBeNull();
+  expect(source.taxNumber).toContain("٥");
+});
+it("uses one-kilo print variants but respects changed identifiers, pack sizes and withdrawals", () => {
+  const printed = { ...row, name: "مثال", code: "012", unit: "(1)كيلو" };
+  const key = ruleKey(printed);
+  const rule = { matchKey: key, status: "approved", itemId: "m", baseUnitId: "g", factor: new Prisma.Decimal(1000),
+    effective: new Date("2026-01-01") };
+  const plain = invoiceRuleLookup({ ...printed, unit: "كيلو" });
+  expect(applicableInvoiceRules(plain, [rule], [])).toEqual([rule]);
+  expect(invoiceRuleLookup({ ...printed, unit: "kg" }).equivalent.has(key)).toBe(true);
+  expect(applicableInvoiceRules(plain, [{ ...rule, status: "withdrawn" }], [])).toEqual([]);
+  expect(applicableInvoiceRules(plain, [{ ...rule, matchKey: plain.key, status: "rejected" }, rule], [])).toEqual([]);
+  for (const change of [{ unit: "(2)كيلو" }, { unit: "جرام" }, { unit: null }, { pack: "12" }, { code: "12" }])
+    expect(invoiceRuleLookup({ ...printed, ...change }).equivalent.has(key)).toBe(false);
+  expect(invoiceRuleLookup({ ...printed, unit: null }).hints.size).toBeGreaterThan(0);
+});
 it("keeps ambiguous names, conflicting barcodes and changed packs for review", () => {
   const product = {
     id: "1",
@@ -277,6 +301,8 @@ it("does not suggest unrelated products from punctuation, units, or numbers alon
   expect(result.alternatives.map(x => x.id)).toEqual(["d"]);
   expect(result.itemId).toBeNull();
   expect(matchRow({ ...row, name: "شاي - 100 جم" }, items, []).alternatives).toEqual([]);
+  expect(matchRow({ ...row, name: "فجل أحمر" }, [item("بصل أحمر", "b")], []).alternatives).toEqual([]);
+  expect(matchRow({ ...row, name: "فلفل أحمر" }, [item("فلفل احمر طازج", "p")], []).alternatives).toHaveLength(1);
 });
 it("accepts unique seller names with missing catalog tax but never merges contradictory identities", () => {
   const seller = { id: "a", supplierName: "شركة مورد تجريبي", supplierCode: "HIST-SUP-1", taxNumber: null };
@@ -370,6 +396,7 @@ it("re-reads a torn header/revision snapshot once and never opens an inconsisten
   const partial = {
     id,
     version: 3,
+    invoiceCosts: [],
     files: [{ pages: 1 }],
     versions: [{ version: 4, kind: "processed_json" }],
   };
@@ -382,9 +409,10 @@ it("re-reads a torn header/revision snapshot once and never opens an inconsisten
   const controller = new InvoiceController({
     db: { invoice: { findUnique: load }, invoiceRevision: { findUnique: revision } },
   } as unknown as InvoiceService);
-  expect(await controller.detail(id)).toMatchObject({ version: 4, draft: { reference: "test" } });
+  const req={restaurantAccess:{roles:["data_entry"],permissions:["invoice.workspace"]}} as Parameters<typeof controller.detail>[1];
+  expect(await controller.detail(id,req)).toMatchObject({ version: 4,mayPost:false, draft: { reference: "test" } });
   expect(load).toHaveBeenCalledTimes(2);
-  await expect(controller.detail(id)).rejects.toMatchObject({ status: 409 });
+  await expect(controller.detail(id,req)).rejects.toMatchObject({ status: 409 });
   expect(load).toHaveBeenCalledTimes(4);
   expect(revision).toHaveBeenCalledTimes(1);
 });

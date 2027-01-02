@@ -17,6 +17,15 @@ beforeEach(async () => {
 });
 
 describe("Report loading behavior", () => {
+  test("labels a normal report refresh separately from retrying a failed load", async () => {
+    renderPage();
+    await screen.findByText("B1 · B1");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    const button = screen.getByRole("button", { name: "Refresh" });
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 500 }));
+    fireEvent.click(button);
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+  });
   test("shows separate units and sends the selected movement to the quantity report", async () => {
     vi.mocked(fetch).mockImplementation(async input => String(input).includes("/reports/filters")
       ? response({ branches: [], statuses: [] })

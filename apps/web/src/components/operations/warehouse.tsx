@@ -206,6 +206,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
     </div>
   );
   const busy = w.busy || saving;
+  const noPurchase = !!b?.groups.length && b.groups.every(g => g.buy !== null && Number(g.buy) === 0);
   const close = () => {
     if (busy) return;
     compare("");
@@ -260,13 +261,16 @@ export function WarehousePage(p: Props & { detail?: string }) {
           show("");
           pick("");
           history(true);
-          choose(2);
+          choose(noPurchase ? 0 : 2);
           select(0);
           go(1);
           search("");
         }
       },
-      issuing ? t("تم اعتماد القائمة", "Finalized", "منظور ہوا") : t("تم الحفظ", "Saved", "محفوظ ہوا")
+      !issuing ? t("تم الحفظ", "Saved", "محفوظ ہوا")
+        : noPurchase
+          ? t("أُغلقت الدفعة دون إصدار قوائم شراء", "Batch closed without purchase lists", "بیچ خریداری کی فہرست کے بغیر بند ہوا")
+          : t("تم اعتماد القائمة", "Finalized", "منظور ہوا")
     );
   }
   const labels = {
@@ -296,7 +300,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
       <>
         {x.issuedAt ? (
           <>
-            <Pill s={2}>{labels.issued}</Pill>
+            <Pill s={2}>{x.sheets.length ? labels.issued : t("دون شراء", "No purchase", "بغیر خریداری")}</Pill>
             {x.id && x.sheets.length > 0 && p.permissions.includes("purchase.assign") &&
               <button className="link" disabled={!p.live} onClick={() => selectRun(x.id!)}>{t("إسناد الدفعة","Assign batch","بیچ تفویض کریں")}</button>}
           </>
@@ -482,7 +486,7 @@ export function WarehousePage(p: Props & { detail?: string }) {
           [
             partial ? "—" : activeOrders.length,
             archive
-              ? t("طلبات صدرت", "Issued requests", "جاری شدہ")
+              ? t("طلبات مؤرشفة", "Archived requests", "محفوظ درخواستیں")
               : t("طلبات معتمدة", "Approved requests", "منظور شدہ"),
           ],
           [partial ? "—" : new Set(activeOrders.map(r => r.branch.id)).size, t("فروع", "Branches", "شاخیں")],
@@ -705,7 +709,8 @@ export function WarehousePage(p: Props & { detail?: string }) {
           foot={
             <>
               <small>
-                {t("اعتماد الموردين", "Allocated", "منظور")} {completed} / {b.groups.length}
+                {noPurchase ? t("كمية الشراء صفر", "Nothing to buy", "خریداری کی مقدار صفر ہے")
+                  : <>{t("اعتماد الموردين", "Allocated", "منظور")} {completed} / {b.groups.length}</>}
               </small>
               {confirm ? (
                 <div className="row">
@@ -713,7 +718,8 @@ export function WarehousePage(p: Props & { detail?: string }) {
                     {t("إلغاء", "Cancel", "منسوخ")}
                   </button>
                   <button disabled={!canEdit} className="btn main" onClick={() => write({ action: "issue" })}>
-                    {t("تأكيد الإصدار وقفل التعديل", "Confirm and lock", "تصدیق اور لاک")}
+                    {noPurchase ? t("تأكيد الإغلاق وقفل التعديل", "Confirm closure and lock", "بند کرنے اور لاک کی تصدیق")
+                      : t("تأكيد الإصدار وقفل التعديل", "Confirm and lock", "تصدیق اور لاک")}
                   </button>
                 </div>
               ) : (
@@ -732,7 +738,8 @@ export function WarehousePage(p: Props & { detail?: string }) {
                       onClick={() => ask(true)}
                     >
                       <Icon name="check" />
-                      {t("إصدار قوائم الشراء", "Issue lists", "فہرست جاری کریں")}
+                      {noPurchase ? t("إغلاق الدفعة دون شراء", "Close without purchase", "خریداری کے بغیر بیچ بند کریں")
+                        : t("إصدار قوائم الشراء", "Issue lists", "فہرست جاری کریں")}
                     </button>
                   )}
                 </div>

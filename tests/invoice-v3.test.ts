@@ -31,6 +31,16 @@ it("checks the printed totals without overwriting the source", () => {
   expect(rawV3.safeParse({ ...sample, items: [{ ...sample.items[0], freeConfirmed: true }] }).success).toBe(false);
   expect(calculate({ ...d, net: "899", tax: "136", total: "999" }).errors).toEqual(["net", "tax", "total"]);
 });
+it("flags an impossible printed net even when VAT and discounts prevent calculating totals", () => {
+  const d = draft();
+  Object.assign(d.items[0], { quantity: "2", price: "20", net: "70", included: null, discount: null });
+  const result = calculate(d);
+  expect(result.lines[0].problems).toContain("priceQuantityMismatch");
+  expect(result.lines[0]).toMatchObject({ extension: "40.00", price: null });
+  expect(d.items[0].price).toBe("20");
+  d.items[0].net = "40";
+  expect(calculate(d).lines[0].problems).not.toContain("priceQuantityMismatch");
+});
 it("checks page sequence, page count, continued lines and per-page references", () => {
   const d = draft();
   d.pages = emptyV3(2).pages;

@@ -103,7 +103,7 @@ it("SP-01 checks every primary workspace against a live controller for nine role
     "#/purchases/tasks":"/operations/my-assignments", "#/purchases/invoices":"/operations/invoice-workspace",
     "#dashboard":"/reports/dashboard", "#/requisitions":"/requisitions",
     "#/manager/requisitions":"/operations/inbox", "#/warehouse/inspection":"/operations/inspection",
-    "#/warehouse/requests":"/operations/warehouse", "#/reports":"/reports/filters",
+    "#/warehouse/memory":"/invoices/memory/queue", "#/warehouse/requests":"/operations/warehouse", "#/reports":"/reports/filters",
     "#/chef/catalog":"/chef/"+branchId+"/catalog?page=1&mode=all",
     "#/chef/recipes":"/chef/"+branchId+"/work",
     "#/chef/trials":"/chef/"+branchId+"/work",
@@ -123,14 +123,14 @@ it("SP-01 checks every primary workspace against a live controller for nine role
     senior_management:["#/chef/management"],system_admin:Object.keys(endpoints), branch_employee:["#/requisitions"],
     branch_manager:["#dashboard","#/manager/requisitions","#/reports","#/chef/catalog","#/chef/recipes","#/chef/trials","#/chef/approved","#/chef/metrics","#/chef/purchases"],
     warehouse_worker:["#/warehouse/inspection","#/chef/worker"],
-    warehouse_manager:["#dashboard","#/warehouse/requests","#/reports","#/chef/warehouse"],
+    warehouse_manager:["#dashboard","#/warehouse/requests","#/warehouse/memory","#/reports","#/chef/warehouse"],
     purchase_agent:["#/purchases/tasks","#/chef/agent"],data_entry:["#/purchases/invoices"],
     restaurant_assistant:["#/item-photos"],
   };
   for (const role of roles) {
     for (const [route,path] of Object.entries(endpoints)) {
       const ok = allowed[role].includes(route);
-      expect(resolveWorkspaceAccess(route,sessions[role].permissions).path, role + route)
+      expect(resolveWorkspaceAccess(route,sessions[role].permissions,[role]).path, role + route)
         .toBe(ok ? route : allowed[role][0]);
       // The access matrix is a separate synthetic client from the invoice journey.
       const response = await app.inject({method:"GET",url:prefix+path,headers:sessions[role].headers,
@@ -848,7 +848,181 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
   expect((await call(entry, recover)).draft.supplierId).toBe(supplierId);
   expect(await db.invoicePurchaseDraft.count({ where: { invoiceId: interrupted.json().id } })).toBe(0);
   await call(warehouse, decideAlias, approve, 409);
+  // One completed review, without proposal checkboxes or posting a receipt.
+  const first = {
+    ...raw, supplier: "First printed seller " + tag, supplierCode: null, reference: tag + "-first",
+    items: [{ ...raw.items[0], page: 1, name: "New carton " + tag, code: "B-" + tag }],
+  };
+  const reviewFile = async (width: number, source: typeof first) => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([width, 650]);
+    const invoiceId = (await upload(Buffer.from(await pdf.save()))).json().id;
+    const route = "/invoices/" + invoiceId;
+    await call(admin, route, { action: "import", version: 1, data: source });
+    return { invoiceId, route, draft: (await call(admin, route)).draft };
+  };
+  const a = await reviewFile(441, first);
+  expect(a.draft.supplierId).toBeNull();
+  const selected = { ...a.draft, supplierId, items: [
+    { ...a.draft.items[0], itemId: milk.itemId, confirmed: true, factor: "24" },
+  ] };
+  await call(entry, a.route, { action: "draft", version: 3, data: selected });
+  const chosen = (await call(entry, a.route)).draft;
+  await call(entry, a.route, { action: "review", version: 4, data: { ...chosen, total: "361" } }, 400);
+  const sourceCount = (invoiceId: string) => Promise.all([
+    db.invoiceSupplierRule.count({ where: { invoiceId } }), db.invoiceRule.count({ where: { invoiceId } }),
+  ]);
+  expect(await sourceCount(a.invoiceId)).toEqual([0, 0]);
+  await call(entry, a.route, { action: "review", version: 4, data: chosen });
+  expect((await call(entry, a.route)).draft.proposedOnReview).toEqual({ supplier: true, positions: [1] });
+  const auto = await db.invoiceRule.findFirstOrThrow({ where: { invoiceId: a.invoiceId } });
+  expect(auto).toMatchObject({status:"pending",decidedBy:null,source:{proposedOnReview:true}});
+  const aliasProposal=await db.invoiceSupplierRule.findFirstOrThrow({where:{invoiceId:a.invoiceId}});
+  expect(aliasProposal).toMatchObject({status:"pending",activeKey:null});
+  expect(await db.supplierAlias.count({where:{ruleId:aliasProposal.id}})).toBe(0);
+  const ruleRoute="/invoices/rules/"+auto.id;
+  await call(warehouse,ruleRoute,{status:"deferred"});
+  const sellerInbox = await call(warehouse,"/invoices/rules?kind=supplier&status=pending");
+  const attachment = sellerInbox.find((row:any)=>row.id===aliasProposal.id).invoice.files[0].id;
+  const privateFile = "/invoices/memory/file/"+attachment;
+  await call(entry,privateFile,undefined,403);
+  const previewResponse=await app.inject({method:"GET",url:prefix+privateFile,headers:sessions[warehouse].headers});
+  expect(previewResponse.statusCode).toBe(200);
+  expect(previewResponse.headers["cache-control"]).toContain("no-store");
+  await call(warehouse,"/invoices/rules/"+aliasProposal.id,{kind:"supplier",status:"approved"});
+  expect((await db.invoiceRule.findUniqueOrThrow({where:{id:auto.id}})).status).toBe("deferred");
+  const proposalDetail = "/invoices/memory/detail?invoiceId="+a.invoiceId+"&position=1&version=5&proposal="+auto.id;
+  expect((await call(warehouse,proposalDetail)).line.itemId).toBe(milk.itemId);
+  await call(warehouse,ruleRoute,{status:"approved",correction:{
+    itemId:milk.itemId,unit:first.items[0].unit,factor:"24"
+  }});
+  await call(warehouse,privateFile,undefined,404);
+  const later = { ...first, date: "2026-12-02", reference: tag + "-later", total: "300", net: "300",
+    items: [{ ...first.items[0], quantity: "2", price: "150" }] };
+  const b = await reviewFile(442, later);
+  expect(b.draft).toMatchObject({ supplierId, items: [
+    { itemId: milk.itemId, evidence: "memory", factor: "24", calc: { quantity: "48" } },
+  ] });
+  await call(entry, b.route, { action: "review", version: 3, data: b.draft });
+  expect(await sourceCount(b.invoiceId)).toEqual([0, 0]);
+  const predict = (source: Parameters<typeof engine.processInvoice>[1]) =>
+    db.$transaction(tx => engine.processInvoice(tx, source, false, 1));
+  expect((await predict({ ...later, date: "2026-11-30" })).supplierId).toBeNull();
+  expect((await predict({ ...later, items: [{ ...later.items[0], pack: "12" }] })).items[0].evidence).not.toBe("memory");
+  expect((await predict({ ...later, supplier: "Other " + tag, supplierCode: "B" + tag })).items[0].evidence).not.toBe("memory");
+  const missingUnit = { ...later, items: [{ ...later.items[0], unit: null }] };
+  expect((await predict(missingUnit)).items[0]).toMatchObject({
+    unit: null, unitSuggestion: { itemId: milk.itemId, unit: "كرتون", factor: "24" },
+  });
+  const fix = await reviewFile(445, { ...first, reference: tag + "-fix", date: "2026-12-03" });
+  await call(admin, fix.route, { action: "review", version: 3, data: { ...fix.draft, items: [
+    { ...fix.draft.items[0], itemId: milk.itemId, confirmed: true, factor: "12", propose: true },
+  ] } });
+  const correction = await db.invoiceRule.findFirstOrThrow({ where: { invoiceId: fix.invoiceId } });
+  expect(correction).toMatchObject({ status: "pending", source: {
+    previousRule: { id: auto.id, invoiceId: a.invoiceId, itemId: milk.itemId, factor: "24", effective: first.date },
+  } });
+  await call(warehouse, "/invoices/rules/" + correction.id, { status: "rejected" });
+  expect((await predict({ ...later, date: "2026-12-04" })).items[0].factor).toBe("24");
+  await call(entry, "/invoices/rules/" + auto.id, { status: "withdrawn" }, 403);
+  await call(warehouse, "/invoices/rules/" + auto.id, { status: "withdrawn" });
+  expect((await predict(missingUnit)).items[0].unitSuggestion).toBeNull();
+  const c = await reviewFile(443, { ...first, reference: tag + "-after-withdrawal" });
+  expect(c.draft.items[0].evidence).not.toBe("memory");
+  await call(entry, c.route, { action: "review", version: 3, data: { ...c.draft, items: selected.items } });
+  expect(await sourceCount(c.invoiceId)).toEqual([0, 0]);
+  // The same printed key cannot teach two different factors in one review.
+  const ambiguous = { ...first.items[0], name: "Assorted " + tag };
+  const pair = await reviewFile(444, { ...first, net: "720", total: "720", items: [ambiguous, ambiguous],
+    reference: tag + "-pair" });
+  await call(admin, pair.route, { action: "review", version: 3, data: { ...pair.draft,
+    items: ["12", "24"].map(factor => ({ ...ambiguous, itemId: milk.itemId, confirmed: true, factor })) } });
+  expect(await sourceCount(pair.invoiceId)).toEqual([0, 0]);
+  const aliasRule = await db.invoiceSupplierRule.findFirstOrThrow({ where: { invoiceId: a.invoiceId } });
+  await call(warehouse, "/invoices/rules/" + aliasRule.id, { kind: "supplier", status: "withdrawn" });
+  expect((await predict(later)).supplierId).toBeNull();
   expect(await db.purchaseReceipt.count()).toBe(before);
+  // Group identical unresolved lines, protect the saved choices and guard every manager action.
+  const target={invoiceId:trainingId,version:11,position:2};
+  const memory="/invoices/memory/";
+  await call(entry,memory+"queue",undefined,403);
+  await call(entry,memory+"decide",{targets:[target],state:"deferred"},403);
+  await call("branch_employee",memory+"queue",undefined,403);
+  const queue=await call(warehouse,memory+"queue");
+  expect(queue.rows.some((g:any)=>g.refs.some((r:any)=>r.invoiceId===trainingId&&r.position===2))).toBe(true);
+  const detail=memory+"detail?invoiceId="+trainingId+"&version=11&position=2";
+  await call(entry,detail,undefined,403);
+  expect((await call(warehouse,detail)).line.name).toBe("بند ناقص");
+  await call(warehouse,memory+"decide",{targets:[target],state:"deferred"});
+  await call(warehouse,memory+"decide",{targets:[target],state:"rejected"},409);
+  expect((await call(admin,memory+"queue?state=deferred")).rows.some((g:any)=>g.refs.some((r:any)=>r.invoiceId===trainingId))).toBe(true);
+  const approvedMapping={itemId:milk.itemId,unit:"كرتون",factor:"24"};
+  await call(warehouse,memory+"decide",{targets:[{...target,version:12}],state:"approved",mapping:approvedMapping});
+  expect((await call(admin,trainingPath)).draft.items[1]).toMatchObject({...approvedMapping,confirmed:true});
+  expect(await db.purchaseReceipt.count()).toBe(before);
+  // Two drafts share one printed identity. A stale second draft rolls the entire decision back.
+  const original = await db.invoiceRevision.findUniqueOrThrow({
+    where:{invoiceId_version:{invoiceId:trainingId,version:11}},
+  });
+  const template = original.payload as any;
+  const identical = {...template.items[1],name:"Batch "+tag,code:"QA-"+tag,unit:"كرتون"};
+  const targets = [];
+  for(const suffix of ["a","b"]){
+    const reference="batch-"+tag+suffix;
+    const items=[identical,identical];
+    const copy=await db.invoice.create({data:{
+      creatorId:original.actorId,number:reference,reference,fingerprint:randomUUID(),status:"attention",
+      supplierId:template.supplierId,issuedOn:new Date(template.date),supplierName:template.supplier,
+      files:{create:{position:1,name:"test.png",pages:1,size:1,mime:"image/png",digest:randomUUID()}},
+      versions:{create:{version:1,kind:"draft",actorId:original.actorId,payload:{...template,reference,items}}},
+      lines:{create:items.map((detail,i)=>({position:i+1,detail,sourceName:detail.name}))}
+    }});
+    targets.push({invoiceId:copy.id,position:1,version:1});
+  }
+  const grouped=await call(warehouse,memory+"queue?term="+tag);
+  expect(grouped.rows.find((row:any)=>row.name===identical.name).refs).toHaveLength(4);
+  const candidate=await db.item.findUniqueOrThrow({where:{id:milk.itemId}});
+  const entryRow={...approvedMapping,invoiceId:targets[0].invoiceId,position:1,number:"batch-"+tag+"a",
+    sku:candidate.sku,baseUnitId:(await db.itemUnit.findUniqueOrThrow({where:{id:milk.unitId}})).unitId,supplierId:template.supplierId,date:template.date,
+    quantity:identical.quantity,price:identical.price,sourceKey:engine.ruleKey(identical)};
+  const handoff={format:"rom-memory-v1",entries:[entryRow]};
+  await call(entry,memory+"stats",undefined,403);
+  await call(warehouse,memory+"import",handoff,403);
+  await call(entry,memory+"import",handoff,403);
+  expect((await call(admin,memory+"import",{...handoff,entries:[{...entryRow,price:"9999"}]})).skipped).toHaveLength(1);
+  const totals=(await call(warehouse,memory+"stats")).totals;
+  expect(await call(admin,memory+"import",handoff)).toEqual({added:1,existing:0,skipped:[]});
+  expect(await call(admin,memory+"import",handoff)).toEqual({added:0,existing:1,skipped:[]});
+  const stats=await call(warehouse,memory+"stats");
+  expect(stats.totals).toMatchObject({imported:1,matched:totals.matched,pending:totals.pending});
+  const imported=await call(warehouse,memory+"queue?state=imported&supplier="+template.supplierId);
+  expect(imported.count).toBe(1);
+  expect(imported.rows[0].refs[0]).toMatchObject({...targets[0],version:2});
+  expect((await call(warehouse,memory+"queue?state=imported&supplier=unknown")).count).toBe(0);
+  const importedDetail=await call(warehouse,memory+"detail?invoiceId="+entryRow.invoiceId+"&position=1&version=2");
+  expect(importedDetail.suggestion).toMatchObject(approvedMapping);
+  expect(importedDetail.line.itemId).toBeNull();
+  targets[0].version=2;
+  const batchDecision={targets,state:"approved",mapping:approvedMapping};
+  await call(warehouse,memory+"decide",batchDecision,409);
+  expect(await call(admin,memory+"import",{...handoff,entries:[{...entryRow,invoiceId:targets[1].invoiceId,number:"batch-"+tag+"b"}]}))
+    .toMatchObject({added:1});
+  targets[1].version=2;
+  await call(warehouse,memory+"decide",{...batchDecision,targets:[targets[0],{...targets[1],version:1}]},409);
+  expect(await db.invoiceRule.count({where:{invoiceId:{in:targets.map(t=>t.invoiceId)}}})).toBe(0);
+  expect(await call(warehouse,memory+"decide",batchDecision)).toMatchObject({lines:2,documents:2});
+  for(const t of targets){
+    const unchanged=await db.invoiceLine.findUniqueOrThrow({where:{invoiceId_position:{invoiceId:t.invoiceId,position:2}}});
+    expect(unchanged.detail).toEqual(identical);
+  }
+  await call(warehouse,memory+"decide",{targets:[{...targets[0],position:2,version:3}],state:"rejected"});
+  await call(warehouse,memory+"decide",{targets:[{...targets[1],position:2,version:3}],state:"missing"});
+  expect((await call(warehouse,memory+"queue?state=missing")).count).toBe(1);
+  const afterStats=(await call(warehouse,memory+"stats")).totals;
+  expect(afterStats).toMatchObject({imported:0,missing:1,matched:totals.matched+2,pending:totals.pending-4});
+  expect((await call(admin,memory+"import",handoff)).skipped).toHaveLength(1);
+  const rejected=await call(warehouse,memory+"queue?state=rejected");
+  expect(rejected.rows.some((row:any)=>row.name===identical.name)).toBe(true);
   // Use the actual queue and provider adapter without disclosing test data or making a paid request.
   const second = await PDFDocument.create();
   second.addPage();
@@ -968,6 +1142,7 @@ it("SP-004 keeps source bytes, versions and prices separate and restricts learni
     expect((await call(entry, route + "/version/3")).date).toBe(raw.date);
     expect(saved.items[0].calc).toMatchObject({ quantity: "72", price: "5" });
     await call(entry, route, { action: "review", version: 6, data: saved });
+    expect(await sourceCount(single.id)).toEqual([0, 0]);
     expect((await call(entry, route)).status).toBe("reviewed");
     expect(await call(entry, "/invoices/evaluation?page=1")).toMatchObject({
       total: 1, rows: [{ id: single.id, evaluation: {
@@ -1039,6 +1214,88 @@ it("SP-004 indexes aliases, refreshes only open unmatched drafts and never chang
   expect((await test(name)).supplierId).toBeNull();
   expect((await call(admin, "/invoices/" + invoice.id)).version).toBe(3);
 });
+
+it("SP-005 posts once, re-prices corrections atomically and reverses only the approved invoice", async()=>{
+  const {createRequire}=await import("node:module");
+  const {PDFDocument}=createRequire(new URL("../apps/api/package.json",import.meta.url))("pdf-lib");
+  const {emptyRaw}=await import("../apps/api/src/invoice-engine.js");
+  const entry="data_entry";
+  const template=await db.item.findUniqueOrThrow({where:{id:milk.itemId}});
+  const base=await db.itemUnit.findUniqueOrThrow({where:{id:milk.unitId}});
+  const item=await db.item.create({data:{sku:"POST"+tag,nameAr:"اختبار اعتماد "+tag,nameEn:"POST",nameUr:"POST",
+    categoryId:template.categoryId,defaultSupplierId:supplierId}});
+  const itemId=item.id;
+  await db.itemSupplier.create({data:{itemId,supplierId}});
+  const postingUnit = await db.itemUnit.create({data:{itemId,unitId:base.unitId,isBaseUnit:true,activeBaseItemId:itemId,conversionFactorToBase:1}});
+  const costs=async()=>{
+    const row=await db.purchasePriceSummary.findUniqueOrThrow({where:{itemId_supplierId:{itemId,supplierId}}});
+    return [row.purchaseCount,row.lastCost?.toFixed(),row.averageCost?.toFixed(),row.minimumCost?.toFixed(),row.maximumCost?.toFixed()];
+  };
+  const make=async(n:number,day:string,qty:number,price:number,sample=false)=>{
+    const pdf=await PDFDocument.create();pdf.addPage([600+n,700]);
+    const upload=await request(app.getHttpServer()).post(prefix+"/invoices"+(sample?"?sample=1":""))
+      .set(sessions[entry].headers).attach("file",Buffer.from(await pdf.save()),{filename:"qa.pdf",contentType:"application/pdf"}).expect(201);
+    const route="/invoices/"+upload.body.id;
+    const raw={...emptyRaw(),date:day,currency:"SAR",supplier:"مورد اختبار A",supplierCode:"A"+tag,
+      reference:"post-"+tag+n,discount:"0",net:String(qty*price),tax:"0",total:String(qty*price),
+      items:[{...emptyRaw().items[0],name:item.nameAr,code:item.sku,price:String(price),quantity:String(qty),
+        unit:"حبة",taxRate:"0",included:false,discount:"0",page:1}]};
+    await call(entry,route,{action:"import",version:1,data:raw});
+    const d=(await call(entry,route)).draft;
+    const data={...d,supplierId,items:[{...d.items[0],itemId,factor:"1",confirmed:true}]};
+    await call(entry,route,{action:"draft",version:3,data});
+    await call(entry,route,{action:"review",version:4,data:(await call(entry,route)).draft});
+    return {route,post:route+"/posting",id:upload.body.id};
+  };
+  const recent=await make(1,"2026-12-16",30,7);
+  const earlier=await make(2,"2026-12-10",10,5);
+  const holdout=await make(3,"2026-12-11",10,5,true);
+  const approve={action:"approve",version:5};
+  await call(entry,holdout.post,approve,409);
+  await call(warehouse,recent.post,approve,403);
+  await call(entry,recent.post,{...approve,price:"0"},400);
+  expect((await call(entry,recent.route)).mayPost).toBe(true);
+  const {HistoricalItemPurchaseHistory}=await import("../apps/api/src/historical-item-purchases.js");
+  const historical=vi.spyOn(HistoricalItemPurchaseHistory.prototype,"loadMany").mockResolvedValueOnce(new Map([[itemId,[{
+    id:randomUUID(),source:"historical",supplierId,supplierCode:"A"+tag,supplierName:"A",purchasedOn:"2026-12-16",
+    invoiceReference:"post-"+tag+"1",documentNumber:"QA",documentId:randomUUID(),sourceRow:1,quantity:"30",
+    unitCost:"7",unitCode:"pcs",taxLabel:null,sourceUrl:null,
+  }]]]));
+  try { await call(entry,recent.post,approve,409); } finally { historical.mockRestore(); }
+  expect(await db.invoiceCostLine.count({where:{invoiceId:recent.id}})).toBe(0);
+  expect(await db.invoiceRevision.count({where:{invoiceId:recent.id,kind:"posted"}})).toBe(0);
+  const responses=await Promise.all([call(entry,recent.post,approve),call(entry,recent.post,approve)]);
+  expect(responses.map(r=>r.repeated).sort()).toEqual([false,true]);
+  await call(admin,"/admin/item-setup/items/"+itemId+"/purchase-history/opening",{purchases:[{
+    operationId:randomUUID(),supplierId,itemUnitId:postingUnit.id,quantity:"30",unitCost:"7",
+    purchasedOn:"2026-12-16",invoiceReference:"post-"+tag+"1",
+  }]},409);
+  await call(entry,recent.route,{action:"draft",version:6,data:(await call(entry,recent.route)).draft},409);
+  await call(admin,earlier.post,approve);
+  expect(await costs()).toEqual([2,"7","6.5","5","7"]);
+  const history=await call(admin,"/admin/item-setup/items/"+itemId+"/purchase-history");
+  expect(history.purchases).toMatchObject([{source:"invoice",unitCost:"7"},{source:"invoice",unitCost:"5"}]);
+  await call(entry,recent.post,{action:"cancel",version:6,reason:" "},400);
+  await call(entry,earlier.post,{action:"correct",version:6,reason:"quantity and amount"});
+  const draft=(await call(entry,earlier.route)).draft;
+  await call(entry,earlier.route,{action:"draft",version:7,data:{...draft,reference:"changed"}},409);
+  const fixed={...draft,net:"90",total:"90",items:[{...draft.items[0],price:"9"}]};
+  await call(entry,earlier.route,{action:"draft",version:7,data:fixed});
+  await call(entry,earlier.route,{action:"review",version:8,data:(await call(entry,earlier.route)).draft});
+  expect(await costs()).toEqual([2,"7","6.5","5","7"]);
+  await call(entry,earlier.post,{action:"approve",version:9});
+  expect(await costs()).toEqual([2,"7","7.5","7","9"]);
+  expect(await db.invoiceCostLine.count({where:{invoiceId:earlier.id,reversedVersion:10}})).toBe(1);
+  const cancel={action:"cancel",version:6,reason:"duplicate source"};
+  await call(entry,recent.post,cancel);
+  expect((await call(entry,recent.post,cancel)).repeated).toBe(true);
+  await call(entry,recent.post,approve);
+  expect(await costs()).toEqual([1,"9","9","9","9"]);
+  await call(entry,earlier.post,{...cancel,version:10});
+  expect(await costs()).toEqual([0,undefined,undefined,undefined,undefined]);
+  expect(await db.purchaseReceipt.count({where:{itemId}})).toBe(0);
+  expect(await db.openingPurchase.count({where:{itemId}})).toBe(0);
+},120000);
 
 it("serves a private WebP preview while preserving the exact invoice download", async () => {
   expect(process.env.ROM_INVOICE_BUCKET).toBeFalsy();

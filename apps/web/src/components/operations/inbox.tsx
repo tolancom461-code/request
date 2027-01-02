@@ -191,7 +191,7 @@ export function InboxPage(p: Props) {
                 <div>
                   {date(x.created, true)}
                   <small>
-                    {x.lines.length} {t("أصناف", "items", "اشیا")}
+                    {t("عدد الأصناف", x.lines.length === 1 ? "Item" : "Items", "اشیا کی تعداد")} {x.lines.length}
                   </small>
                 </div>
               </button>

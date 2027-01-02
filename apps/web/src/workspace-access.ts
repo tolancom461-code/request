@@ -4,7 +4,7 @@ export const reportTabs = ["dashboard", "quantities", "requests", "branches", "i
 export type ReportTab = typeof reportTabs[number];
 export const reportTabPath = (tab: ReportTab) => tab === "dashboard" ? "#/reports" : `#/reports/${tab}`;
 
-type WorkspaceView = "chef" | "tasks" | "invoices" | "dashboard" | "photos" | "requisitions" | "manager" | "inspect" | "warehouse" | "reports" | "items" | "audit" | "admin";
+type WorkspaceView = "memory" | "chef" | "tasks" | "invoices" | "dashboard" | "photos" | "requisitions" | "manager" | "inspect" | "warehouse" | "reports" | "items" | "audit" | "admin";
 type WorkspaceRoute = {
   path: string;
   key: string;
@@ -29,6 +29,7 @@ export const workspaceRoutes: readonly WorkspaceRoute[] = [
   { path: "#/warehouse/inspection", key: "stockInspection", permissions: ["warehouse.inspect"], view: "inspect" },
   { path: "#/warehouse/requests", key: "warehouseQueue", permissions: ["warehouse.process", "purchase.prepare"], view: "warehouse", matches: path => warehouseDetail.test(path) },
   { path:"#/chef/warehouse",key:"chef_warehouse",view:"chef",permissions:["warehouse.process","purchase.prepare"] },
+  { path: "#/warehouse/memory", key:"learningMemory", permissions:["purchase.assign"], view:"memory" },
   { path: "#/purchases/tasks", key: "myAssignments", permissions: ["purchase.tasks"], view: "tasks" },
   { path: "#/purchases/invoices", key: "invoiceWorkspace", permissions: ["invoice.workspace"], view: "invoices" },
   { path:"#/chef/worker",key:"chef_worker",view:"chef",permissions:["warehouse.inspect"] },
@@ -42,8 +43,8 @@ export const workspaceRoutes: readonly WorkspaceRoute[] = [
   ...adminNavigation.map((route): WorkspaceRoute => ({ ...route, permissions: ["admin.manage"], view: "admin", administration: true })),
 ];
 
-export function resolveWorkspaceAccess(requestedPath: string, permissions: readonly string[] = []) {
-  const allowedRoutes = workspaceRoutes.filter(route => route.permissions.every(permission => permissions.includes(permission)));
+export function resolveWorkspaceAccess(requestedPath: string, permissions: readonly string[] = [], roles: readonly string[] = []) {
+  const allowedRoutes = workspaceRoutes.filter(route => (route.view !== "memory" || roles.some(r => r === "system_admin" || r === "warehouse_manager")) && route.permissions.every(permission => permissions.includes(permission)));
   const requestedRoute = allowedRoutes.find(route => route.path === requestedPath || route.matches?.(requestedPath));
   return {
     allowedRoutes,

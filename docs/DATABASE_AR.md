@@ -49,6 +49,10 @@
 
 يضيف [ترحيل الذاكرة ومسودات الشراء](../prisma/migrations/20261227140000_invoice_memory/migration.sql) فهرس `invoices.grand_total` ويملأ الإجمالي المطبوع من النسخة الحالية المعالجة أو المسودة أو المراجعة عند سلامة الرقم. يُترك المجهول فارغًا. لا يحوّل المستندات السابقة إلى مشتريات. ترتبط `invoice_purchase_drafts` برقم الفاتورة الداخلي وبنسخة مراجعتها عبر مفتاح مركب، وتُحفظ لقطة واحدة للمورد والأصناف والكميات الأصلية والأساسية والتكاليف والضريبة والمجاميع. لا تحمل المسودة رقم إذن خارجي. تبقى مواضع سطور الإذن وتفسيرها وشواهدها في نسخة المراجعة التاريخية.
 
+يضيف [الترحيل 29](../prisma/migrations/20261231173000_invoice_posting/migration.sql) جدول `invoice_cost_lines` ومنحة `invoice.approve` لمدخل البيانات ومدير النظام، دون اعتماد المسودات السابقة. يرتبط السطر بالفاتورة ونسخة اعتمادها والمورد والصنف ووحدة الأساس. يحفظ الكمية الأساسية والصافي قبل الضريبة والتكلفة وتاريخ الشراء والمرجع. تربط نسخة القرار في `invoice_revisions` الموظف والتوقيت والسبب ونسخة المراجعة بالقرار.
+
+يتفرّد `active_key` بالفاتورة وموضع السطر الساري. عند الاستبدال أو الإلغاء يُفرّغ المفتاح وتُسجّل نسخة العكس في `reversed_version` وتبقى السطور القديمة محفوظة. فتح التصحيح يزيل مؤشر المسودة دون المساس بنسخة المراجعة أو آخر أثر سارٍ. يمنع [حارس البطاقات](../apps/api/src/master-data-integrity.service.ts) تغيير وحدة الأساس ذات تاريخ التكلفة.
+
 يربط `invoice_supplier_rules` المقترح بالفاتورة والنسخة والمورد. تحفظ القاعدة صورة الحقول النصية ومفتاح الهوية وتاريخ السريان. يُملأ `active_key` للقاعدة المعتمدة وحدها ويُفرّغ عند السحب. تُحفظ هوية صاحب قرار السحب ووقته في جدولي قواعد المورد والصنف دون محو الاعتماد. لا تُعدّل بطاقات الموردين أو الأصناف.
 
 يمكن أن تكون نسخة الاقتراح `draft` أو `reviewed_json`. تسجّل `submittedRules` في نسخة الإرسال المبكر نوع الاختيار ومواضع البنود المطلوبة، وقد يكون لبعضها قاعدة قائمة. للعينة المستقلة تحمل النسخة الأولى النوع `sample` بدل `received` مع بقاء حالة الاستلام العادية. تحمل نسخة المراجعة النهائية للعينة نتيجة `evaluation` أو سبب تعذر المقارنة. تستخدم هذه التغييرات أعمدة JSON والنوع الحالية بلا ترحيل. راجع [حساب العينة](../apps/api/src/invoice-evaluation.ts).
@@ -163,7 +167,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 <!-- schema:start -->
 ## تفصيل المخطط
 
-62 جدولًا · 487 عمودًا · 112 علاقة · 7 مجموعات قيم · 28 ترحيلًا في المشروع
+63 جدولًا · 502 عمودًا · 117 علاقة · 7 مجموعات قيم · 29 ترحيلًا في المشروع
 
 ### ملفات الترحيل
 
@@ -195,6 +199,7 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 - [20261230110000_logo_original](../prisma/migrations/20261230110000_logo_original/migration.sql)
 - [20261230160000_catalog_changes](../prisma/migrations/20261230160000_catalog_changes/migration.sql)
 - [20261230190000_meal_workflow](../prisma/migrations/20261230190000_meal_workflow/migration.sql)
+- [20261231173000_invoice_posting](../prisma/migrations/20261231173000_invoice_posting/migration.sql)
 
 ### القيم المتاحة
 
@@ -999,6 +1004,34 @@ node node_modules/tsx/dist/cli.mjs scripts/quantity-summaries.ts --verify REQUES
 
 - `invoice` ← `invoices` · `@relation(fields:[invoiceId],references:[id],onDelete:Restrict)`
 - `actor` ← `users` · `@relation(fields:[actorId],references:[id],onDelete:Restrict)`
+
+### invoice_cost_lines · InvoiceCostLine
+
+| العمود | الحقل | النوع | الخصائص |
+| --- | --- | --- | --- |
+| `id` | `id` | `String` | `@id @default(uuid()) @db.Char(36)` |
+| `invoice_id` | `invoiceId` | `String` | `@db.Char(36)` |
+| `version` | `version` | `Int` | — |
+| `position` | `position` | `Int` | — |
+| `active_key` | `activeKey` | `String?` | `@unique @db.VarChar(48)` |
+| `reversed_version` | `reversedVersion` | `Int?` | — |
+| `item_id` | `itemId` | `String` | `@db.Char(36)` |
+| `supplier_id` | `supplierId` | `String` | `@db.Char(36)` |
+| `base_unit_id` | `baseUnitId` | `String` | `@db.Char(36)` |
+| `base_quantity` | `baseQuantity` | `Decimal` | `@db.Decimal(40,12)` |
+| `net_amount` | `netAmount` | `Decimal` | `@db.Decimal(36,12)` |
+| `unit_cost` | `unitCost` | `Decimal` | `@db.Decimal(48,6)` |
+| `purchased_on` | `purchasedOn` | `DateTime` | `@db.Date` |
+| `invoice_reference` | `invoiceReference` | `String` | `@db.VarChar(150)` |
+| `created_at` | `createdAt` | `DateTime` | `@default(now()) @db.DateTime(3)` |
+
+`@@unique([invoiceId,version,position])` · `@@index([itemId,supplierId,reversedVersion,purchasedOn])` · `@@index([supplierId,invoiceReference])` · `@@index([baseUnitId])`
+
+- `invoice` ← `invoices` · `@relation(fields:[invoiceId], references:[id], onDelete:Restrict)`
+- `approval` ← `invoice_revisions` · `@relation(fields:[invoiceId,version], references:[invoiceId,version], onDelete:Restrict)`
+- `item` ← `items` · `@relation(fields:[itemId],references:[id],onDelete:Restrict)`
+- `supplier` ← `suppliers` · `@relation(fields:[supplierId],references:[id],onDelete:Restrict)`
+- `baseUnit` ← `units` · `@relation(fields:[baseUnitId],references:[id],onDelete:Restrict)`
 
 ### invoice_purchase_drafts · InvoicePurchaseDraft
 

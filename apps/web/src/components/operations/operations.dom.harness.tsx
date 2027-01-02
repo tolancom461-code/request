@@ -294,6 +294,27 @@ it("uses the committed quantity and revision without reading the board or prices
   fireEvent.click(screen.getByText("اعتماد الافتراضي للمتبقي"));
   await waitFor(() => expect(posts[0]).toMatchObject({ action: "defaults", revision: 2 }));
 });
+it("closes a zero-buy batch on the order history without claiming a list was created", async () => {
+  const group = batch.groups[0];
+  const covered = { ...batch, groups: [{
+    ...group, buy: "0", suggested: "0", available: "12", parts: [{ ...group.parts[0], buy: "0" }],
+  }] };
+  const closed = { ...covered, revision: 2, issuedAt: "2026-12-31" };
+  const api = vi.mocked(workspaceFetch);
+  api.mockResolvedValueOnce(Response.json({ items: { milk: item }, batches: [covered] }));
+  render(<WarehousePage {...p} />);
+  fireEvent.click(await screen.findByText("تجميع الأصناف للشراء"));
+  fireEvent.click(await screen.findByText("إغلاق الدفعة دون شراء"));
+  api.mockResolvedValueOnce(Response.json({ csrfToken: "test" }))
+    .mockResolvedValueOnce(Response.json({ runId: "run", batch: closed }))
+    .mockResolvedValueOnce(Response.json({ items: { milk: item }, batches: [closed] }));
+  fireEvent.click(screen.getByText("تأكيد الإغلاق وقفل التعديل"));
+  expect(await screen.findByText(/أُغلقت الدفعة دون إصدار قوائم شراء/)).toBeTruthy();
+  expect(await screen.findByText("دون شراء")).toBeTruthy();
+  expect(screen.getByText(order.number)).toBeTruthy();
+  expect(screen.queryByText("تم اعتماد القائمة")).toBeNull();
+  expect(api.mock.calls.filter(([url]) => url.endsWith("/issue"))).toHaveLength(1);
+});
 it("shows the issued number immediately and keeps it visible if archive refresh fails", async () => {
   const ready = { ...batch, state: { ...batch.state, allocation: {
     line: { basis: "last", shares: [{ supplierId: "s0", quantity: "10" }] },

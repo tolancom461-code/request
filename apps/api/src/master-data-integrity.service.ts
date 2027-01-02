@@ -12,10 +12,11 @@ export async function assertBaseUnitCanChange(tx: Transaction, itemId: string) {
     where: { id: itemId, OR: [
       { snapshots: { some: { request: { status: { not: "draft" } } } } },
       { openingPurchases: { some: {} } },
+      { invoiceCosts: { some: {} } },
     ] },
     select: { id: true },
   });
-  if (usedItem) throw new BadRequestException("The base unit cannot be changed after a request submission or opening purchase for this item.");
+  if (usedItem) throw new BadRequestException("The base unit cannot be changed after a request submission, opening purchase or invoice posting for this item.");
 }
 
 @Injectable()

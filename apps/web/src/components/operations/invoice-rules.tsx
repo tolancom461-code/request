@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Modal, useText } from "./core";
 import { get, send, type MapRow } from "./invoice-api";
 import "./invoices.css";
 
-export function RuleInbox() {
+const Editor = lazy(async()=>({ default: (await import("./invoice-memory")).MemoryEditor }));
+const Preview = lazy(async () => ({ default: (await import("./invoices")).Original }));
+export function RuleInbox({memory=false,onChanged}:{memory?:boolean;onChanged?:()=>void} = {}) {
+  const [editing,edit]=useState<MapRow>();
+  const [preview,showPreview]=useState<string>();
   const { t } = useText(),
     [kind, changeKind] = useState("item"),
     [filter, changeFilter] = useState("pending"),
@@ -12,11 +16,14 @@ export function RuleInbox() {
     [error, fail] = useState(false),
     [busy, lock] = useState(false);
   async function load(nextKind = kind, nextFilter = filter, nextPage = page, row?: MapRow, status?: string) {
+    showPreview(undefined);
     lock(true);
     fail(false);
     try {
       if (row) {
         await send("/rules/" + row.id, { status, kind });
+        window.dispatchEvent(new Event("rom-memory-refresh"));
+        onChanged?.();
         set([]);
         if (rows?.length === 1 && nextPage > 1) nextPage--;
       }
@@ -34,10 +41,14 @@ export function RuleInbox() {
   return (
     <>
       <button className="link" disabled={busy} onClick={() => load("item", "pending", 1)}>
-        {t("قواعد الفواتير", "Invoice rules", "انوائس قواعد")}
+        {memory?t("المقترحات وسجل القواعد","Proposals and rules","تجاویز اور قواعد"):t("قواعد الفواتير", "Invoice rules", "انوائس قواعد")}
       </button>
       {!rows && error && <span role="alert">{t("تعذر التحديث", "Update failed", "ناکام")}</span>}
-      {rows && (
+      {editing && <Modal wide title={t("مراجعة المقترح","Review proposal","تجویز کا جائزہ")} close={()=>edit(undefined)}><Suspense fallback={<progress/>}><Editor proposal={editing.id} row={{supplier:editing.supplier.supplierName,
+          supplierId:editing.supplierId,name:editing.source.name,state:filter,refs:[{invoiceId:editing.invoiceId,version:editing.version,
+          number:editing.invoice.number,position:editing.position,date:editing.effective.slice(0,10)}]}}
+          onClose={changed=>{edit(undefined);if(changed){onChanged?.();void load()}}}/></Suspense></Modal>}
+      {rows && !editing && (
         <Modal title={t("قواعد الفواتير", "Invoice rules", "انوائس قواعد")} close={() => !busy && set(null)}>
           <div className="iv-flex">
             <select
@@ -56,6 +67,7 @@ export function RuleInbox() {
               onChange={e => load(kind, e.target.value, 1)}
             >
               <option value="pending">{t("بانتظار المراجعة", "Pending", "زیر جائزہ")}</option>
+              <option value="deferred">{t("مؤجلة","Deferred","ملتوی")}</option>
               <option value="approved">{t("معتمدة", "Approved", "منظور")}</option>
               <option value="rejected">{t("مرفوضة", "Rejected", "مسترد")}</option>
               <option value="withdrawn">{t("مسحوبة", "Withdrawn", "واپس لی گئی")}</option>
@@ -75,6 +87,7 @@ export function RuleInbox() {
             <section className="iv-rule" key={r.id}>
               <strong>
                 {r.supplier.supplierName} · {r.invoice.number} · v{r.version} {r.position && "#" + r.position}
+                {r.source.learnedOnReview && t(" · تعلّم تلقائي عند المراجعة", " · Learned on review", " · جائزے پر خودکار یادداشت")}
               </strong>
               {kind === "supplier" ? (
                 <p>
@@ -99,6 +112,11 @@ export function RuleInbox() {
                     .filter(Boolean)
                     .join(" · ")}{" "}
                   ← {r.item.nameAr} ({r.item.sku}) × {r.factor} {r.baseUnit.nameAr}
+                  {r.source.previousRule && (
+                    <><br />{t("الربط السابق", "Previous match", "سابقہ ربط")} · {r.source.previousRule.invoice}
+                    {" · v"}{r.source.previousRule.version} · {r.source.previousRule.name} × {r.source.previousRule.factor}
+                    {" "}{r.source.previousRule.base} · {r.source.previousRule.effective}</>
+                  )}
                   {r.source.history && (
                     <>
                       <br />
@@ -108,8 +126,19 @@ export function RuleInbox() {
                 </p>
               )}
               {r.effective.slice(0, 10)}{" "}
-              {filter === "pending" && (
+              {(filter === "pending" || filter === "deferred") && (
                 <>
+                  {kind==="supplier" && !!r.invoice.files?.length && <>
+                    <button disabled={busy} aria-expanded={preview===r.id}
+                      onClick={()=>showPreview(preview===r.id ? undefined : r.id)}>
+                      {t("صورة الفاتورة","View invoice","انوائس کی تصویر")}
+                    </button>
+                    {preview===r.id && <Suspense fallback={<progress/>}>
+                      <Preview files={r.invoice.files} filePath="/memory/file/"/>
+                    </Suspense>}
+                  </>}
+                  {kind==="item" && <button disabled={busy} onClick={()=>edit(r)}>{t("معاينة وتعديل","Preview and edit","ترمیم")}</button>}
+                  {filter==="pending" && <button disabled={busy} onClick={()=>load(kind,filter,page,r,"deferred")}>{t("تأجيل","Defer","ملتوی")}</button>}
                   <button
                     className="btn"
                     disabled={busy}

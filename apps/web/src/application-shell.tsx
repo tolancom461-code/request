@@ -74,6 +74,7 @@ const ChefPage = lazy(screens.chef);
 const InboxPage = lazy(screens.manager);
 const InspectionPage = lazy(screens.inspect);
 const InvoicePage = lazy(screens.invoices);
+const LearningMemory = lazy(screens.memory);
 const PurchasingPage = lazy(screens.tasks);
 const WarehousePage = lazy(screens.warehouse);
 const ManagerApprovalPage = lazy(screens.managerDetail);
@@ -92,6 +93,7 @@ const workspaceIcons = {
   manager: AssignmentTurnedInOutlinedIcon,
   tasks: AssignmentTurnedInOutlinedIcon,
   invoices: AssessmentOutlinedIcon,
+  memory: AssessmentOutlinedIcon,
   inspect: WarehouseOutlinedIcon,
   warehouse: WarehouseOutlinedIcon,
   reports: AssessmentOutlinedIcon,
@@ -118,7 +120,7 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
   const [lastChecked, setLastChecked] = useState("");
   const locale = resolveLocale(i18n.language);
   const permissions = user.permissions ?? [];
-  const { allowedRoutes, activeRoute, path } = resolveWorkspaceAccess(requestedPath, permissions);
+  const { allowedRoutes, activeRoute, path } = resolveWorkspaceAccess(requestedPath, permissions, user.roles);
   const branchOnly = user.roles?.includes("branch_employee") && allowedRoutes.length === 1 && activeRoute?.view === "requisitions";
   const dedicated = !!branchOnly && user.roles?.length === 1 && !!user.posBranchId;
   useLayoutEffect(() => {
@@ -201,7 +203,7 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
   }, [checkApi, dedicated, apiState]);
 
   const accountTools = <>
-    {!user.roles?.includes("restaurant_assistant") && <Phase8NotificationButton online={workspace.live} />}
+    {!user.roles?.includes("restaurant_assistant") && <Phase8NotificationButton key={user.id} online={workspace.live} memory={allowedRoutes.some(r=>r.view==="memory")} />}
     {!sidebarTools && <IconButton aria-label={t("language")} color="primary" onClick={(event) => setLanguageAnchor(event.currentTarget)}><LanguageOutlinedIcon /></IconButton>}
     <IconButton aria-label={t("account")} onClick={(event) => setAccountAnchor(event.currentTarget)}><Avatar sx={{ bgcolor: "primary.dark", height: 34, width: 34, fontSize: sidebarTools ? 14 : undefined }}>{user.username.slice(0, sidebarTools ? 3 : 1).toUpperCase()}</Avatar></IconButton>
   </>;
@@ -313,6 +315,7 @@ export default function ApplicationShell({ user, onLogout }: { user: SessionUser
     const ops = { user: user.id, scope: user.workspaceScope ?? "", permissions, refresh: workspace.revision, live: workspace.live, pending: workspace.rows.map(row => row.resource) };
     switch (activeRoute.view) {
       case "tasks": return <PurchasingPage {...ops} work={workspace.rows} key={ops.scope + path} />;
+      case "memory": return <LearningMemory key={user.id+ops.scope+path} live={ops.live} scope={user.id+"."+ops.scope} admin={!!user.roles?.includes("system_admin")&&permissions.includes("admin.manage")} />;
       case "invoices": return <InvoicePage key={ops.scope + path} live={ops.live} />;
       case "inspect": return <InspectionPage {...ops} key={ops.scope} />;
       case "requisitions": return <RequisitionPage key={user.id + ":" + (user.posBranchId ?? "")} branchMode={dedicated} expectedBranch={user.posBranchId} workspaceScope={user.workspaceScope} actor={user.id} online={workspace.live} cached={workspace.enabled} sidebarTarget={branchOnly ? branchSlot : undefined} />;

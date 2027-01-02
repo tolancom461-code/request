@@ -36,14 +36,16 @@ async function login(code: string, branchId = b) {
   const role = await db.role.findUniqueOrThrow({ where: { code } });
   await db.userRole.create({ data: { userId: user.id, roleId: role.id } });
   await db.userBranchScope.create({ data: { userId: user.id, branchId } });
-  const session = await request(app.getHttpServer())
-    .post("/api/v1/auth/login")
-    .send({ username: user.username, password })
-    .expect(201);
+  const session = await app.inject({
+    method: "POST", url: "/api/v1/auth/login", remoteAddress: "127.0.3." + accounts.length,
+    payload: { username: user.username, password },
+  });
+  expect(session.statusCode).toBe(201);
+  const cookies = session.headers["set-cookie"]!;
   return {
-    Cookie: session.headers["set-cookie"][0].split(";")[0],
+    Cookie: (Array.isArray(cookies) ? cookies[0] : cookies).split(";")[0],
     Origin: origin,
-    "X-CSRF-Token": session.body.csrfToken,
+    "X-CSRF-Token": session.json().csrfToken,
   };
 }
 const get = (path: string, actor = chef) =>
@@ -335,6 +337,64 @@ it("supports withdrawal only, revision and rejection without enabling experiment
     expect((await db.chefTrial.findUniqueOrThrow({ where: { id: freshId } })).itemId).toBeNull();
     previous = { id, revision: 7 };
   }
+});
+
+it("reassigns only unavailable ingredients and requires a new transfer after a receipt discrepancy", async () => {
+  const worker = await login("warehouse_worker");
+  const first = await login("purchase_agent"), firstId = accounts.at(-1)!;
+  const second = await login("purchase_agent"), secondId = accounts.at(-1)!;
+  const otherChef = await login("branch_manager");
+  const lines: { id: string; name: string; qty: number; unit: string }[] = [];
+  for (const name of ["صوص تجريبي", "خبز تجريبي"]) {
+    const photo = await request(app.getHttpServer())
+      .post(base + b + "/photo").set(chef).attach("file", Buffer.from("mock"), "trial.png").expect(201);
+    const id = randomUUID();
+    await post(b + "/trials", { id, name, photoId: photo.body.id, unitId }).expect(201);
+    lines.push({ id, name, qty: 1, unit: "وحدة تجربة" });
+  }
+  const recipeId = randomUUID();
+  await post(b + "/recipes", { id: recipeId, name: "تجربة إعادة التحويل", lines, notes: "", servings: 1 }).expect(201);
+  const order = await db.chefPurchase.findUniqueOrThrow({ where: { recipeId } });
+  const path = "meals/" + order.id + "/advance";
+  // Use a separate client address per role, as on the actual devices.
+  async function act(actor: Auth, revision: number, action: string, data = {}, status = 201) {
+    const ip = [worker, warehouse, first, second, otherChef, chef].indexOf(actor) + 10;
+    const response = await app.inject({
+      method: "POST", url: base + path, headers: actor, remoteAddress: "127.0.2." + ip,
+      payload: { revision, action, ...data },
+    });
+    expect(response.statusCode, action + " / " + revision).toBe(status);
+    return response.json();
+  }
+  const [a, c] = lines;
+  const plan = lines.map(l => ({ id: l.id, draw: 0, buy: 1, buyUnit: l.unit, categoryId, supplierId, unitId }));
+  await act(worker, 1, "inspect", { lines: lines.map(l => ({ id: l.id, stock: 0, stockUnit: l.unit })) });
+  await act(warehouse, 2, "plan", { lines: plan, agentId: firstId });
+  const results: { id: string; result: string; reason?: string }[] = [{ id: a.id, result: "bought" }, { id: c.id, result: "unavailable" }];
+  await act(first, 3, "shop", { lines: results }, 400);
+  results[1].reason = "نفدت الكمية";
+  expect((await act(first, 3, "shop", { lines: results })).state).toBe("planning");
+  await act(worker, 4, "dispatch", {}, 409);
+  await act(warehouse, 4, "plan", { lines: plan, agentId: secondId });
+  const work = (await get("meals/agent", second)).body.rows.find((row: { id: string }) => row.id === order.id);
+  expect(work.lines.map((line: { id: string }) => line.id)).toEqual([c.id]);
+  const last = { lines: [{ id: c.id, result: "bought" }] };
+  await act(first, 5, "shop", last, 403);
+  await act(second, 5, "shop", last);
+  await act(worker, 6, "dispatch");
+  await act(otherChef, 7, "receive", {}, 403);
+  await act(chef, 7, "issue", { lineId: c.id, reason: "نقص في التحويل" });
+  await act(chef, 8, "receive", {}, 409);
+  await act(worker, 8, "dispatch");
+  await act(chef, 9, "receive");
+  await act(chef, 9, "receive", {}, 409);
+  const saved = await db.chefPurchase.findUniqueOrThrow({ where: { recipeId } });
+  expect(saved).toMatchObject({
+    state: "testing",
+    workflow: { sequence: 2, transfer: { number: "TR-" + order.number + "-2", to: order.chefId } },
+    lines: [{ buyerId: firstId, result: "bought" }, { buyerId: secondId, result: "bought" }],
+  });
+  expect(await db.chefTrial.count({ where: { id: { in: [a.id, c.id] }, itemId: { not: null } } })).toBe(0);
 });
 
 it("creates a dedicated senior-management account through the admin API and requires branch scope", async () => {

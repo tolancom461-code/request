@@ -155,20 +155,46 @@ export const ruleKey = (l: Row) =>
     )
   );
 
-// Read-only lookup for a verified OCR confusion. Keep the printed unit and persisted keys intact.
+// Preserve the printed unit and persisted keys when searching for variants.
 export function invoiceRuleLookup(line: Row) {
   const key = ruleKey(line);
   const unit = norm(line.unit);
+  // Keep the exact stored key. Probe a bounded set of equivalent print formats
+  // with the same supplier, identifiers, brand and pack, never another size.
+  const equivalent = new Set<string>();
+  if (unit && norm(line.name)) {
+    const units = new Set([unit, digits(unit)]);
+    const plain = digits(unit).replace(/^\(1\)\s*/, "");
+    const group = unitGroups.find(g => g.includes(plain));
+    if (group) for (const u of group) {
+      units.add(u);
+      units.add("(1)" + u);
+    }
+    const name = productName(line.name);
+    for (const u of units) equivalent.add(ruleKey({ ...line, unit: u }));
+    for (const n of [name, name.replaceAll("×", "*")])
+      equivalent.add(ruleKey({ ...line, name: n }));
+    equivalent.delete(key);
+  }
+  // A missing sales unit may only produce a suggestion. Never turn a printed
+  // weight into a guessed piece count or use the hint as the billed unit.
+  const hints = new Map<string, string>();
+  if (!unit && norm(line.name)) for (const u of unitGroups.flat()) {
+    hints.set(ruleKey({ ...line, unit: u }), u);
+  }
   const outer = /^اونر\s*([1-9][0-9]{0,3})\s*حبة$/.exec(unit);
-  if (!outer || !line.name?.trim()) return { key };
+  if (!outer || !line.name?.trim()) return { key, equivalent, hints };
   return {
     key,
+    equivalent,
+    hints,
     alternate: ruleKey({ ...line, unit: unit.replace(/^اونر/, "اوتر") }),
     pieces: Number(outer[1]),
   };
 }
 
 type DatedRule = {
+  status?: string;
   effective: Date;
   matchKey: string;
   itemId: string;
@@ -176,18 +202,28 @@ type DatedRule = {
   factor: Prisma.Decimal;
 };
 
-// The query already restricts supplier, status and date, newest first.
+// The query restricts supplier and date, newest first. Include negative decisions.
 export function applicableInvoiceRules(
   lookup: ReturnType<typeof invoiceRuleLookup>,
   rules: DatedRule[],
   catalog: CatalogItem[]
 ) {
   const exact = rules.filter(r => r.matchKey === lookup.key);
-  if (exact.length) return exact.filter(r => +r.effective === +exact[0].effective);
+  if (exact.length) {
+    const decided = exact.filter(r => !r.status || r.status === "approved" || r.status === "withdrawn");
+    return decided.filter(r => r.status !== "withdrawn" && +r.effective === +decided[0].effective);
+  }
+  const variants = rules.filter(r => lookup.equivalent.has(r.matchKey));
+  if (variants.length) {
+    if (variants.some(r => r.status && r.status !== "approved")) return [];
+    // matchRow withholds conflicting ids, base units or factors.
+    return variants;
+  }
   if (!lookup.alternate || !lookup.pieces) return [];
   const alternatives = rules.filter(r => r.matchKey === lookup.alternate);
   const latest = alternatives.filter(r => +r.effective === +alternatives[0].effective);
-  if (latest.length !== 1 || !latest[0].factor.eq(lookup.pieces)) return [];
+  if (latest.length !== 1 || (latest[0].status && latest[0].status !== "approved") ||
+      !latest[0].factor.eq(lookup.pieces)) return [];
   const rule = latest[0];
   const item = catalog.find(i => i.id === rule.itemId);
   return item?.itemUnits.some(u =>
@@ -430,10 +466,17 @@ export function calculate(d: Draft, pageCount = d.pages?.length ?? 1) {
     const printed = d.lineTotalsBasis === "beforeInvoiceDiscount" ? r.initial : actual;
     if (!withhold && (["net", "tax", "total"] as const).some(k => l[k] != null && !printed[k].eq(l[k]!)))
       r.problems.push("lineTotal");
+    // Missing VAT/discount fields can suppress the normal totals check. Even
+    // without those fields a positive net cannot exceed both price bases.
+    const extension = val(l.price).mul(val(l.quantity)).toDP(2);
+    const shortExtension = v3 && withhold && !foreign && !r.returned && !r.free &&
+      val(l.quantity).gt(0) && val(l.price).gt(0) && l.net != null && extension.add("0.01").lt(l.net);
+    if (shortExtension) r.problems.push("priceQuantityMismatch");
     const qty = val(l.quantity).add(r.bonus).mul(val(l.factor));
     return {
       problems: [...new Set(r.problems)],
       quantityHint: r.quantityHint,
+      ...(shortExtension ? { extension: extension.toFixed(2) } : {}),
       quantity: qty.toFixed(),
       free: r.free,
       returned: r.returned,
@@ -565,9 +608,25 @@ export function matchSupplier(
   };
 }
 
+export function taxDifference(source: SellerSource, suppliers: InvoiceSupplier[]) {
+  const tax = compactTax(source.taxNumber);
+  if (!/^\d{15}$/.test(tax)) return null;
+  const words = sellerWords(source.supplier);
+  const possible = suppliers.flatMap(s => {
+    const other = compactTax(s.taxNumber);
+    if (!/^\d{15}$/.test(other) || !sellerWords(s.supplierName).some(w => words.includes(w))) return [];
+    const diff = [...tax].flatMap((c, i) => c !== other[i] ? [i + 1] : []);
+    return diff.length === 1 ? [{ position: diff[0], name: s.supplierName }] : [];
+  });
+  return possible.length === 1 ? possible[0] : null;
+}
+
+const descriptors = new Set(["احمر", "حمراء", "اخضر", "خضراء", "اسود", "سوداء", "ابيض", "بيضاء",
+  "اصفر", "صفراء", "طازج", "طازجه", "مغلف", "كبير", "صغير", "بلاستيك", "ورقي", "red", "black", "white"]);
 function wordScore(words: string[], names: string[]) {
   if (!words.length) return 0;
   const matches = words.filter(w => names.includes(w));
+  if (words.some(w => !descriptors.has(w)) && matches.every(w => descriptors.has(w))) return 0;
   if (words.some(w => !broadWords.has(w)) && !matches.some(w => !broadWords.has(w))) return 0;
   return (matches.length * 40) / words.length;
 }
@@ -776,10 +835,11 @@ export async function processInvoice(
       ? await tx.invoiceRule.findMany({
           where: {
             supplierId,
-            status: "approved",
             effective: { lte: new Date(input.date) },
-            matchKey: { in: [...new Set(lookups.flatMap(l => l.alternate ? [l.key, l.alternate] : [l.key]))] },
+            matchKey: { in: [...new Set(lookups.flatMap(l => [l.key, ...l.equivalent, ...l.hints.keys(),
+              ...(l.alternate ? [l.alternate] : [])]))] },
           },
+          select: { itemId: true, baseUnitId: true, factor: true, matchKey: true, status: true, effective: true },
           orderBy: { effective: "desc" },
         })
       : [];
@@ -787,7 +847,8 @@ export async function processInvoice(
     names: [productName(l.name), ...weightNames(l)],
     code: l.code,
     barcode: [...(l.barcode ? [l.barcode] : []), ...(l.additionalBarcodes ?? [])],
-  })), [...rules.map(r => r.itemId), ...(manual ? typed.items.flatMap(l => l.itemId ? [l.itemId] : []) : [])]) : [];
+  })), [...rules.filter(r => r.status === "approved").map(r => r.itemId),
+    ...(manual ? typed.items.flatMap(l => l.itemId ? [l.itemId] : []) : [])]) : [];
   const candidates = catalog.map(i => i.id);
   const links = supplierId
     ? await tx.itemSupplier.findMany({ where: { supplierId, itemId: { in: candidates } }, select: { itemId: true } })
@@ -813,14 +874,19 @@ export async function processInvoice(
     const eligible = applicableInvoiceRules(lookups[i], rules, catalog);
     const extra = (l as Row).additionalBarcodes ?? [];
     const codes = [...new Set([l.barcode, ...extra].filter((v): v is string => !!v))];
-    const m = matchRow(
-      codes.length === 1 && !l.barcode ? { ...l, barcode: codes[0] } : l,
-      catalog,
-      eligible,
-      linked,
-      index,
-      purchased
-    );
+    const row = codes.length === 1 && !l.barcode ? { ...l, barcode: codes[0] } : l;
+    const m = matchRow(row, catalog, eligible, linked, index, purchased);
+    const hints = lookups[i].hints;
+    const possible = hints.size ? rules.filter(r => hints.has(r.matchKey)) : [];
+    const hint = possible.length === 1 && possible[0].status === "approved" ? possible[0] : null;
+    const hintItem = hint && catalog.find(c => c.id === hint.itemId &&
+      c.itemUnits.some(u => u.isBaseUnit && u.unitId === hint.baseUnitId));
+    const unitSuggestion = hint && hintItem && codes.length <= 1 &&
+      (!typed.items[i].itemId || typed.items[i].itemId === hint.itemId) &&
+      matchRow(row, catalog, [hint], linked, index, purchased).itemId === hint.itemId
+      ? { unit: hints.get(hint.matchKey), itemId: hint.itemId, name: hintItem.nameAr, sku: hintItem.sku,
+          factor: hint.factor.toFixed(), base: hintItem.itemUnits.find(u => u.isBaseUnit)!.unit.nameAr }
+      : null;
     if (codes.length > 1) {
       m.itemId = null;
       m.factor = null;
@@ -833,6 +899,7 @@ export async function processInvoice(
     return {
       ...l,
       ...m,
+      unitSuggestion,
       evidence: useManual && (choice.itemId !== m.itemId || choice.factor !== m.factor)
         ? "savedChoice" : m.evidence,
       confirmed: !!item && (useManual ? typed.items[i].confirmed === true : !!m.factor),
@@ -860,6 +927,10 @@ export async function processInvoice(
     matchingVersion: 2,
   };
   const result = calculate(draft, pageCount);
+  const canLearnSupplier = !!supplierId && safeAlias(input, suppliers, supplierId) &&
+    owners.every(a => a.supplierId === supplierId) &&
+    sellerParts(input.supplier).every(part => !suppliers.some(s =>
+      s.id !== supplierId && sellerName(s.supplierName) === sellerName(part)));
   if (supplierConflict) result.errors.push("supplierConflict");
   if (draft.proposeSupplier && (!supplierId || !safeAlias(input, suppliers, supplierId)))
     result.errors.push("aliasConflict");
@@ -874,12 +945,16 @@ export async function processInvoice(
       c.problems.push("conflict");
     if (m.itemId && !m.confirmed) c.problems.push("confirm");
     const item = catalog.find(v => v.id === m.itemId);
+    const canLearnItem = codes.size <= 1 &&
+      (!item?.barcode || !codes.size || codes.has(item.barcode)) &&
+      !catalog.some(x => x.id !== m.itemId && ((x.barcode && codes.has(x.barcode)) || (m.code && m.code === x.sku)));
     const knownUnit = item ? matchingUnits(item, m.unit) : [];
     if (knownUnit.length === 1 && m.factor && !knownUnit[0].conversionFactorToBase.eq(m.factor) && !m.pack)
       c.problems.push("factor");
     const last = result.totals.total !== null && !c.free ? (p?.lastCost?.toFixed() ?? null) : null;
     return {
       ...m,
+      canLearnItem,
       linked: !!m.itemId && linked.has(m.itemId),
       calc: c,
       last,
@@ -891,6 +966,8 @@ export async function processInvoice(
   });
   return {
     ...draft,
+    canLearnSupplier,
+    taxDifference: supplierId ? null : taxDifference(input, suppliers),
     romSupplier: supplierId ? (supplier?.supplierName ?? null) : null,
     romSupplierCode: supplierId ? (supplier?.supplierCode ?? null) : null,
     supplierAlternatives: supplier || supplierConflict ? [] : suggestSuppliers(input, suppliers),
