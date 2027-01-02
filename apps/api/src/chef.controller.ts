@@ -233,7 +233,7 @@ export class ChefController {
   }
 
   @Get("branches")
-  @Permissions("chef.manage")
+  @Permissions("chef.catalog")
   branches(@Req() req: AuthenticatedRequest) {
     return this.db.branch.findMany({
       where: branchWhere(req.restaurantAccess),
@@ -243,7 +243,7 @@ export class ChefController {
   }
 
   @Get(":branch/catalog")
-  @Permissions("chef.manage")
+  @Permissions("chef.catalog")
   async catalog(@Req() req: AuthenticatedRequest, @Param("branch") branchId: string, @Query() input: unknown) {
     await allowed(this.db, req, branchId);
     const { page, q, mode } = z
@@ -303,13 +303,14 @@ export class ChefController {
   }
 
   @Get(":branch/work")
-  @Permissions("chef.manage")
+  @Permissions("chef.catalog")
   async work(
     @Req() req: AuthenticatedRequest,
     @Param("branch") branchId: string,
     @Query("view") view?: string
   ) {
     const catalog = view === "catalog";
+    if (!catalog && !req.restaurantAccess.permissions.includes("chef.manage")) throw new ForbiddenException();
     await allowed(this.db, req, branchId);
     const [units, categories, recipes, trials] = await Promise.all([
       this.db.unit.findMany({ where: { status: "active" }, select: named, orderBy: { nameAr: "asc" } }),
@@ -362,7 +363,7 @@ export class ChefController {
     };
   }
   @Post(":branch/photo")
-  @Permissions("chef.manage")
+  @Permissions("chef.catalog")
   async photo(@Req() req: AuthenticatedRequest, @Param("branch") branchId: string) {
     await allowed(this.db, req, branchId);
     const { bytes, mime } = await readImageUpload(req),
@@ -376,7 +377,7 @@ export class ChefController {
     return { id, url: await this.storage.signedItemImageUrl(objectKey) };
   }
   @Post(":branch/items/:id/photo")
-  @Permissions("chef.manage")
+  @Permissions("chef.catalog")
   async replace(@Req() req: AuthenticatedRequest, @Param("branch") b: string, @Param("id") raw: string) {
     await allowed(this.db, req, b);
     const { bytes, mime, operation } = await readImageUpload(req);
@@ -393,7 +394,7 @@ export class ChefController {
     );
   }
   @Post(":branch/items/:id/link")
-  @Permissions("chef.manage")
+  @Permissions("chef.catalog")
   async link(
     @Req() req: AuthenticatedRequest,
     @Param("branch") branchId: string,
@@ -564,11 +565,12 @@ export class ChefController {
   }
 
   @Post(":branch/products")
-  @Permissions("chef.manage")
+  @Permissions("chef.catalog")
   async promote(@Req() req: AuthenticatedRequest, @Param("branch") branchId: string, @Body() input: unknown) {
     const { trial: from, create, itemId } = product.parse(input),
       id = itemId ?? randomUUID();
     if (!create && !from) throw new BadRequestException();
+    if (from && !req.restaurantAccess.permissions.includes("chef.manage")) throw new ForbiddenException();
     await allowed(this.db, req, branchId);
     // The real catalog owns a separate image so replacements cannot remove the trial original.
     let imageObjectKey: string | undefined;

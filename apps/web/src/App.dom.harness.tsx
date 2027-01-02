@@ -328,6 +328,24 @@ describe("Phase 10 rendered shell harness", () => {
     expect(screen.queryByRole("link", { name: "Branch requisitions" })).toBeNull();
   });
 
+  test("the restricted chef sees only requests and restaurant items, including after deep links", async () => {
+    window.location.hash = "#/chef/recipes";
+    setGrants(["request.review","request.approve","chef.catalog","branch.read"], ["branch_manager"]);
+    const { App } = await import("./App");
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    await screen.findByTestId("manager-page");
+    const links = within(screen.getByRole("navigation", { name: "Navigation" })).getAllByRole("link");
+    expect(links.map(link => link.getAttribute("href"))).toEqual(["#/manager/requisitions","#/chef/catalog"]);
+    for (const hash of ["#/chef/trials","#/chef/metrics","#/chef/approved","#/chef/purchases","#/reports/items","#dashboard"]) {
+      act(() => {
+        window.location.hash = hash;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await waitFor(() => expect(window.location.hash).toBe("#/manager/requisitions"));
+    }
+    expect(screen.queryByTestId("reports-page")).toBeNull();
+  });
+
   test("redirects a denied deep link to the first allowed menu entry, including during navigation", async () => {
     window.location.hash = "#/reports/warehouse";
     setGrants(["request.review", "request.submit", "branch.read"]);

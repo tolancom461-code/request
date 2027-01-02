@@ -37,6 +37,10 @@ const metadata = <T>(key: string, context: ExecutionContext): T | undefined =>
 
 export const excludedChefBranches = ["GRO12","JAN4"];
 
+// Temporary, server-side restriction. An empty override restores the normal role.
+const catalogOnlyChefs = new Set((process.env.ROM_CHEF_CATALOG_ONLY_USERS ?? "SAN1")
+  .split(",").map(name => name.trim().toLowerCase()).filter(Boolean));
+
 type AccessRow = Pick<UserAccess, "id" | "username" | "email"> & {
   roleCode: string | null;
   permissionCode: string | null;
@@ -86,6 +90,12 @@ export class AccessService {
     if (roles.has("branch_manager") && !roles.has("system_admin")) {
       for (const row of rows) if (row.branchId && row.branchCode && excludedChefBranches.includes(row.branchCode.toUpperCase()))
         branchIds.delete(row.branchId);
+      if (catalogOnlyChefs.has(user.username.toLowerCase())) {
+        permissions.delete("reports.view");
+        permissions.delete("reports.export");
+        // Only narrow an existing grant. Never grant catalog access by username alone.
+        if (permissions.delete("chef.manage")) permissions.add("chef.catalog");
+      }
     }
     // An assistant account stays photo-only even if legacy grants are accidentally combined.
     if (roles.has("restaurant_assistant")) {
@@ -136,7 +146,8 @@ export class AccessGuard implements CanActivate {
       throw new ForbiddenException({ code: "WORKSPACE_CHANGED", message: "Workspace access has changed." });
     }
     const required = metadata<string[]>(REQUIRED_PERMISSIONS, context);
-    if (!required || !required.every(permission => access.permissions.includes(permission))) {
+    if (!required || !required.every(permission => access.permissions.includes(permission) ||
+      (permission === "chef.catalog" && access.permissions.includes("chef.manage")))) {
       throw new ForbiddenException({ code: "PERMISSION_REQUIRED", message: "Required permission is missing." });
     }
     request.restaurantSession = session;

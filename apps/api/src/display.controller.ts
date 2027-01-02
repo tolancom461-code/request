@@ -58,11 +58,12 @@ export class DisplayController {
     const has=(p:string)=>permissions.includes(p);
     const admin=roles.includes("system_admin") && has("admin.manage") && !roles.includes("restaurant_assistant");
     const chef=has("chef.manage") && branchIds.length>0 && !roles.includes("restaurant_assistant");
+    const catalog=chef || (has("chef.catalog") && branchIds.length>0 && !roles.includes("restaurant_assistant"));
     const purchasing=has("warehouse.process") && has("purchase.prepare");
-    if (!admin && !chef && !["request.submit","request.review","warehouse.inspect","warehouse.process","item.photos.manage"].some(has))
+    if (!admin && !catalog && !["request.submit","request.review","warehouse.inspect","warehouse.process","item.photos.manage"].some(has))
       throw new NotFoundException();
     const item=await this.db.item.findFirst({
-      where:{id,...(admin ? {deletedAt:null} : chef ? {...requestableItem,AND:chefItems(request.restaurantAccess)} : {
+      where:{id,...(admin ? {deletedAt:null} : catalog ? {...requestableItem,AND:chefItems(request.restaurantAccess)} : {
         ...requestableItem,branchItems:{some:{branchId:{in:branchIds},status:"active",deletedAt:null,
           branch:{status:"active",scopes:{some:{userId:request.restaurantAccess.id}}}}}
       })},select:{imageObjectKey:true}

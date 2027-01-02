@@ -5,7 +5,7 @@ import { NotificationService } from "./notification.service.js";
 import type { SessionRecord } from "./session.service.js";
 import { Permissions } from "./security.js";
 
-type RequestWithSession = FastifyRequest & { restaurantSession?: SessionRecord; restaurantAccess?: {roles: string[]; branchIds:string[]} };
+type RequestWithSession = FastifyRequest & { restaurantSession?: SessionRecord; restaurantAccess?: {roles: string[]; branchIds:string[]; permissions:string[]} };
 const id = z.string().uuid();
 const list = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -23,7 +23,7 @@ export class NotificationController {
     const access = request.restaurantAccess!;
     const id = request.restaurantSession!.userId;
     return (access.roles.includes("branch_manager") || access.roles.includes("senior_management")) && !access.roles.includes("system_admin")
-      ? {id, branchIds:access.branchIds} : id;
+      ? {id, branchIds:access.branchIds, hideMeals:access.permissions.includes("chef.catalog") && !access.permissions.includes("chef.manage")} : id;
   }
 
   @Get()

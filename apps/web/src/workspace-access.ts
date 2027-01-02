@@ -23,7 +23,8 @@ export const workspaceRoutes: readonly WorkspaceRoute[] = [
   { path: "#dashboard", key: "dashboard", permissions: ["reports.view"], view: "dashboard", matches: path => path === "#/dashboard" },
   { path: "#/requisitions", key: "requisitions", permissions: ["branch.read", "request.submit"], view: "requisitions" },
   { path: "#/manager/requisitions", key: "managerInbox", permissions: ["request.review"], view: "manager", matches: path => managerDetail.test(path) },
-  ...["catalog","recipes","trials","purchases","approved","metrics"].map((section):WorkspaceRoute=>({
+  { path:"#/chef/catalog",key:"chef_catalog",view:"chef",permissions:["chef.catalog"] },
+  ...["recipes","trials","purchases","approved","metrics"].map((section):WorkspaceRoute=>({
     path:"#/chef/"+section,key:"chef_"+section,view:"chef",permissions:["chef.manage"]
   })),
   { path: "#/warehouse/inspection", key: "stockInspection", permissions: ["warehouse.inspect"], view: "inspect" },
@@ -45,7 +46,9 @@ export const workspaceRoutes: readonly WorkspaceRoute[] = [
 ];
 
 export function resolveWorkspaceAccess(requestedPath: string, permissions: readonly string[] = [], roles: readonly string[] = []) {
-  const allowedRoutes = workspaceRoutes.filter(route => (!["training","memory"].includes(route.view) || roles.some(r => r === "system_admin" || r === "warehouse_manager")) && route.permissions.every(permission => permissions.includes(permission)));
+  const has = (permission: string) => permissions.includes(permission) ||
+    (permission === "chef.catalog" && permissions.includes("chef.manage"));
+  const allowedRoutes = workspaceRoutes.filter(route => (!["training","memory"].includes(route.view) || roles.some(r => r === "system_admin" || r === "warehouse_manager")) && route.permissions.every(has));
   const requestedRoute = allowedRoutes.find(route => route.path === requestedPath || route.matches?.(requestedPath));
   return {
     allowedRoutes,

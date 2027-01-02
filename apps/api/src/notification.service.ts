@@ -3,10 +3,11 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "./prisma.service.js";
 
 type Tx = Prisma.TransactionClient;
-type Recipient = string | {id:string;branchIds:string[]};
+type Recipient = string | {id:string;branchIds:string[];hideMeals?:boolean};
 export function notificationScope(user:Recipient): Prisma.NotificationWhereInput {
   if (typeof user === "string") return {recipientUserId:user};
-  return {recipientUserId:user.id, OR:user.branchIds.map(id=>({payload:{path:"$.branch.id",equals:id}}))};
+  return {recipientUserId:user.id, ...(user.hideMeals ? {NOT:{type:{startsWith:"chef."}}} : {}),
+    OR:user.branchIds.map(id=>({payload:{path:"$.branch.id",equals:id}}))};
 }
 type NotificationListInput = { page: number; pageSize: number; state: "all" | "read" | "unread"; direction: "asc" | "desc" };
 type RequestWithBranch = {

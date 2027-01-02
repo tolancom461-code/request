@@ -21,7 +21,7 @@ export function photoFilter(user:UserAccess, candidates:string[]=[]):Prisma.Item
   const {admin,branch,has} = photoRights(user);
   if (admin) return {deletedAt:null};
   const OR:Prisma.ItemWhereInput[]=[];
-  if (user.permissions.includes("item.photos.manage") || has("chef.manage") || has("warehouse.process") ||
+  if (user.permissions.includes("item.photos.manage") || has("chef.manage") || has("chef.catalog") || has("warehouse.process") ||
     has("request.submit") || has("request.review"))
     OR.push({...requestableItem,branchItems:{some:{status:"active",deletedAt:null,branch}}});
   if (has("warehouse.inspect"))
