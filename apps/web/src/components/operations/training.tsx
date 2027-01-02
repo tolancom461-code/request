@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {post,read,root} from "./core";
 import {useTrainingLabels} from "./training-labels";
+import {Observer} from "./training-observer";
 import "./training.css";
 
 const path=root+"training";
@@ -42,6 +43,7 @@ function Editor({data,system,send,lesson,cancel}:Context&{cancel:()=>void}){
   const mode=system.profile.mode;
   const video=useRef<HTMLVideoElement>(null);
   const [media,load]=useState(""),[safe,allow]=useState(false);
+  const [locked,lock]=useState(false),[loaded,ready]=useState(false);
   const [source,setSource]=useState(lesson?.steps.source??"demo");
   const [steps,setSteps]=useState<Step[]>(lesson?.steps.steps??[]);
   useEffect(()=>()=>{if(media)URL.revokeObjectURL(media)},[media]);
@@ -56,19 +58,31 @@ function Editor({data,system,send,lesson,cancel}:Context&{cancel:()=>void}){
   };
   const make=(field:string,time:number)=>({source:field,target:field,second:time,via:mode==="hybrid"?"browser":mode});
   const patch=(i:number,v:Partial<Step>)=>setSteps(steps.map((s,n)=>n===i?{...s,...v}:s));
-  const valid=steps.every((s,i)=>Number.isInteger(s.second)&&s.second>=0&&s.second<=86400&&(!i||s.second>=steps[i-1].second));
+  const valid=steps.every((s,i)=>Number.isInteger(s.second)&&s.second>=0&&s.second<=(source==="watch"?600:86400)&&(!i||s.second>=steps[i-1].second));
   return <div className="lab-block">
     <h2>{t("تعليم إعداد طلب عرض سعر","Teach RFQ preparation","درخواست کی تربیت")}</h2>
-    <div className="lab-row">{["demo","guide","video"].map(k=><button key={k} className="btn" aria-pressed={source===k}
-      onClick={()=>{if(source===k)return;load("");allow(false);setSource(k);startTime.current=Date.now();setSteps(k==="guide"?data.fields.map(s=>make(s,0)):[])}}>{l[k]}</button>)}</div>
+    <div className="lab-row">{["demo","guide","video","watch"].map(k=><button key={k} className="btn" aria-pressed={source===k}
+      onClick={()=>{if(source===k)return;load("");ready(false);allow(false);setSource(k);startTime.current=Date.now();setSteps(k==="guide"?data.fields.map(s=>make(s,0)):[])}}>{l[k]}</button>)}</div>
     {source==="video"&&<>
-      <p>{t("شاهد نسخة منقّحة على جهازك وحدد وقت كل خطوة. لا يُرفع الفيديو أو الصوت، ولا يُكتشف المحتوى الحساس تلقائيًا.","Use a redacted local copy. Mark steps while watching. No upload or automatic redaction.","صاف مقامی ویڈیو میں اوقات منتخب کریں۔ ویڈیو اپ لوڈ یا خودکار ترمیم نہیں ہوتی۔")}</p>
-      <label><input type="checkbox" checked={safe} onChange={e=>{allow(e.target.checked);load("")}}/> {t("أخفيت بيانات الدخول والمعلومات الخاصة في الصورة والصوت","I removed private information from video and audio","ویڈیو اور آواز سے نجی معلومات نکال دی ہیں")}</label>
+      <p>{t("اختر فيديو منقّحًا. حدّد الخطوات يدويًا أو حلّل حتى 30 دقيقة محليًا دون رفع الفيديو أو تحليل الصوت.","Use a redacted video. Mark steps or analyze up to 30 minutes locally, without uploads or audio analysis.","صاف مقامی ویڈیو میں اوقات منتخب کریں۔ ویڈیو اپ لوڈ یا خودکار ترمیم نہیں ہوتی۔")}</p>
+      <label><input type="checkbox" checked={safe} onChange={e=>{allow(e.target.checked);load("");ready(false)}}/> {t("أخفيت بيانات الدخول والمعلومات الخاصة في الصورة والصوت","I removed private information from video and audio","ویڈیو اور آواز سے نجی معلومات نکال دی ہیں")}</label>
       {safe&&<input type="file" accept="video/mp4,video/webm" onChange={e=>{
-        const f=e.target.files?.[0];load(f&&["video/mp4","video/webm"].includes(f.type)?URL.createObjectURL(f):"");
+        const f=e.target.files?.[0];ready(false);load(f&&["video/mp4","video/webm"].includes(f.type)?URL.createObjectURL(f):"");
       }}/>}
-      {safe&&media&&<video ref={video} src={media} controls muted playsInline preload="metadata"/>}
+      {safe&&media&&<video key={media} ref={video} onLoadedMetadata={()=>ready(true)} src={media} controls muted playsInline preload="metadata"/>}
     </>}
+    {source==="watch"&&<>
+      <p>{t("شارك تبويب اختبار واحدًا دون صوت لمدة أقصاها عشر دقائق. انتظر إشارة البدء ثم اعرض كل خطوة لعدة ثوانٍ. أوقف المشاركة قبل الدخول أو إدخال أي بيانات خاصة.",
+        "Share a single test tab without audio for up to ten minutes. Wait until ready, then hold each step for several seconds. Stop before sign-in or private data.",
+        "صرف آزمائشی ٹیب دس منٹ تک بغیر آواز دکھائیں۔ آغاز کے بعد ہر مرحلہ چند سیکنڈ دکھائیں۔ نجی ڈیٹا سے پہلے رکیں۔")}</p>
+      <label><input type="checkbox" checked={safe} onChange={e=>allow(e.target.checked)}/> {t("سأعرض بيانات تدريب وهمية فقط","I will show only dummy data","صرف فرضی ڈیٹا دکھاؤں گا")}</label>
+    </>}
+    {safe&&(source==="watch"||(source==="video"&&loaded&&media))&&<Observer key={source+media}
+      fields={data.fields} file={media} video={video.current} lock={lock}
+      apply={seconds=>setSteps(data.fields.map((field,i)=>{
+        const existing=steps.find(s=>s.source===field);
+        return existing?{...existing,second:seconds[i]}:make(field,seconds[i]);
+      }))}/>}
     {source==="demo"&&next&&<div className="lab-readout">
       <strong>{t("اختر الحقل المقابل في النموذج التجريبي","Select a field in the training form","فارم میں خانہ منتخب کریں")} · {steps.length+1}/{data.fields.length}</strong>
       <h2>{l[next]}</h2>
@@ -76,24 +90,24 @@ function Editor({data,system,send,lesson,cancel}:Context&{cancel:()=>void}){
         {l[field]}
       </button>)}</div>
     </div>}
-    {source!=="demo"&&next&&<div className="lab-row">
+    {!locked&&source!=="watch"&&source!=="demo"&&next&&<div className="lab-row">
       <button className="btn main" disabled={source==="video"&&!media} onClick={()=>record(next)}>
         + {steps.length+1} · {l[next]} {source==="video"?t("عند هذا التوقيت","at current time","اس وقت"):null}
       </button>
       <small>{steps.length} / {data.fields.length}</small>
     </div>}
-    <div className="lab-steps">{steps.map((s,i)=><div key={s.source} className="lab-row">
+    {!locked&&<div className="lab-steps">{steps.map((s,i)=><div key={s.source} className="lab-row">
       <strong>{i+1} · {l[s.source]}</strong>
       <label>{t("الحقل المقابل","Target","منزل")}<select value={s.target} onChange={e=>patch(i,{target:e.target.value})}>
         {data.fields.map(k=><option key={k} value={k}>{l[k]}</option>)}</select></label>
       {mode==="hybrid"?<label>{l.mode}<select value={s.via} onChange={e=>patch(i,{via:e.target.value})}>
         {choices.slice(0,2).map(k=><option key={k} value={k}>{l[k]}</option>)}</select></label>:<span>{l[s.via]}</span>}
-      {source==="video"&&<label>{t("الثانية","Second","سیکنڈ")}<input type="number" min={0} max={86400} value={s.second} onChange={e=>patch(i,{second:Number(e.target.value)})}/></label>}
-    </div>)}</div>
+      {(source==="video"||source==="watch")&&<label>{t("الثانية","Second","سیکنڈ")}<input type="number" min={0} max={source==="watch"?600:86400} value={Number.isFinite(s.second)?s.second:""} onChange={e=>patch(i,{second:e.target.valueAsNumber})}/></label>}
+    </div>)}</div>}
     {!valid&&<p role="alert">{t("راجع ترتيب التوقيتات","Check timestamps","وقت دیکھیں")}</p>}
     <div className="lab-row">
-      <button className="btn main" disabled={!steps.length||!valid} onClick={()=>send("draft",{lesson:{steps,source}})}>{t("حفظ إصدار جديد","Save version","نیا ورژن محفوظ کریں")}</button>
-      <button className="btn" disabled={!steps.length} onClick={()=>setSteps(steps.slice(0,-1))}>{t("تراجع عن آخر خطوة","Undo last step","آخری قدم واپس")}</button>
+      <button className="btn main" disabled={locked||!steps.length||!valid} onClick={()=>send("draft",{lesson:{steps,source}})}>{t("حفظ إصدار جديد","Save version","نیا ورژن محفوظ کریں")}</button>
+      {source!=="watch"&&<button className="btn" disabled={locked||!steps.length} onClick={()=>setSteps(steps.slice(0,-1))}>{t("تراجع عن آخر خطوة","Undo last step","آخری قدم واپس")}</button>}
       <button className="btn" onClick={cancel}>{t("إلغاء","Cancel","منسوخ")}</button>
     </div>
   </div>;

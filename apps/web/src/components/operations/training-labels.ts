@@ -14,7 +14,7 @@ export function useTrainingLabels(){
     approve:t("اعتماد إصدار التدريب","Approve lab version","تربیتی ورژن منظور کریں"),
     restore:t("استعادة هذا الإصدار","Restore version","ورژن بحال کریں"),suspend:t("تعليق الإصدار","Suspend","ورژن معطل کریں"),
     demo:t("محاكاة على الشاشة","On-screen demo","اسکرین پر مشق"),video:t("فيديو محلي","Local video","مقامی ویڈیو"),
-    guide:t("دليل الخطوات","Guided template","رہنما"),
+    watch:t("مشاهدة تبويب","Watch tab","ٹیب دیکھیں"),guide:t("دليل الخطوات","Guided template","رہنما"),
     session:t("صلاحية الجلسة","Session validity","سیشن"),screen:t("شاشة عرض السعر","RFQ screen","پیشکش کی اسکرین"),
     supplier:t("رمز المورد","Supplier code","سپلائر کوڈ"),reference:t("رقم الفاتورة","Invoice reference","انوائس نمبر"),
     date:t("التاريخ","Date","تاریخ"),item:t("رمز الصنف","Item code","شے کوڈ"),

@@ -17,6 +17,13 @@ it("21 admits only typed steps and timestamps, never raw video, values or login 
   expect(commandSchema.safeParse({command:{action:"approve",passed:true}}).success).toBe(false);
   expect(lessonSchema.safeParse({...lesson,steps:lesson.steps.slice().reverse()}).success).toBe(false);
 });
+it("limits live observation to canonical timed steps without captures or transcripts",()=>{
+  const watch={...lesson,source:"watch"};
+  expect(lessonSchema.safeParse(watch).success).toBe(true);
+  for(const step of [{frame:"sample"},{text:"sample"},{second:601},{source:"session"}])
+    expect(lessonSchema.safeParse({...watch,steps:[...watch.steps.slice(0,-1),{...watch.steps.at(-1),...step}]}).success).toBe(false);
+  expect(lessonSchema.safeParse({...watch,steps:watch.steps.slice(1)}).success).toBe(false);
+});
 it("requires a complete reviewed lesson for a different sample and disallows approval before testing",()=>{
   expect(()=>advance("draft",lesson,profile,null,{action:"start",scenario:"normal"},actor)).toThrow();
   expect(()=>advance("draft",{...lesson,steps:lesson.steps.slice(1)},profile,null,{action:"review"},actor)).toThrow();

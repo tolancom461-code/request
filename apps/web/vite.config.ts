@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build as viteBuild, defineConfig, type Plugin } from "vite";
@@ -32,6 +33,32 @@ function syncWorker(): Plugin {
   };
 }
 
+// Serve only pinned OCR resources, on demand and from the same origin in dev and production.
+function trainingReader(): Plugin {
+  const resolve = createRequire(import.meta.url).resolve;
+  const assets = new Map([
+    ["worker.min.js", resolve("tesseract.js/dist/worker.min.js")],
+    ["tesseract-core-lstm.wasm.js", resolve("tesseract.js-core/tesseract-core-lstm.wasm.js")],
+    ...["ara", "eng"].map(lang => [lang + ".traineddata.gz",
+      resolve(`@tesseract.js-data/${lang}/4.0.0_best_int/${lang}.traineddata.gz`)] as const),
+  ]);
+  return {
+    name: "rom-training-reader",
+    configureServer(server) {
+      server.middlewares.use("/training-ocr", (req, res, next) => {
+        const path = assets.get(req.url?.slice(1) ?? "");
+        if (!path) return next();
+        res.setHeader("Content-Type", path.endsWith(".js") ? "text/javascript" : "application/octet-stream");
+        res.end(readFileSync(path));
+      });
+    },
+    generateBundle() {
+      for (const [name, path] of assets)
+        this.emitFile({ type: "asset", fileName: "training-ocr/" + name, source: readFileSync(path) });
+    },
+  };
+}
+
 export default defineConfig({
   build: {
     rollupOptions: {
@@ -49,6 +76,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     syncWorker(),
+    trainingReader(),
     VitePWA({
       registerType: "prompt",
       // app-updates.ts owns activation and reload, including changes from other tabs.
@@ -74,6 +102,7 @@ export default defineConfig({
         importScripts: ["branch-photos.js", "rom-sync.js"],
         navigateFallback: "/index.html",
         runtimeCaching: [],
+        globIgnores: ["training-ocr/**", "**/training-reader.worker-*.js"],
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
       },
     }),

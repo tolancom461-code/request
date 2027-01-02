@@ -26,9 +26,11 @@ const step=z.object({
   source:field,target:field,via:method,second:z.number().int().min(0).max(86400)
 }).strict();
 export const lessonSchema=z.object({
-  source:z.enum(["demo","video","guide"]),
+  source:z.enum(["demo","video","guide","watch"]),
   steps:z.array(step).min(1).max(fields.length)
-}).strict().refine(v=>v.steps.every((s,i)=>i===0||s.second>=v.steps[i-1].second));
+}).strict().refine(v=>v.steps.every((s,i)=>i===0||s.second>=v.steps[i-1].second))
+  .refine(v=>v.source!=="watch"||(v.steps.length===fields.length&&
+    v.steps.every((s,i)=>s.source===fields[i]&&s.second<=600)));
 const command=z.discriminatedUnion("action",[
   z.object({action:z.literal("create"),profile:profileSchema}).strict(),
   z.object({action:z.literal("toggle"),enabled:z.boolean()}).strict(),
